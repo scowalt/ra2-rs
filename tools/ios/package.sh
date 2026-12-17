@@ -29,6 +29,7 @@ esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 rustup target add "$target" >/dev/null
+export IPHONEOS_DEPLOYMENT_TARGET=$(plutil -extract MinimumOSVersion raw tools/ios/Info.plist)
 cargo build --release --target "$target" ${CARGO_EXTRA:-}
 
 rm -rf "$app"
