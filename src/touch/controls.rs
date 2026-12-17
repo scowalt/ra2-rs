@@ -185,7 +185,7 @@ pub struct Surface {
     window: [f32; 2],
     unseen: f32,
     revision: u64,
-    pressed_codes: BTreeSet<i32>,
+    pressed_keys: BTreeSet<KeyCode>,
     widget_fingers: Vec<(u64, String)>,
     pub stick: super::drive::StickState,
     menu_finger: Option<u64>,
@@ -377,21 +377,25 @@ impl Surface {
         }
     }
 
-    /// Key presses/releases implied by the held widgets since the last call.
-    pub fn key_changes(&mut self) -> Vec<(i32, bool)> {
-        let wanted: BTreeSet<i32> = self
+    /// A key stays down until both the widget and the physical key are released.
+    pub fn key_changes(
+        &mut self,
+        hardware: impl IntoIterator<Item = KeyCode>,
+    ) -> Vec<(KeyCode, bool)> {
+        let wanted: BTreeSet<KeyCode> = self
             .specs
             .iter()
             .filter(|s| self.tracker.pressed(&s.id))
-            .map(|s| s.code)
+            .filter_map(|s| super::keys::key_for(s.code))
+            .chain(hardware)
             .collect();
-        let mut changes: Vec<(i32, bool)> = self
-            .pressed_codes
+        let mut changes: Vec<_> = self
+            .pressed_keys
             .difference(&wanted)
             .map(|c| (*c, false))
             .collect();
-        changes.extend(wanted.difference(&self.pressed_codes).map(|c| (*c, true)));
-        self.pressed_codes = wanted;
+        changes.extend(wanted.difference(&self.pressed_keys).map(|c| (*c, true)));
+        self.pressed_keys = wanted;
         changes
     }
 
@@ -999,15 +1003,11 @@ fn left_thumb_drives_while_right_thumb_fires() {
     assert_eq!(surface.begin(1, [270., 650.]), Owner::Stick);
     assert_eq!(surface.begin(2, [1260., 855.]), Owner::Widget);
     surface.stick_move(1, [270., 530.]);
-    assert_eq!(
-        surface.key_changes(),
-        [(crate::editor::controls::dik(KeyCode::Space).unwrap(), true)]
-    );
+    assert_eq!(surface.key_changes([]), [(KeyCode::Space, true)]);
+    assert!(surface.key_changes([KeyCode::Space]).is_empty());
     surface.end(2, Owner::Widget);
-    assert_eq!(
-        surface.key_changes(),
-        [(crate::editor::controls::dik(KeyCode::Space).unwrap(), false)]
-    );
+    assert!(surface.key_changes([KeyCode::Space]).is_empty());
+    assert_eq!(surface.key_changes([]), [(KeyCode::Space, false)]);
     assert_eq!(surface.stick.active.unwrap().1.deflection(), [0., -1.]);
     surface.end(1, Owner::Stick);
     assert_eq!(surface.begin(3, [1090., 650.]), Owner::Mouse);
