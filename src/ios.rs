@@ -92,7 +92,7 @@ struct Problem(String);
 
 fn explain(problem: String) {
     App::new()
-        .add_plugins(DefaultPlugins)
+        .add_plugins((DefaultPlugins, bevy_ios_app_delegate::IosAppDelegatePlugin))
         .insert_resource(ClearColor(Color::srgb(0.045, 0.065, 0.10)))
         .insert_resource(Problem(problem))
         .add_systems(Startup, show)
