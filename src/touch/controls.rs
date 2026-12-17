@@ -207,6 +207,15 @@ impl Surface {
         self.window
     }
 
+    /// Both the hint and the touch zone measure from the left on iPad, the right on Android.
+    pub fn drive_edge_x(&self, x: f32) -> f32 {
+        if cfg!(target_os = "android") {
+            self.window[0] - x
+        } else {
+            x
+        }
+    }
+
     pub fn set_window_entity(&mut self, e: Entity) {
         self.window_entity = Some(e);
     }
@@ -279,8 +288,10 @@ impl Surface {
             self.widget_fingers.push((finger, id));
             return Owner::Widget;
         }
-        // Anywhere else in the right part of the screen starts the drive stick.
-        if self.stick.map.is_some() && self.stick.active.is_none() && p[0] > self.window[0] * 0.45 {
+        if self.stick.map.is_some()
+            && self.stick.active.is_none()
+            && self.drive_edge_x(p[0]) < self.window[0] * 0.55
+        {
             let radius = super::drive::StickState::radius(self.window);
             self.stick.active = Some((finger, arena_input::Stick::new(p, radius)));
             return Owner::Stick;
@@ -961,4 +972,43 @@ fn spawn_widget(commands: &mut Commands, spec: &Spec, r: Px, edit: bool) -> Enti
             }
         })
         .id()
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+#[ignore = "requires native robot and garage assets"]
+fn left_thumb_drives_while_right_thumb_fires() {
+    use crate::garage::{Garage, tests::native_garage};
+    let (mut app, robot) = native_garage("Teams/Team0/Bot0.bot");
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let map = super::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+    let driven = map.codes();
+    let actions: Vec<_> = specs(&robot)
+        .into_iter()
+        .filter(|s| !driven.contains(&s.code))
+        .collect();
+    let mut surface = Surface {
+        visible: true,
+        window: [1376., 1032.],
+        layout: Layout::auto(&actions, 1376. / 1032.),
+        specs: actions,
+        ..default()
+    };
+    surface.stick.map = Some(map);
+    assert_eq!(surface.begin(1, [270., 650.]), Owner::Stick);
+    assert_eq!(surface.begin(2, [1260., 855.]), Owner::Widget);
+    surface.stick_move(1, [270., 530.]);
+    assert_eq!(
+        surface.key_changes(),
+        [(crate::editor::controls::dik(KeyCode::Space).unwrap(), true)]
+    );
+    surface.end(2, Owner::Widget);
+    assert_eq!(
+        surface.key_changes(),
+        [(crate::editor::controls::dik(KeyCode::Space).unwrap(), false)]
+    );
+    assert_eq!(surface.stick.active.unwrap().1.deflection(), [0., -1.]);
+    surface.end(1, Owner::Stick);
+    assert_eq!(surface.begin(3, [1090., 650.]), Owner::Mouse);
 }
