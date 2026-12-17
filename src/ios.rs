@@ -88,10 +88,13 @@ pub(crate) fn gate(app: &mut App) {
     let mut boot = Schedule::new(Boot);
     boot.set_executor(SingleThreadedExecutor::new());
     boot.add_systems(|world: &mut World| {
+        if !setup::ready() {
+            setup::tick();
+        }
+        // Checked again: the frame the files arrive, extraction and rendering run after this,
+        // and they need what the game's first `Main` run creates.
         if setup::ready() {
             world.run_schedule(Main);
-        } else {
-            setup::tick();
         }
     });
     app.add_schedule(boot);
