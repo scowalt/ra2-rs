@@ -93,7 +93,7 @@ sign() {
   done < <(security list-keychains -d user)
 
   password=$(uuidgen)
-  keychain="$work/signing.keychain-db"
+  keychain="$HOME/Library/Keychains/ra2-signing-$(basename "$work").keychain-db"
   security create-keychain -p "$password" "$keychain"
   security set-keychain-settings -lut 3600 "$keychain"
   security unlock-keychain -p "$password" "$keychain"
