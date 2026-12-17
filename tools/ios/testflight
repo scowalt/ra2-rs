@@ -65,7 +65,7 @@ write_entitlements() {
   bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
   plutil -create xml1 "$output"
   plutil -insert application-identifier -string "$team.$bundle_id" "$output"
-  plutil -insert com.apple.developer.team-identifier -string "$team" "$output"
+  /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $team" "$output"
   plutil -insert beta-reports-active -bool YES "$output"
   plutil -insert get-task-allow -bool NO "$output"
 }
