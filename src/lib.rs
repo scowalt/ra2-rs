@@ -161,7 +161,10 @@ pub fn run(options: Options) {
     #[cfg(mobile)]
     app.add_plugins(touch::TouchPlugin);
     #[cfg(target_os = "ios")]
-    app.add_plugins(bevy_gamepad::GamepadPlugin);
+    app.add_plugins((
+        bevy_gamepad::GamepadPlugin,
+        bevy_ios_app_delegate::IosAppDelegatePlugin,
+    ));
     #[cfg(target_os = "macos")]
     app.add_plugins(trackpad::TrackpadPlugin);
     if app.world().resource::<Options>().workshop_check {
