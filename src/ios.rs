@@ -76,6 +76,9 @@ pub(crate) fn game_folder(root: &Path, depth: u32) -> Option<PathBuf> {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Boot;
 
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct RenderBoot;
+
 /// Holds the game back until its files exist: every frame runs [`Boot`], which shows the
 /// setup screen, and starts running `Main` (and so the game's `Startup`) once files are in.
 pub(crate) fn gate(app: &mut App) {
@@ -93,4 +96,20 @@ pub(crate) fn gate(app: &mut App) {
     });
     app.add_schedule(boot);
     app.main_mut().update_schedule = Some(Boot.intern());
+
+    // The render world expects what the game's Startup creates; the native screen needs no
+    // rendering, so the renderer also waits.
+    let render = app.sub_app_mut(bevy::render::RenderApp);
+    let Some(original) = render.update_schedule else {
+        return;
+    };
+    let mut boot = Schedule::new(RenderBoot);
+    boot.set_executor(SingleThreadedExecutor::new());
+    boot.add_systems(move |world: &mut World| {
+        if setup::ready() {
+            world.run_schedule(original);
+        }
+    });
+    render.add_schedule(boot);
+    render.update_schedule = Some(RenderBoot.intern());
 }
