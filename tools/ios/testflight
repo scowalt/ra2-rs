@@ -60,7 +60,7 @@ compile_icons() {
 write_entitlements() {
   local app=$1 output=$2 profile_plist team bundle_id
   profile_plist="$output.profile.plist"
-  LC_ALL=C sed -n '/<?xml/,/<\/plist>/p' "$signing/$product.mobileprovision" >"$profile_plist"
+  perl -0777 -ne 'print $1 if /(<\?xml.*?<\/plist>)/s' "$signing/$product.mobileprovision" >"$profile_plist"
   team=$(plutil -extract TeamIdentifier.0 raw "$profile_plist")
   bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
   plutil -create xml1 "$output"
