@@ -288,7 +288,17 @@ fn soft_keyboard(state: Res<crate::legacy_ui::State>, mut shown: Local<bool>) {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+fn soft_keyboard(state: Res<crate::legacy_ui::State>, mut windows: Query<&mut Window>) {
+    let want = !state.focused.is_empty();
+    for mut window in &mut windows {
+        if window.ime_enabled != want {
+            window.ime_enabled = want;
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn soft_keyboard() {}
 
 #[derive(Component)]
@@ -307,7 +317,7 @@ fn text_strip(
     mut blink: Local<(f32, String)>,
     time: Res<Time<Real>>,
 ) {
-    if !cfg!(target_os = "android") {
+    if !cfg!(mobile) {
         return;
     }
     let name = &state.focused;
