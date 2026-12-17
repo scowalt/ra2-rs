@@ -103,7 +103,7 @@ fn show(mut commands: Commands, problem: Res<Problem>) {
     commands.spawn(Camera2d);
     let mut text = String::from(
         "Robot Arena 2 game files not found.\n\n\
-         Open the Files app, go to On My iPad > ra2-rs, and copy in your Robot Arena 2 \
+         Open the Files app, go to On My iPad > BobotArena2, and copy in your Robot Arena 2 \
          folder (the one with Components.cfz) or a ZIP of it. Then close and reopen this app.",
     );
     if !problem.0.is_empty() {
