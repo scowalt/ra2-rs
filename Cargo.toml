@@ -60,7 +60,7 @@ bevy_ios_app_delegate = "=0.7.0"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSError", "NSFileCoordinator", "NSObject", "NSString", "NSURL"] }
-objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "objc2-core-foundation", "NSLayoutAnchor", "NSLayoutConstraint", "NSText", "UIAction", "UIApplication", "UIButton", "UIButtonConfiguration", "UIColor", "UIControl", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIImage", "UIImageView", "UILabel", "UIMenuElement", "UIProgressView", "UIResponder", "UIScene", "UISceneDefinitions", "UIStackView", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }
+objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "objc2-core-foundation", "NSLayoutAnchor", "NSLayoutConstraint", "NSText", "UIAction", "UIApplication", "UIButton", "UIButtonConfiguration", "UIColor", "UIControl", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIImage", "UIImageView", "UILabel", "UIMenuElement", "UIEvent", "UIKey", "UIKeyConstants", "UIPress", "UIPressesEvent", "UIProgressView", "UIResponder", "UIScene", "UISceneDefinitions", "UIStackView", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }
 objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
 zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
 
