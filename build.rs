@@ -1,6 +1,11 @@
 fn main() {
     println!("cargo::rerun-if-changed=assets/icons/windows.rc");
     println!("cargo::rerun-if-changed=assets/icons/ra2-rs.ico");
+    println!("cargo::rustc-check-cfg=cfg(mobile)");
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if matches!(os.as_str(), "android" | "ios") {
+        println!("cargo::rustc-cfg=mobile");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

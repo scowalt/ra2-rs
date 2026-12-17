@@ -41,8 +41,8 @@ static DEMAND: Mutex<Demand> = Mutex::new(Demand {
     body: None,
 });
 
-/// Called every frame by code that feeds the robot's controls from keys. No-op off Android.
-#[cfg(target_os = "android")]
+/// Called every frame by code that feeds the robot's controls from keys. No-op off mobile.
+#[cfg(mobile)]
 pub fn demand(
     robot: &RobotDefinition,
     rig: Option<&arena_core::mechanism::Rig>,
@@ -69,10 +69,10 @@ pub fn demand(
 
 /// Analog key levels (native code -> 0..1) from touch widgets, read where keyboard keys are
 /// sampled: a key is simply the discrete special case of an analog input.
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 static ANALOG: Mutex<Vec<(i32, f32)>> = Mutex::new(Vec::new());
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 pub fn set_analog(levels: &[(i32, f32)]) {
     if let Ok(mut a) = ANALOG.lock()
         && a.as_slice() != levels
@@ -83,7 +83,7 @@ pub fn set_analog(levels: &[(i32, f32)]) {
 }
 
 /// Analog level of a native key code; always 0 where there is no touch layer.
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 pub fn analog(code: i32) -> f32 {
     ANALOG
         .lock()
@@ -96,17 +96,17 @@ pub fn analog(code: i32) -> f32 {
         .unwrap_or(0.0)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 #[inline(always)]
 pub fn set_analog(_: &[(i32, f32)]) {}
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 #[inline(always)]
 pub fn analog(_: i32) -> f32 {
     0.0
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 #[inline(always)]
 pub fn demand(_: &RobotDefinition, _: Option<&arena_core::mechanism::Rig>, _: Option<Entity>) {}
 

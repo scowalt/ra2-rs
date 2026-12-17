@@ -16,7 +16,7 @@ mod multiplayer;
 mod settings;
 mod shutdown;
 mod team_hq;
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(mobile), allow(dead_code))]
 mod touch;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod trackpad;
@@ -25,6 +25,12 @@ mod workshop_check;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::ios_main;
+#[cfg(mobile)]
+mod unzip;
 
 use bevy::{diagnostic::FrameTimeDiagnosticsPlugin, prelude::*};
 use bevy_rapier3d::prelude::*;
@@ -152,9 +158,10 @@ pub fn run(options: Options) {
         exhibition::ExhibitionPlugin,
         gamepad::GamepadPlugin,
     ));
-    // Demo: touch is translated into the existing mouse commands (Android only for now).
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     app.add_plugins(touch::TouchPlugin);
+    #[cfg(target_os = "ios")]
+    app.add_plugins(bevy_gamepad::GamepadPlugin);
     #[cfg(target_os = "macos")]
     app.add_plugins(trackpad::TrackpadPlugin);
     if app.world().resource::<Options>().workshop_check {

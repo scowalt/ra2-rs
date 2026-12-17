@@ -78,8 +78,8 @@ fn request_exit(
         .filter(|(_, window)| window.mode != WindowMode::Windowed)
         .map(|(entity, _)| entity)
         .collect();
-    // The Wayland/NVIDIA workaround is desktop-only; Android must leave at once.
-    if fullscreen.is_empty() || cfg!(target_os = "android") {
+    // The Wayland/NVIDIA workaround is desktop-only; mobile must leave at once.
+    if fullscreen.is_empty() || cfg!(mobile) {
         shutdown.finished = true;
         exit.write(AppExit::Success);
         return;
