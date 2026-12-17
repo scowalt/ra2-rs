@@ -167,6 +167,8 @@ pub fn run(options: Options) {
     ));
     #[cfg(target_os = "macos")]
     app.add_plugins(trackpad::TrackpadPlugin);
+    #[cfg(target_os = "ios")]
+    ios::gate(&mut app);
     if app.world().resource::<Options>().workshop_check {
         app.add_plugins(workshop_check::WorkshopCheckPlugin);
     }
