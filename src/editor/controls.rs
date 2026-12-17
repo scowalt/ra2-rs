@@ -1983,6 +1983,7 @@ pub fn samples(
                     // A key is the discrete case of an analog input; both feed the same slot.
                     f32::from(keys.get_pressed().any(|k| dik(*k) == Some(code)))
                         .max(crate::touch::analog(code))
+                        .max(crate::gamepad::analog(code))
                 })
                 .collect()
         })
