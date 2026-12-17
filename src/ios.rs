@@ -112,4 +112,13 @@ pub(crate) fn gate(app: &mut App) {
     });
     render.add_schedule(boot);
     render.update_schedule = Some(RenderBoot.intern());
+    // Extraction would consume the main world's asset events before the renderer can act on
+    // them (meshes allocated at startup would be lost), so it waits too.
+    if let Some(mut extract) = render.take_extract() {
+        render.set_extract(move |main, sub| {
+            if setup::ready() {
+                extract(main, sub);
+            }
+        });
+    }
 }
