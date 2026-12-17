@@ -23,7 +23,8 @@ use bevy::{
 use controls::{Owner, Surface};
 use std::collections::BTreeMap;
 
-pub(crate) use controls::{analog, demand};
+pub(crate) use controls::{analog, demand, signature, specs};
+pub(crate) use drive::DriveMap;
 
 /// Wheel units per unit of relative pinch change; tuned for the workshop camera distance (~4).
 const PINCH_WHEEL_GAIN: f32 = 20.0;
