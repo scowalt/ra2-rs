@@ -150,7 +150,7 @@ pub fn tick() {
     });
 }
 
-fn key_window(mtm: MainThreadMarker) -> Option<Retained<UIWindow>> {
+pub(super) fn key_window(mtm: MainThreadMarker) -> Option<Retained<UIWindow>> {
     let app = UIApplication::sharedApplication(mtm);
     let scenes = app.connectedScenes();
     for scene in scenes.iter() {
