@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: tools/ios/package.sh device|simulator <output.app> [--version X.Y.Z --build N]" >&2
+  echo "usage: RA2_IOS_BUNDLE_ID=<bundle id> tools/ios/package.sh device|simulator <output.app> [--version X.Y.Z --build N]" >&2
   exit 2
 }
 
@@ -36,6 +36,7 @@ rm -rf "$app"
 mkdir -p "$app"
 cp "target/$target/release/ra2-rs" "$app/ra2-rs"
 cp tools/ios/Info.plist "$app/Info.plist"
+plutil -replace CFBundleIdentifier -string "${RA2_IOS_BUNDLE_ID:?set RA2_IOS_BUNDLE_ID to your App ID, e.g. com.example.ra2rs}" "$app/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Info.plist"
 plutil -replace CFBundleVersion -string "$build" "$app/Info.plist"
 plutil -replace CFBundleSupportedPlatforms -json "[\"$platform\"]" "$app/Info.plist"

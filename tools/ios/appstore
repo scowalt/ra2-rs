@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import AuthorityInformationAccessOID
 
-BUNDLE_ID = "com.scowalt.ra2rs"
+BUNDLE_ID = os.environ.get("RA2_IOS_BUNDLE_ID") or sys.exit("Set RA2_IOS_BUNDLE_ID to your App ID, e.g. com.example.ra2rs.")
 APP_NAME = "BobotArena2"
 PROFILE_NAME = f"{APP_NAME} App Store"
 SIGNING_DIR = Path(os.environ.get("RA2_SIGNING_DIR", Path.home() / ".config/ra2-rs/signing"))
