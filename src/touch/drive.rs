@@ -255,7 +255,7 @@ pub fn draw(
     let window = surface.window();
     let r = StickState::radius(window);
     let state = &surface.stick;
-    let idle = [window[0] * 0.80, window[1] * 0.64];
+    let idle = [surface.drive_edge_x(window[0] * 0.20), window[1] * 0.64];
     let (origin, offset, active) = match &state.active {
         Some((_, s)) => (s.origin, s.offset(), true),
         None => (idle, [0.0, 0.0], false),

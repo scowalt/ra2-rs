@@ -1,0 +1,19 @@
+# iPad build
+
+Builds on macOS with Xcode and the `aarch64-apple-ios` Rust target. The app ships without game files: on first launch, **Choose game files…** opens the iPad file picker for an installed Robot Arena 2 folder or a ZIP of it, then copies it into the app.
+
+```sh
+RA2_IOS_BUNDLE_ID=com.example.ra2rs tools/ios/package.sh simulator /tmp/BobotArena2.app
+RA2_IOS_BUNDLE_ID=com.example.ra2rs tools/ios/package.sh device /tmp/BobotArena2.app --version 0.1.0 --build 1
+```
+
+## TestFlight
+
+With an App Store Connect API key in `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_PATH`, and `RA2_IOS_BUNDLE_ID` set:
+
+1. `tools/ios/appstore ids` registers the App ID.
+2. `tools/ios/appstore signing <distribution.key>` writes the App Store profile and a p12 to `~/.config/ra2-rs/signing` for an existing Apple Distribution certificate's key.
+3. Create the app in App Store Connect with that bundle ID.
+4. `tools/ios/testflight sign /tmp/BobotArena2.app /tmp/BobotArena2.ipa`, then `tools/ios/testflight upload /tmp/BobotArena2.ipa`.
+
+iOS 27 needs the UIScene life cycle, which `bevy_ios_app_delegate` adds until winit supports it. Rendering stays on the main thread on iOS. Gamepads come from Apple's GameController framework through `bevy_gamepad`.
