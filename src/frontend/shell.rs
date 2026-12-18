@@ -69,7 +69,14 @@ pub(super) fn sync(
     let active = nav.page == Page::Main || (nav.page == Page::Settings && nav.back == Page::Main);
     if active && !*visible {
         ui.rebuild();
-        ui.root = assets.widget("mainmenu/mainmenu.gib").ok();
+        ui.root = assets.widget("mainmenu/mainmenu.gib").ok().map(|menu| {
+            if !crate::shutdown::CAN_QUIT {
+                let mut menu = (*menu).clone();
+                crate::legacy_ui::widgets::visible(&mut menu, "Quit button", false);
+                return std::sync::Arc::new(menu);
+            }
+            menu
+        });
     }
     *visible = active;
 }

@@ -92,6 +92,9 @@ pub(super) fn sync(
     if battle.network {
         text(&mut dialog, "end match button", "Leave Match");
     }
+    if !crate::shutdown::CAN_QUIT {
+        crate::legacy_ui::widgets::visible(&mut dialog, "quit button", false);
+    }
     if stamp.0 {
         patch(&mut dialog, "in game popup win", "Size", "160 0 246 0");
         patch(&mut dialog, "background group", "Size", "159 0 245 0");
