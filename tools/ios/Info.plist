@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>ra2-rs</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.scowalt.ra2rs</string>
+	<string>RA2_IOS_BUNDLE_ID</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
