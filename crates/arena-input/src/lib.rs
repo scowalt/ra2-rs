@@ -11,6 +11,7 @@
 pub mod edit;
 pub mod hit;
 pub mod layout;
+pub mod pad;
 pub mod stick;
 pub mod store;
 pub mod tracker;

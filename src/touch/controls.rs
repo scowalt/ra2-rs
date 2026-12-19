@@ -110,7 +110,7 @@ pub fn analog(_: i32) -> f32 {
 #[inline(always)]
 pub fn demand(_: &RobotDefinition, _: Option<&arena_core::mechanism::Rig>, _: Option<Entity>) {}
 
-fn signature(robot: &RobotDefinition) -> u64 {
+pub fn signature(robot: &RobotDefinition) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     let mut eat = |bytes: &[u8]| {
         for b in bytes {

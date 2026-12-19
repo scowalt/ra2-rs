@@ -74,6 +74,32 @@ impl DriveMap {
     pub fn codes(&self) -> BTreeSet<i32> {
         self.slots.iter().map(|s| s.2).collect()
     }
+
+    /// Level of every drive key for a forward/turn request (turn > 0 is left), quantised to
+    /// 1/8 steps so the solver's cache hits on most frames.
+    pub fn levels(&mut self, forward: f32, turn: f32) -> Vec<(i32, f32)> {
+        let q = |v: f32| (v * 8.0).round() / 8.0;
+        let samples = self.ai.samples_with_spin(
+            Intent {
+                forward: q(forward),
+                turn: q(turn),
+                fire: false,
+            },
+            false,
+        );
+        self.slots
+            .iter()
+            .filter_map(|&(c, k, code)| {
+                let level = samples
+                    .get(c)
+                    .and_then(|s| s.get(k))
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                (level > 0.02).then_some((code, level))
+            })
+            .collect()
+    }
 }
 
 /// Runtime state of the stick (lives inside the touch surface).
@@ -152,28 +178,7 @@ pub fn update(
             arena_input::Drive::default()
         }
     };
-    // Quantised to 1/8 steps so the solver's cache hits on most frames.
-    let q = |v: f32| (v * 8.0).round() / 8.0;
-    let samples = map.ai.samples_with_spin(
-        Intent {
-            forward: q(request.forward),
-            turn: q(request.turn),
-            fire: false,
-        },
-        false,
-    );
-    stick.levels.clear();
-    for &(c, k, code) in &map.slots {
-        let level = samples
-            .get(c)
-            .and_then(|s| s.get(k))
-            .copied()
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-        if level > 0.02 {
-            stick.levels.push((code, level));
-        }
-    }
+    stick.levels = map.levels(request.forward, request.turn);
     super::controls::set_analog(&stick.levels);
 }
 
