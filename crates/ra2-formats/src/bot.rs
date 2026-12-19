@@ -71,22 +71,53 @@ impl Reader<'_> {
         Ok(v.try_into().unwrap())
     }
     fn image(&mut self, size: usize) -> Result<Vec<u8>, String> {
-        let length = 18 + 4 * size * size;
+        let header = self
+            .bytes
+            .get(self.pos..self.pos + 18)
+            .ok_or_else(|| self.err("Truncated TGA image"))?;
+        let width = u16::from_le_bytes([header[12], header[13]]) as usize;
+        let height = u16::from_le_bytes([header[14], header[15]]) as usize;
+        if header[0] != 0
+            || header[2] != 2
+            || header[16] != 32
+            || width != height
+            || width < size
+            || width > 8 * size
+            || !width.is_multiple_of(size)
+        {
+            return Err(self.err("Unsupported embedded TGA layout"));
+        }
+        let length = 18 + 4 * width * height;
         let bytes = self
             .bytes
             .get(self.pos..self.pos + length)
             .ok_or_else(|| self.err("Truncated TGA image"))?
             .to_vec();
-        if bytes[0] != 0
-            || bytes[2] != 2
-            || bytes[16] != 32
-            || u16::from_le_bytes([bytes[12], bytes[13]]) as usize != size
-            || u16::from_le_bytes([bytes[14], bytes[15]]) as usize != size
-        {
-            return Err(self.err("Unsupported embedded TGA layout"));
-        }
         self.pos += length;
-        Ok(bytes)
+        if width == size {
+            return Ok(bytes);
+        }
+        let (_, _, pixels) = arena_core::editor::paint::rgba(&bytes)?;
+        let factor = width / size;
+        let mut scaled = vec![0u8; size * size * 4];
+        for y in 0..size {
+            for x in 0..size {
+                let mut sum = [0u32; 4];
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        let p = ((y * factor + dy) * width + x * factor + dx) * 4;
+                        for (s, v) in sum.iter_mut().zip(&pixels[p..p + 4]) {
+                            *s += u32::from(*v);
+                        }
+                    }
+                }
+                let o = (y * size + x) * 4;
+                for (out, s) in scaled[o..o + 4].iter_mut().zip(sum) {
+                    *out = (s / (factor * factor) as u32) as u8;
+                }
+            }
+        }
+        arena_core::editor::paint::from_rgba(size as u16, size as u16, &scaled)
     }
     fn mesh(&mut self) -> Result<Model, String> {
         let header = self.values::<usize>()?;

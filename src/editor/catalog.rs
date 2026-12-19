@@ -100,9 +100,9 @@ impl Catalog {
             if key.starts_with("components/") && key.ends_with(".txt") {
                 definitions.definitions.insert(
                     key.clone(),
-                    ComponentDefinition::parse(
-                        &std::fs::read_to_string(path).map_err(|e| e.to_string())?,
-                    ),
+                    ComponentDefinition::parse(&String::from_utf8_lossy(
+                        &std::fs::read(path).map_err(|e| e.to_string())?,
+                    )),
                 );
             }
         }
@@ -113,21 +113,29 @@ impl Catalog {
             if definition.value("model").is_empty() {
                 continue;
             }
-            let model_key = normalize(&definition.model_path()?);
-            let source = index
-                .get(&model_key)
-                .ok_or_else(|| format!("Missing component model {model_key}"))?
-                .clone();
-            let model = if let Some(model) = models.get(&model_key) {
-                model.clone()
-            } else {
+            let loaded = (|| -> Result<_, String> {
+                let model_key = normalize(&definition.model_path()?);
+                let source = index
+                    .get(&model_key)
+                    .ok_or_else(|| format!("Missing component model {model_key}"))?
+                    .clone();
+                if let Some(model) = models.get(&model_key) {
+                    return Ok((source, model.clone()));
+                }
                 let model = Arc::new(
                     decoder
                         .decode(&std::fs::read(&source).map_err(|e| e.to_string())?)?
                         .model,
                 );
                 models.insert(model_key, model.clone());
-                model
+                Ok((source, model))
+            })();
+            let (source, model) = match loaded {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    warn!("Workshop catalog: skipped {key}: {e}");
+                    continue;
+                }
             };
             // Editing, placement proxies and the live garage use the same native
             // master-body frame as the static damage/benchmark scenes.
@@ -142,9 +150,15 @@ impl Catalog {
             if let Some(path) = index.get(&preview)
                 && !ui.images.contains_key(&preview)
             {
-                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                ui.images
-                    .insert(preview.clone(), decode_image(&bytes, "bmp")?);
+                match std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| decode_image(&bytes, "bmp"))
+                {
+                    Ok(image) => {
+                        ui.images.insert(preview.clone(), image);
+                    }
+                    Err(e) => warn!("Workshop catalog: no preview for {key}: {e}"),
+                }
             }
             components.insert(
                 key.clone(),
@@ -347,5 +361,42 @@ mod pose_tests {
             catalog.components.len()
         );
         assert!(count >= 58);
+    }
+}
+
+#[cfg(test)]
+mod community_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires a community content folder in RA2_GAME_DIR"]
+    fn community_robots_open_in_the_workshop() {
+        let root = PathBuf::from(std::env::var_os("RA2_GAME_DIR").expect("RA2_GAME_DIR"));
+        let catalog = Catalog::load(&root, &mut LegacyAssets::default()).unwrap();
+        let mut files = vec![];
+        crate::content::scan(&root, &mut files).unwrap();
+        let mut report = String::from("robot\tresult\n");
+        let (mut opened, mut total) = (0, 0);
+        for path in files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bot")))
+        {
+            total += 1;
+            let result = std::fs::read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| ra2_formats::bot::decode(&bytes))
+                .and_then(|robot| catalog.freeze(&robot).map(|_| ()));
+            opened += usize::from(result.is_ok());
+            let relative = path.strip_prefix(&root).unwrap().display();
+            let result = result
+                .err()
+                .unwrap_or_else(|| "ok".into())
+                .replace(['\t', '\n'], " ");
+            report.push_str(&format!("{relative}\t{result}\n"));
+        }
+        if let Some(out) = std::env::var_os("RA2_BOT_REPORT") {
+            std::fs::write(out, report).unwrap();
+        }
+        println!("{opened} of {total} robots open in the workshop");
+        assert!(total > 0);
     }
 }

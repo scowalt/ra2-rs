@@ -151,12 +151,19 @@ impl Reader<'_> {
         self.finish(&c);
         Ok(right_handed(m))
     }
-    fn material_list(&mut self, depth: usize) -> Result<BTreeMap<usize, Material>> {
+    fn material_list(
+        &mut self,
+        depth: usize,
+        expected: Option<usize>,
+    ) -> Result<BTreeMap<usize, Material>> {
         if depth > MAX_DEPTH {
             return Err(self.error("Material nesting too deep"));
         }
         let chunk = self.chunk(7)?;
         let count = self.count(12)?;
+        if expected.is_some_and(|expected| expected != count) {
+            return Err(self.error("Submaterial count mismatch"));
+        }
         let mut materials = BTreeMap::new();
         for _ in 0..count {
             let c = self.chunk(8)?;
@@ -191,13 +198,10 @@ impl Reader<'_> {
             }
             let sub_count = self.count(0)?;
             let submaterials = if sub_count > 0 {
-                self.material_list(depth + 1)?
+                self.material_list(depth + 1, Some(sub_count))?
             } else {
                 BTreeMap::new()
             };
-            if submaterials.len() != sub_count {
-                return Err(self.error("Submaterial count mismatch"));
-            }
             let texture = textures
                 .iter()
                 .find(|(kind, _)| *kind == 1)
@@ -206,8 +210,13 @@ impl Reader<'_> {
                 .iter()
                 .find(|(kind, _)| *kind == 6)
                 .map(|(_, t)| t.clone());
-            if materials
-                .insert(
+            if materials.contains_key(&id) {
+                self.report.warnings.push(format!(
+                    "Material {id} is defined again at 0x{:x}; keeping the first definition",
+                    c.offset
+                ));
+            } else {
+                materials.insert(
                     id,
                     Material {
                         name,
@@ -218,10 +227,7 @@ impl Reader<'_> {
                         opacity_texture,
                         submaterials,
                     },
-                )
-                .is_some()
-            {
-                return Err(self.error("Duplicate material identifier"));
+                );
             }
             self.finish(&c);
         }
@@ -465,10 +471,26 @@ impl Reader<'_> {
             }
             31 => {
                 self.string()?;
-                let pairs = self.count(0)?;
+                let pairs = match self.bytes.get(self.pos..self.pos + 4) {
+                    Some([0xff, 0xff, 0xff, 0xff | 0x00]) => {
+                        self.u32()?;
+                        self.report
+                            .warnings
+                            .push("Disabled pair count -1 read as no disabled pairs".into());
+                        0
+                    }
+                    _ => self.count(0)?,
+                };
                 self.u32()?;
                 model.bodies.extend(self.bodies(0)?);
-                if pairs > 0 {
+                let pair_record =
+                    self.bytes.get(self.pos..self.pos + 4) == Some(&51u32.to_le_bytes());
+                if pairs > 0 && !pair_record {
+                    self.report.warnings.push(format!(
+                        "{pairs} disabled pairs declared but no pair record follows; reading none"
+                    ));
+                }
+                if pairs > 0 && pair_record {
                     let pair_chunk = self.chunk(51)?;
                     let count = self.count(8)?;
                     if count != pairs {
@@ -517,18 +539,14 @@ impl Reader<'_> {
             }
             30 => {
                 self.string()?;
-                self.vector()?;
-                self.f32()?;
-                self.f32()?;
+                self.take(20)?;
                 self.u32()?;
                 self.flag()?;
-                self.f32()?;
-                self.f32()?;
+                self.take(8)?;
                 self.flag()?;
-                self.f32()?;
-                self.f32()?;
+                self.take(8)?;
                 self.flag()?;
-                self.f32()?;
+                self.take(4)?;
                 self.u32()?;
                 self.extension(&c);
             }
@@ -636,7 +654,7 @@ pub fn decode(bytes: &[u8]) -> Result<ImportedModel> {
         r.u32()?;
     } // frame range, speed, ticks, background and ambient colors
     r.finish(&c);
-    let materials = r.material_list(0)?;
+    let materials = r.material_list(0, None)?;
     let mut model = Model {
         materials,
         ..Default::default()

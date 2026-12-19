@@ -254,3 +254,35 @@ fn cfz_roundtrip_bounds_and_case_insensitive_keys() {
         assert!(ComponentCatalog::from_cfz(&bytes[..end]).is_err());
     }
 }
+
+#[test]
+fn community_high_resolution_chassis_paint_is_scaled_to_the_native_size() {
+    let bytes = fixture(12, 1);
+    let marker = b"0\n1\n2\nfalse\n";
+    let at = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    let mut image = vec![0u8; 18];
+    image[2] = 2;
+    image[12..14].copy_from_slice(&512u16.to_le_bytes());
+    image[14..16].copy_from_slice(&512u16.to_le_bytes());
+    image[16] = 32;
+    image[17] = 32;
+    for y in 0..512 {
+        for x in 0..512 {
+            let blue = if (x + y) % 2 == 0 { 200 } else { 0 };
+            image.extend([blue, 40, 60, 0]);
+        }
+    }
+    let mut embedded = bytes[..at].to_vec();
+    embedded.extend(b"0\n1\n2\ntrue\n");
+    embedded.extend(image);
+    embedded.extend(&bytes[at + marker.len()..]);
+    let robot = bot::decode(&embedded).unwrap();
+    let texture = robot.chassis.texture.as_ref().unwrap();
+    assert_eq!(texture.len(), 18 + 256 * 256 * 4);
+    assert_eq!(&texture[18..21], &[100, 40, 60]);
+    let saved = bot::decode(&bot::encode(&robot).unwrap()).unwrap();
+    assert_eq!(saved.chassis.texture, robot.chassis.texture);
+}
