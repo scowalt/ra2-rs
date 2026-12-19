@@ -51,6 +51,7 @@ compile_icons() {
     --platform iphoneos \
     --minimum-deployment-target "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" \
     --app-icon AppIcon \
+    --target-device iphone \
     --target-device ipad \
     --output-partial-info-plist "$work/icons.plist" \
     --errors --warnings --output-format human-readable-text
