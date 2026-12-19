@@ -1,6 +1,6 @@
-# iPad build
+# iPhone and iPad build
 
-Builds on macOS with Xcode and the `aarch64-apple-ios` Rust target. The app ships without game files: on first launch, **Choose game files…** opens the iPad file picker for an installed Robot Arena 2 folder or a ZIP of it, then copies it into the app.
+Builds on macOS with Xcode and the `aarch64-apple-ios` Rust target. The app ships without game files: on first launch, **Choose game files…** opens the system file picker for an installed Robot Arena 2 folder or a ZIP of it, then copies it into the app.
 
 ```sh
 RA2_IOS_BUNDLE_ID=com.example.ra2rs tools/ios/package.sh simulator /tmp/BobotArena2.app
