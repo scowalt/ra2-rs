@@ -6,8 +6,7 @@
 //! * While a robot is being driven, the on-screen control surface (see [`controls`]) owns the
 //!   fingers that start on a widget and presses the very keys the robot is bound to.
 //!
-//! Uses only Bevy's `TouchInput`, so it is platform independent; only its registration is
-//! platform specific.
+//! On iPad the overlay and physical keyboard share a single set of pressed keys.
 mod controls;
 mod drive;
 mod keys;
@@ -33,6 +32,8 @@ pub struct TouchPlugin;
 
 impl Plugin for TouchPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(target_os = "ios")]
+        app.init_non_send::<crate::ios::keyboard::Keyboard>();
         // A finger is slower and less precise than a mouse: wider double-tap time and distance.
         // Phones have few fast cores and expensive thread wake-ups: with 3-4 fixed steps per frame
         // the multi-threaded executor spent ~10x more time synchronising than running systems
@@ -221,32 +222,29 @@ fn perf_log(
     *window = (0.0, 0, 0.0);
 }
 
-/// Presses and releases the keys implied by held widgets and the drive stick.
+/// Send physical and on-screen keys through the same input system as on desktop.
 fn emit_keys(
     mut surface: ResMut<Surface>,
-    windows: Query<Entity, With<Window>>,
+    windows: Query<(Entity, &Window)>,
+    #[cfg(target_os = "ios")] physical: NonSend<crate::ios::keyboard::Keyboard>,
     mut keyboard: MessageWriter<bevy::input::keyboard::KeyboardInput>,
 ) {
-    let Ok(entity) = windows.single() else {
+    let Ok((entity, _window)) = windows.single() else {
         return;
     };
-    for (code, down) in surface.key_changes() {
-        if let Some(key) = keys::key_for(code) {
-            keyboard.write(bevy::input::keyboard::KeyboardInput {
-                key_code: key,
-                logical_key: bevy::input::keyboard::Key::Unidentified(
-                    bevy::input::keyboard::NativeKey::Unidentified,
-                ),
-                state: if down {
-                    ButtonState::Pressed
-                } else {
-                    ButtonState::Released
-                },
-                text: None,
-                repeat: false,
-                window: entity,
-            });
-        }
+    #[cfg(target_os = "ios")]
+    let hardware = physical
+        .pressed(_window.focused)
+        .into_iter()
+        .filter_map(keys::key_for_usage);
+    #[cfg(not(target_os = "ios"))]
+    let hardware = [];
+    for (key, down) in surface.key_changes(hardware) {
+        keyboard.write(keys::event(entity, key, down));
+    }
+    #[cfg(target_os = "ios")]
+    for text in physical.take_text() {
+        keyboard.write_batch(keys::text_events(entity, text));
     }
 }
 
@@ -288,7 +286,18 @@ fn soft_keyboard(state: Res<crate::legacy_ui::State>, mut shown: Local<bool>) {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+fn soft_keyboard(
+    state: Res<crate::legacy_ui::State>,
+    windows: Query<&Window>,
+    physical: NonSend<crate::ios::keyboard::Keyboard>,
+) {
+    if windows.single().is_ok_and(|window| window.focused) {
+        physical.focus(!state.focused.is_empty());
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn soft_keyboard() {}
 
 #[derive(Component)]
@@ -307,7 +316,7 @@ fn text_strip(
     mut blink: Local<(f32, String)>,
     time: Res<Time<Real>>,
 ) {
-    if !cfg!(target_os = "android") {
+    if !cfg!(mobile) {
         return;
     }
     let name = &state.focused;
