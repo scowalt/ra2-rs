@@ -2246,3 +2246,55 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
             .any(|n| n.source == Some(0))
     );
 }
+
+#[test]
+#[ignore = "requires a community robot and its parts; RA2_COMMUNITY_BOT selects it"]
+fn community_robot_drives_and_spins_in_garage() {
+    let path = std::env::var("RA2_COMMUNITY_BOT")
+        .unwrap_or_else(|_| "Robot Designs/Hypno-Disc.bot".into());
+    let keys: Vec<i32> = std::env::var("RA2_COMMUNITY_KEYS").map_or(vec![57, 200], |k| {
+        k.split(',').map(|k| k.parse().unwrap()).collect()
+    });
+    let (mut app, robot) = native_garage(&path);
+    for _ in 0..240 {
+        app.update();
+    }
+    let body = app.world().resource::<Garage>().bodies[0];
+    let start = app.world().get::<Transform>(body).unwrap().translation;
+    let joints = app
+        .world()
+        .resource::<Garage>()
+        .rig
+        .as_ref()
+        .unwrap()
+        .joints
+        .clone();
+    let mut spin = vec![0_f32; joints.len()];
+    for frame in 0..480 {
+        press_native_keys(&mut app, &robot, &keys);
+        app.update();
+        let g = app.world().resource::<Garage>();
+        for (i, j) in joints.iter().enumerate() {
+            if j.kind == ActuatorKind::Spin {
+                let p = app.world().get::<Velocity>(g.bodies[j.parent]).unwrap();
+                let c = app.world().get::<Velocity>(g.bodies[j.child]).unwrap();
+                spin[i] = spin[i].max((c.angular - p.angular).length());
+            }
+        }
+        if frame % 60 == 59 {
+            let t = app.world().get::<Transform>(body).unwrap();
+            println!(
+                "t={:.1}s pos={:.2} up={:.2}",
+                (frame + 1) as f32 / 120.0,
+                t.translation,
+                t.rotation * Vec3::Y
+            );
+        }
+    }
+    let end = app.world().get::<Transform>(body).unwrap().translation;
+    for (j, s) in joints.iter().zip(&spin) {
+        println!("{} {s:.1} rad/s", robot.components[j.component].definition);
+    }
+    assert!((end - start).xz().length() > 0.2, "robot did not drive");
+    assert!(spin.iter().any(|s| *s > 20.0), "no weapon spun up");
+}
