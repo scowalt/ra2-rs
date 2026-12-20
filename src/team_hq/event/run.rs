@@ -1,7 +1,15 @@
 //! A competition event in progress: a seeded single-elimination field of sixteen entrants.
 //! Pure state with no Bevy types, so every transition is unit-tested.
 
+use std::collections::BTreeMap;
+
 pub const FIELD: usize = 16;
+
+/// A guess: no source gives the numbers. Winning round `round` (0-based) of a match between
+/// `bots` robots earns ten points for each opponent beaten, times the round number.
+pub fn round_points(round: usize, bots: usize) -> u32 {
+    10 * (round as u32 + 1) * (bots as u32).saturating_sub(1)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entrant {
@@ -46,6 +54,7 @@ pub enum MatchResult {
     Lost {
         points: u32,
         kills: u32,
+        winner: Option<usize>,
     },
     Draw,
 }
@@ -158,6 +167,7 @@ impl EventRun {
             self.finish_match(MatchResult::Lost {
                 points: 0,
                 kills: 0,
+                winner: None,
             });
         }
     }
@@ -166,7 +176,6 @@ impl EventRun {
         let Stage::Round { round } = self.stage else {
             return;
         };
-        let player = Entrant::Player;
         match result {
             MatchResult::Draw => {}
             MatchResult::Won {
@@ -175,7 +184,7 @@ impl EventRun {
                 seconds,
             } => {
                 self.tally.wins += 1;
-                self.tally.points += points;
+                self.tally.points += round_points(round, self.bots);
                 self.tally.best_match = self.tally.best_match.max(points);
                 self.tally.kills += kills;
                 self.tally.fastest_win = Some(
@@ -183,7 +192,7 @@ impl EventRun {
                         .fastest_win
                         .map_or(seconds, |fastest| fastest.min(seconds)),
                 );
-                self.resolve_round(round, Some(player));
+                self.resolve_round(round, Fate::Advances);
                 self.stage = if round + 1 == self.total_rounds {
                     Stage::Won
                 } else {
@@ -197,12 +206,15 @@ impl EventRun {
                     Stage::Round { round: round + 1 }
                 };
             }
-            MatchResult::Lost { points, kills } => {
+            MatchResult::Lost {
+                points,
+                kills,
+                winner,
+            } => {
                 self.tally.losses += 1;
-                self.tally.points += points;
                 self.tally.best_match = self.tally.best_match.max(points);
                 self.tally.kills += kills;
-                self.resolve_round(round, None);
+                self.resolve_round(round, Fate::Beaten(winner));
                 self.stage = Stage::Eliminated { round };
             }
         }
@@ -210,23 +222,55 @@ impl EventRun {
     pub fn forfeit(&mut self) {
         self.in_match = false;
         if let Stage::Round { round } = self.stage {
-            self.resolve_round(round, None);
+            self.resolve_round(round, Fate::Beaten(None));
             self.stage = Stage::Eliminated { round };
         }
     }
-    /// Matches between AI teams have no simulation: a seeded draw picks each winner.
-    fn resolve_round(&mut self, round: usize, player_won: Option<Entrant>) {
+    /// Matches between AI teams have no simulation: a seeded draw picks each winner. When the
+    /// player is beaten, or forfeits, an opponent of the player's group takes the match.
+    fn resolve_round(&mut self, round: usize, fate: Fate) {
         let seed = self.seed;
         let record = &mut self.rounds[round];
         for (index, group) in record.groups.iter().enumerate() {
+            let draw = mix(seed ^ mix(((round as u64) << 32) | (index as u64 + 1))) as usize;
             record.winners[index] = if group.contains(&Entrant::Player) {
-                player_won
+                match fate {
+                    Fate::Advances => Some(Entrant::Player),
+                    Fate::Beaten(preferred) => {
+                        let opponents: Vec<_> = group
+                            .iter()
+                            .copied()
+                            .filter(|e| *e != Entrant::Player)
+                            .collect();
+                        let pick = preferred
+                            .filter(|&i| i < opponents.len())
+                            .unwrap_or(draw % opponents.len());
+                        Some(opponents[pick])
+                    }
+                }
             } else {
-                let draw = mix(seed ^ mix(((round as u64) << 32) | (index as u64 + 1)));
-                Some(group[draw as usize % group.len()])
+                Some(group[draw % group.len()])
             };
         }
     }
+    /// Points each AI team earned for the rounds it won, by AI team ID.
+    pub fn ai_points(&self) -> BTreeMap<usize, u32> {
+        let mut earned = BTreeMap::new();
+        for (round, record) in self.rounds.iter().enumerate() {
+            for winner in record.winners.iter().flatten() {
+                if let Entrant::Ai { team, .. } = winner {
+                    *earned.entry(*team).or_insert(0) += round_points(round, self.bots);
+                }
+            }
+        }
+        earned
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Fate {
+    Advances,
+    Beaten(Option<usize>),
 }
 
 #[cfg(test)]
@@ -301,7 +345,7 @@ mod tests {
             Tally {
                 wins: 4,
                 losses: 0,
-                points: 160,
+                points: 100,
                 best_match: 40,
                 kills: 4,
                 fastest_win: Some(90.)
@@ -342,6 +386,7 @@ mod tests {
         run.finish_match(MatchResult::Lost {
             points: 12,
             kills: 0,
+            winner: None,
         });
         assert_eq!(run.stage, Stage::Eliminated { round: 1 });
         assert_eq!(run.rounds_won(), 1);
@@ -350,18 +395,18 @@ mod tests {
             Tally {
                 wins: 1,
                 losses: 1,
-                points: 52,
+                points: 10,
                 best_match: 40,
                 kills: 1,
                 fastest_win: Some(90.)
             }
         );
         assert!(run.round().is_none() && run.opponents().is_empty());
-        assert_eq!(run.rounds[1].winners.iter().flatten().count(), 3);
-        assert_eq!(
-            run.rounds[1].winners[run.rounds[1].player_group().unwrap()],
-            None
-        );
+        let round = &run.rounds[1];
+        assert_eq!(round.winners.iter().flatten().count(), 4);
+        let beaten_by = round.winners[round.player_group().unwrap()].unwrap();
+        assert!(matches!(beaten_by, Entrant::Ai { .. }));
+        assert!(round.groups[round.player_group().unwrap()].contains(&beaten_by));
         assert_eq!(run.heading(), "ELIMINATED IN ROUND 2");
         run.finish_match(win());
         assert_eq!(run.stage, Stage::Eliminated { round: 1 });
@@ -413,5 +458,76 @@ mod tests {
         for winners in [play(3), play(4)] {
             assert!(winners.iter().all(Option::is_some));
         }
+    }
+
+    #[test]
+    fn winning_a_round_earns_ten_points_per_opponent_times_the_round() {
+        assert_eq!([0, 1, 2, 3].map(|r| round_points(r, 2)), [10, 20, 30, 40]);
+        assert_eq!([0, 1].map(|r| round_points(r, 4)), [30, 60]);
+        assert_eq!((0..4).map(|r| round_points(r, 2)).sum::<u32>(), 100);
+        assert_eq!((0..2).map(|r| round_points(r, 4)).sum::<u32>(), 90);
+    }
+
+    #[test]
+    fn the_player_earns_points_for_each_round_won_and_keeps_them_on_forfeit() {
+        let mut run = run(2, 4, 5);
+        run.finish_match(win());
+        run.finish_match(win());
+        assert_eq!(run.tally.points, 30);
+        run.forfeit();
+        assert_eq!(run.stage, Stage::Eliminated { round: 2 });
+        assert_eq!(run.tally.points, 30);
+        let mut beaten = self::run(4, 2, 5);
+        beaten.finish_match(MatchResult::Lost {
+            points: 99,
+            kills: 0,
+            winner: Some(1),
+        });
+        assert_eq!(beaten.tally.points, 0);
+        assert_eq!(beaten.tally.best_match, 99);
+    }
+
+    #[test]
+    fn ai_teams_earn_the_points_of_every_round_they_win() {
+        let mut run = run(2, 4, 5);
+        assert!(run.ai_points().is_empty());
+        run.finish_match(win());
+        let first = run.ai_points();
+        assert_eq!(first.len(), 7);
+        assert!(first.values().all(|&points| points == 10));
+        run.finish_match(win());
+        let both = run.ai_points();
+        assert_eq!(both.values().sum::<u32>(), 7 * 10 + 3 * 20);
+        assert!(both.values().any(|&points| points == 30));
+        run.finish_match(MatchResult::Lost {
+            points: 0,
+            kills: 0,
+            winner: None,
+        });
+        assert_eq!(
+            run.ai_points().values().sum::<u32>(),
+            7 * 10 + 3 * 20 + 2 * 30
+        );
+    }
+
+    #[test]
+    fn the_robot_that_beat_the_player_takes_the_match_and_its_points() {
+        let mut run = run(4, 2, 9);
+        let opponents = run.opponents();
+        run.finish_match(MatchResult::Lost {
+            points: 0,
+            kills: 0,
+            winner: Some(2),
+        });
+        let round = &run.rounds[0];
+        assert_eq!(
+            round.winners[round.player_group().unwrap()],
+            Some(opponents[2])
+        );
+        let Entrant::Ai { team, .. } = opponents[2] else {
+            unreachable!()
+        };
+        assert_eq!(run.ai_points()[&team], 30);
+        assert_eq!(run.ai_points().values().sum::<u32>(), 4 * 30);
     }
 }

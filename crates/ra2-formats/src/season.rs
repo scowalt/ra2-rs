@@ -149,7 +149,11 @@ impl Team {
             self.lines[STATS + 8] = season.fastest_win.to_string().into_bytes();
         }
         if current.opponents != season.opponents {
+            let trailing_space = self.lines[tail].ends_with(b" ");
             self.lines[tail] = join(&season.opponents);
+            if trailing_space {
+                self.lines[tail].push(b' ');
+            }
         }
         if current.league != season.league {
             self.lines[tail + 3] = season.league.to_string().into_bytes();
@@ -228,6 +232,26 @@ mod tests {
         cleared.set_season(&season).unwrap();
         assert_eq!(cleared.season().unwrap(), season);
         assert_eq!(cleared.lines.len(), Team::empty().lines.len());
+    }
+
+    #[test]
+    fn opponent_scores_keep_the_trailing_space_of_the_line_they_replace() {
+        let mut spaced = Team::empty();
+        let mut season = spaced.season().unwrap();
+        assert!(spaced.lines[spaced.lines.len() - 4].ends_with(b" "));
+        season.opponents[0] = 10;
+        season.opponents[14] = 30;
+        spaced.set_season(&season).unwrap();
+        assert_eq!(
+            spaced.lines[spaced.lines.len() - 4],
+            b"10 0 0 0 0 0 0 0 0 0 0 0 0 0 30 "
+        );
+        let mut bare = Team::empty();
+        let end = bare.lines.len() - 4;
+        bare.lines[end] = b"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0".to_vec();
+        bare.set_season(&season).unwrap();
+        assert_eq!(bare.lines[end], b"10 0 0 0 0 0 0 0 0 0 0 0 0 0 30");
+        assert_eq!(bare.season().unwrap(), season);
     }
 
     #[test]

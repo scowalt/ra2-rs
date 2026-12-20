@@ -23,6 +23,9 @@ use std::sync::Arc;
 struct Capture(Handle<Image>);
 
 #[derive(Resource)]
+struct Opponents(Vec<u32>);
+
+#[derive(Resource)]
 struct Baseline {
     arena: usize,
     mode: arena_core::match_rules::Mode,
@@ -138,6 +141,36 @@ fn run_of(world: &World) -> super::run::EventRun {
         .clone()
         .expect("an event is in progress")
 }
+fn shown(world: &World, name: &str) -> String {
+    let root = world.resource::<legacy_ui::State>().root.clone().unwrap();
+    let mut text = String::new();
+    root.find(name).unwrap().visit(&mut |w| {
+        if w.kind == "Text" && text.is_empty() {
+            text = w.value("_Text").into();
+        }
+    });
+    text
+}
+/// The AI scores in Teams.txt must be exactly what the finished events earned the AI teams.
+fn expect_opponents(world: &mut World) {
+    let earned = world
+        .resource::<Event>()
+        .finished
+        .as_ref()
+        .unwrap()
+        .run
+        .ai_points();
+    let ids = world
+        .resource::<crate::team_hq::data::NativeData>()
+        .opponent_ids
+        .clone();
+    let mut expected = world.resource::<Opponents>().0.clone();
+    for (team, points) in earned {
+        expected[ids.iter().position(|&id| id == team).unwrap()] += points;
+    }
+    assert_eq!(season(world).opponents, expected);
+    world.insert_resource(Opponents(expected));
+}
 fn act(f: impl Fn(&mut World) + Send + Sync + 'static) -> Step {
     Step::Run(Arc::new(f))
 }
@@ -198,6 +231,7 @@ fn script() -> Vec<Step> {
             weight: s.weight,
         };
         w.insert_resource(baseline);
+        w.insert_resource(Opponents(vec![0; 15]));
         w.resource_mut::<Navigation>().page = Page::TeamSelect;
     }));
     s.extend(click("team:0"));
@@ -319,6 +353,7 @@ fn script() -> Vec<Step> {
     }));
     s.extend(look("11-event-results"));
     s.push(act(|w| {
+        expect_opponents(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
         assert_eq!(done.run.stage, Stage::Eliminated { round: 1 });
         assert_eq!(done.team, "The Rookies");
@@ -329,14 +364,18 @@ fn script() -> Vec<Step> {
         );
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["prize description"], done.prize.text);
-        let points = done.run.tally.points;
+        assert_eq!(done.run.tally.points, 10);
+        assert_eq!(shown(w, "team points"), "10");
+        assert_eq!(shown(w, "rounds won"), "1/4");
+        let best = done.run.tally.best_match;
         let fastest = done.run.tally.fastest_win.unwrap();
         let s = season(w);
         assert_eq!(
             (s.total_events, s.wins, s.losses, s.events_won, s.kills),
             (1, 1, 0, 0, 1)
         );
-        assert_eq!((s.points, s.highest_score), (points, points));
+        assert_eq!((s.points, s.highest_score), (10, best));
+        assert!(s.opponents.iter().sum::<u32>() >= 80);
         assert_eq!(s.fastest_win, fastest);
         assert!(s.prizes.is_empty());
         assert_eq!(s.schedule, Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
@@ -371,8 +410,12 @@ fn script() -> Vec<Step> {
     }));
     s.extend(look("14-event-won"));
     s.push(act(|w| {
+        expect_opponents(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
         assert_eq!(done.run.stage, Stage::Won);
+        assert_eq!(done.run.tally.points, 100);
+        assert_eq!(shown(w, "team points"), "100");
+        assert_eq!(shown(w, "rounds won"), "4/4");
         assert!(
             done.prize.text.contains("won the event") || done.prize.text.contains("FIRST PLACE"),
             "{}",
@@ -380,6 +423,7 @@ fn script() -> Vec<Step> {
         );
         let s = season(w);
         assert_eq!((s.total_events, s.wins, s.events_won), (2, 5, 1));
+        assert_eq!(s.points, 110);
         assert_eq!(
             s.prizes,
             [b"UI\\teamhq\\events\\trophies\\Masters Trophy.tga".to_vec()]
@@ -411,7 +455,10 @@ fn script() -> Vec<Step> {
     }));
     s.extend(look("18-four-bot-won"));
     s.push(act(|w| {
+        expect_opponents(w);
+        assert_eq!(shown(w, "team points"), "90");
         let s = season(w);
+        assert_eq!(s.points, 200);
         assert_eq!((s.total_events, s.wins, s.events_won), (3, 7, 2));
         assert_eq!(s.prizes.len(), 2);
         assert_eq!(s.schedule, Some(vec![2, 3, 4, 6, 7, 8]));
@@ -443,7 +490,10 @@ fn script() -> Vec<Step> {
     }));
     s.extend(look("20-event-lost"));
     s.push(act(|w| {
+        expect_opponents(w);
+        assert_eq!(shown(w, "team points"), "0");
         let s = season(w);
+        assert_eq!(s.points, 200);
         assert_eq!(
             (s.total_events, s.wins, s.losses, s.events_won),
             (4, 7, 1, 2)
@@ -483,8 +533,10 @@ fn script() -> Vec<Step> {
     }));
     s.extend(look("21-end-match-forfeits-the-round"));
     s.push(act(|w| {
+        expect_opponents(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
         assert_eq!(done.run.stage, Stage::Eliminated { round: 0 });
+        assert_eq!(done.run.ai_points().values().sum::<u32>(), 4 * 30);
         assert_eq!((done.run.tally.wins, done.run.tally.losses), (0, 1));
         let s = season(w);
         assert_eq!(
@@ -496,6 +548,17 @@ fn script() -> Vec<Step> {
     s.extend(click("continue button"));
     s.push(on_page(Page::TeamHQ));
     s.extend(look("22-events-tab-completed"));
+    s.extend(click("league button"));
+    s.extend(look("23-league-standings"));
+    s.push(act(|w| {
+        let s = season(w);
+        let rank = 1 + s.opponents.iter().filter(|&&p| p > s.points).count();
+        let grid = &w.resource::<legacy_ui::State>().cells["league grid"];
+        assert_eq!(grid.len(), 16);
+        let player = grid.iter().position(|c| c.selected).unwrap();
+        assert_eq!(player + 1, rank, "{:?} / {}", s.opponents, s.points);
+        assert!(s.opponents.iter().sum::<u32>() > 0);
+    }));
     s.push(Step::Wait(30));
     s.push(act(|w| {
         let s = w.resource::<Session>();

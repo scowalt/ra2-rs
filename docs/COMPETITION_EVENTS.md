@@ -22,6 +22,24 @@ choosing End Match in the pause menu, or closing the game during a match counts 
 
 Rounds won pick the prize: `Events.txt` lists `rounds + 1` prizes, the last for winning the event.
 
+## Team points
+
+The game's help (`help_eventbracket.gib`) and manual say team points are scored for each round a
+team wins, the final round scores the most, and they feed the league standings. They give no
+numbers. **The numbers here are a guess:** winning round `r` (1-based) of a match between `b`
+robots earns `10 x r x (b - 1)` points (`round_points` in `team_hq/event/run.rs`).
+
+| Event | Rounds | Points per round | Winning the event |
+| --- | --- | --- | --- |
+| 1v1 | 4 | 10, 20, 30, 40 | 100 |
+| four bots | 2 | 30, 60 | 90 |
+
+The player keeps the points of every round won, also after a forfeit. AI teams earn the same
+points for the rounds they win in the bracket, whether the match was drawn at random or played
+against the player (a robot that beats the player, or takes the match when the player forfeits or
+leaves, wins it). The rounds that follow the player's elimination are not simulated, so they earn
+the AI teams nothing.
+
 ## Saved state
 
 The run in progress lives in `Teams/Team{id}/Event.txt`, a versioned text file
@@ -39,7 +57,8 @@ When a run ends, the team record in Teams.txt changes (`team_hq/event/settle.rs`
 | highest score | the larger of its value and the best single match score of the event |
 | fastest win | the smaller of its value and the quickest won match, in seconds |
 | kills | opponents eliminated in matches the player won |
-| points | + team points (the player's match scores added up) |
+| points | + the player's team points for the event |
+| opponent scores | + the points each AI team earned, on that team's place in the 15-number opponents line that the league standings read; written together with `points` |
 | prize list | the event's trophy `.tga` path, when the event is won |
 | schedule | the event leaves the remaining list; the first change writes the nine events shown by default |
 | `Robot In Event:` | back to -1 |
@@ -53,4 +72,6 @@ was; the original Teams.txt and AI/Teams.txt round-trip byte for byte.
   `event_results` arena with the prize model; ours shows the window and the prize text on black.
 * The end of a season is not implemented. After the last event of the schedule the schedule is
   cleared, so the next nine events are offered again and the season counter stays put.
-* AI teams earn no league points for matches between themselves.
+* Team points and their per-round numbers are a guess (see above).
+* Current season rank on the History tab shows the rank stored in the record while a schedule
+  exists, so it does not follow the new points; the League tab does.

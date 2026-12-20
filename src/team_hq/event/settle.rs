@@ -41,7 +41,8 @@ pub fn calendar(schedule: Option<&[usize]>, catalog: usize) -> Vec<(usize, Avail
     }
 }
 
-pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun) {
+/// `opponent_ids` lists the AI team of each place in the season's opponent scores.
+pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun, opponent_ids: &[usize]) {
     let tally = &run.tally;
     season.total_events = season.total_events.saturating_add(1);
     season.wins = season.wins.saturating_add(tally.wins);
@@ -49,6 +50,15 @@ pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun) {
     season.kills = season.kills.saturating_add(tally.kills);
     season.points = season.points.saturating_add(tally.points);
     season.highest_score = season.highest_score.max(tally.best_match);
+    for (team, earned) in run.ai_points() {
+        if let Some(score) = opponent_ids
+            .iter()
+            .position(|&id| id == team)
+            .and_then(|place| season.opponents.get_mut(place))
+        {
+            *score = score.saturating_add(earned);
+        }
+    }
     if let Some(seconds) = tally.fastest_win {
         season.fastest_win = season.fastest_win.min(seconds);
     }
@@ -85,6 +95,9 @@ mod tests {
             ..events[0].clone()
         }
     }
+    fn ids() -> Vec<usize> {
+        (0..15).collect()
+    }
     fn run(wins: usize) -> EventRun {
         let ai: Vec<_> = (0..15).map(|t| (t, 0)).collect();
         let mut run = EventRun::start(0, 1, 2, 4, &ai, 1).unwrap();
@@ -99,6 +112,7 @@ mod tests {
             run.finish_match(MatchResult::Lost {
                 points: 7,
                 kills: 0,
+                winner: None,
             });
         }
         run
@@ -132,12 +146,12 @@ mod tests {
     #[test]
     fn a_win_updates_statistics_the_trophy_list_and_the_schedule() {
         let mut season = Team::empty().season().unwrap();
-        settle(&mut season, &spec(3), &run(4));
+        settle(&mut season, &spec(3), &run(4), &ids());
         assert_eq!(season.total_events, 1);
         assert_eq!((season.wins, season.losses, season.events_won), (4, 0, 1));
         assert_eq!(
             (season.points, season.highest_score, season.kills),
-            (200, 50, 4)
+            (100, 50, 4)
         );
         assert_eq!(season.fastest_win, 70.);
         assert_eq!(
@@ -153,19 +167,49 @@ mod tests {
         season.highest_score = 500;
         season.fastest_win = 30.;
         season.events_won = 2;
-        settle(&mut season, &spec(0), &run(2));
+        settle(&mut season, &spec(0), &run(2), &ids());
         assert_eq!((season.wins, season.losses, season.events_won), (2, 1, 2));
         assert_eq!(season.highest_score, 500);
         assert_eq!(season.fastest_win, 30.);
         assert!(season.prizes.is_empty());
-        assert_eq!(season.points, 107);
+        assert_eq!(season.points, 30);
+    }
+
+    #[test]
+    fn the_player_and_the_ai_teams_score_in_the_same_settlement() {
+        let mut season = Team::empty().season().unwrap();
+        season.points = 5;
+        season.opponents[3] = 1000;
+        let run = run(4);
+        settle(&mut season, &spec(3), &run, &ids());
+        assert_eq!(season.points, 105);
+        assert_eq!(
+            season.opponents.iter().sum::<u32>(),
+            1000 + 7 * 10 + 3 * 20 + 30
+        );
+        let earned = run.ai_points();
+        for (place, score) in season.opponents.iter().enumerate() {
+            let before = if place == 3 { 1000 } else { 0 };
+            assert_eq!(*score, before + earned.get(&place).copied().unwrap_or(0));
+        }
+    }
+
+    #[test]
+    fn scores_follow_the_season_places_of_the_ai_teams_not_their_ids() {
+        let mut season = Team::empty().season().unwrap();
+        let reversed: Vec<usize> = (0..15).rev().collect();
+        let run = run(2);
+        settle(&mut season, &spec(0), &run, &reversed);
+        for (team, earned) in run.ai_points() {
+            assert_eq!(season.opponents[14 - team], earned);
+        }
     }
 
     #[test]
     fn finishing_the_last_scheduled_event_starts_the_next_schedule() {
         let mut season = Team::empty().season().unwrap();
         season.schedule = Some(vec![5]);
-        settle(&mut season, &spec(5), &run(1));
+        settle(&mut season, &spec(5), &run(1), &ids());
         assert_eq!(season.schedule, None);
     }
 }

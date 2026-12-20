@@ -239,7 +239,7 @@ pub fn save_or_settle(
     let mut season = record
         .season()
         .ok_or("This team's season record cannot be read")?;
-    settle::settle(&mut season, spec, &run);
+    settle::settle(&mut season, spec, &run, &data.opponent_ids);
     record.set_season(&season)?;
     record.set_robot_in_event(None)?;
     let team = record.name();
@@ -352,6 +352,7 @@ pub fn finish_match(session: &Session) -> MatchResult {
         return MatchResult::Lost {
             points: 0,
             kills: 0,
+            winner: None,
         };
     };
     let points = session.score[0].max(0.) as u32;
@@ -364,7 +365,11 @@ pub fn finish_match(session: &Session) -> MatchResult {
                 .count() as u32,
             seconds: (session.minutes as f32 * 60. - session.remaining).max(0.),
         },
-        Some(_) => MatchResult::Lost { points, kills: 0 },
+        Some(slot) => MatchResult::Lost {
+            points,
+            kills: 0,
+            winner: Some(slot - 1),
+        },
     }
 }
 
