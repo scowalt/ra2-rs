@@ -1,0 +1,272 @@
+//! Plain-text sidecar that lets an event be finished later: Teams/Team{id}/Event.txt.
+use super::run::{Entrant, EventRun, FIELD, Round, Stage, Tally};
+use std::path::{Path, PathBuf};
+
+const HEADER: &str = "RA2-RS-EVENT 1";
+
+pub fn path(root: &Path, team: usize) -> PathBuf {
+    root.join("Teams")
+        .join(format!("Team{team}"))
+        .join("Event.txt")
+}
+
+fn entrant(e: Entrant) -> String {
+    match e {
+        Entrant::Player => "P".into(),
+        Entrant::Ai { team, bot } => format!("A{team}.{bot}"),
+    }
+}
+fn parse_entrant(token: &str) -> Result<Entrant, String> {
+    if token == "P" {
+        return Ok(Entrant::Player);
+    }
+    let (team, bot) = token
+        .strip_prefix('A')
+        .and_then(|rest| rest.split_once('.'))
+        .ok_or("Invalid entrant in the saved event")?;
+    Ok(Entrant::Ai {
+        team: team
+            .parse()
+            .map_err(|_| "Invalid team in the saved event")?,
+        bot: bot
+            .parse()
+            .map_err(|_| "Invalid robot in the saved event")?,
+    })
+}
+
+pub fn encode(run: &EventRun) -> String {
+    let stage = match run.stage {
+        Stage::Round { round } => format!("round {round}"),
+        Stage::Eliminated { round } => format!("eliminated {round}"),
+        Stage::Won => "won".into(),
+    };
+    let mut text = format!(
+        "{HEADER}\nevent {}\nslot {}\nbots {}\ntotal_rounds {}\nseed {}\nstage {stage}\nin_match {}\nwins {}\nlosses {}\npoints {}\nbest {}\nkills {}\nfastest {}\n",
+        run.event,
+        run.slot,
+        run.bots,
+        run.total_rounds,
+        run.seed,
+        u8::from(run.in_match),
+        run.tally.wins,
+        run.tally.losses,
+        run.tally.points,
+        run.tally.best_match,
+        run.tally.kills,
+        run.tally
+            .fastest_win
+            .map_or("none".into(), |seconds| seconds.to_string()),
+    );
+    for round in &run.rounds {
+        text += "round\n";
+        for (group, winner) in round.groups.iter().zip(&round.winners) {
+            text += &format!(
+                "g {} {}\n",
+                winner.map_or("-".into(), entrant),
+                group
+                    .iter()
+                    .map(|e| entrant(*e))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+    }
+    text
+}
+
+pub fn decode(text: &str) -> Result<EventRun, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(HEADER) {
+        return Err("Unsupported saved event version".into());
+    }
+    let mut field = |key: &str| -> Result<String, String> {
+        lines
+            .next()
+            .and_then(|l| l.strip_prefix(key))
+            .and_then(|l| l.strip_prefix(' '))
+            .map(String::from)
+            .ok_or_else(|| format!("The saved event lacks its {key}"))
+    };
+    let number = |value: String, key: &str| {
+        value
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid {key} in the saved event"))
+    };
+    let event = number(field("event")?, "event")? as usize;
+    let slot = number(field("slot")?, "slot")? as usize;
+    let bots = number(field("bots")?, "bots")? as usize;
+    let total_rounds = number(field("total_rounds")?, "rounds")? as usize;
+    let seed = number(field("seed")?, "seed")?;
+    let stage = field("stage")?;
+    let in_match = number(field("in_match")?, "match flag")? == 1;
+    let tally = Tally {
+        wins: number(field("wins")?, "wins")? as u32,
+        losses: number(field("losses")?, "losses")? as u32,
+        points: number(field("points")?, "points")? as u32,
+        best_match: number(field("best")?, "best score")? as u32,
+        kills: number(field("kills")?, "kills")? as u32,
+        fastest_win: match field("fastest")?.as_str() {
+            "none" => None,
+            seconds => Some(seconds.parse().map_err(|_| "Invalid fastest win")?),
+        },
+    };
+    let stage = match stage.split_once(' ') {
+        Some(("round", n)) => Stage::Round {
+            round: n.parse().map_err(|_| "Invalid round")?,
+        },
+        Some(("eliminated", n)) => Stage::Eliminated {
+            round: n.parse().map_err(|_| "Invalid round")?,
+        },
+        None if stage == "won" => Stage::Won,
+        _ => return Err("Invalid stage in the saved event".into()),
+    };
+    let mut rounds: Vec<Round> = vec![];
+    for line in lines {
+        if line == "round" {
+            rounds.push(Round {
+                groups: vec![],
+                winners: vec![],
+            });
+            continue;
+        }
+        let mut tokens = line
+            .strip_prefix("g ")
+            .ok_or("Invalid group in the saved event")?
+            .split(' ');
+        let winner = match tokens.next() {
+            Some("-") => None,
+            Some(token) => Some(parse_entrant(token)?),
+            None => return Err("Invalid group in the saved event".into()),
+        };
+        let group = tokens.map(parse_entrant).collect::<Result<Vec<_>, _>>()?;
+        let round = rounds.last_mut().ok_or("A group precedes its round")?;
+        round.groups.push(group);
+        round.winners.push(winner);
+    }
+    let run = EventRun {
+        event,
+        slot,
+        bots,
+        total_rounds,
+        seed,
+        rounds,
+        stage,
+        in_match,
+        tally,
+    };
+    validate(&run)?;
+    Ok(run)
+}
+
+fn validate(run: &EventRun) -> Result<(), String> {
+    let invalid = || Err("The saved event does not describe a valid bracket".to_string());
+    if run.slot >= 6
+        || !(2..=4).contains(&run.bots)
+        || run.bots.checked_pow(run.total_rounds as u32) != Some(FIELD)
+    {
+        return invalid();
+    }
+    let current = match run.stage {
+        Stage::Round { round } | Stage::Eliminated { round } => round,
+        Stage::Won => run.total_rounds - 1,
+    };
+    let fits = |(n, round): (usize, &Round)| {
+        round.winners.len() == round.groups.len()
+            && run
+                .bots
+                .checked_pow(n as u32 + 1)
+                .and_then(|places| round.groups.len().checked_mul(places))
+                == Some(FIELD)
+            && round.groups.iter().all(|g| g.len() == run.bots)
+            && round.player_group().is_some()
+    };
+    if run.rounds.len() != current + 1 || !run.rounds.iter().enumerate().all(fits) {
+        return invalid();
+    }
+    Ok(())
+}
+
+pub fn load(root: &Path, team: usize) -> Result<Option<EventRun>, String> {
+    match std::fs::read_to_string(path(root, team)) {
+        Ok(text) => decode(&text).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub fn save(root: &Path, team: usize, run: &EventRun) -> Result<(), String> {
+    crate::team_hq::write_atomic(&path(root, team), encode(run).as_bytes())
+}
+pub fn remove(root: &Path, team: usize) -> Result<(), String> {
+    match std::fs::remove_file(path(root, team)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::run::MatchResult;
+    use super::*;
+
+    fn started() -> EventRun {
+        let ai: Vec<_> = (0..15).map(|t| (t, t % 3)).collect();
+        EventRun::start(3, 4, 2, 4, &ai, 77).unwrap()
+    }
+
+    #[test]
+    fn every_stage_round_trips() {
+        let mut run = started();
+        assert_eq!(decode(&encode(&run)).unwrap(), run);
+        run.begin_match().unwrap();
+        assert!(decode(&encode(&run)).unwrap().in_match);
+        run.finish_match(MatchResult::Won {
+            points: 31,
+            kills: 1,
+            seconds: 87.25,
+        });
+        assert_eq!(decode(&encode(&run)).unwrap(), run);
+        run.begin_match().unwrap();
+        run.abandon_match();
+        let lost = decode(&encode(&run)).unwrap();
+        assert_eq!(lost, run);
+        assert!(matches!(lost.stage, Stage::Eliminated { .. }));
+        let mut champion = started();
+        for _ in 0..4 {
+            champion.finish_match(MatchResult::Won {
+                points: 1,
+                kills: 0,
+                seconds: 60.,
+            });
+        }
+        assert_eq!(champion.stage, Stage::Won);
+        assert_eq!(decode(&encode(&champion)).unwrap(), champion);
+    }
+
+    #[test]
+    fn corrupt_or_foreign_files_are_refused() {
+        let text = encode(&started());
+        assert!(decode("").is_err());
+        assert!(decode(&text.replace(HEADER, "RA2-RS-EVENT 2")).is_err());
+        assert!(decode(&text.replace("slot 4", "slot 9")).is_err());
+        assert!(decode(&text.replace("stage round 0", "stage round 3")).is_err());
+        assert!(decode(&text.replacen("g - ", "g Z ", 1)).is_err());
+        assert!(decode(&text.replace("bots 2", "bots 3")).is_err());
+        assert!(decode(&text.replace("fastest none", "fastest soon")).is_err());
+        assert!(decode(&text[..text.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn the_sidecar_is_written_beside_the_teams_robots_and_removed_on_demand() {
+        let root = std::env::temp_dir().join(format!("ra2-event-store-{}", std::process::id()));
+        let run = started();
+        assert_eq!(load(&root, 2).unwrap(), None);
+        save(&root, 2, &run).unwrap();
+        assert!(root.join("Teams/Team2/Event.txt").is_file());
+        assert_eq!(load(&root, 2).unwrap(), Some(run));
+        remove(&root, 2).unwrap();
+        remove(&root, 2).unwrap();
+        assert_eq!(load(&root, 2).unwrap(), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

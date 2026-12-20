@@ -1,0 +1,417 @@
+//! A competition event in progress: a seeded single-elimination field of sixteen entrants.
+//! Pure state with no Bevy types, so every transition is unit-tested.
+
+pub const FIELD: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entrant {
+    Player,
+    Ai { team: usize, bot: usize },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Round {
+    pub groups: Vec<Vec<Entrant>>,
+    pub winners: Vec<Option<Entrant>>,
+}
+impl Round {
+    fn new(field: Vec<Entrant>, bots: usize) -> Self {
+        let groups: Vec<_> = field.chunks(bots).map(<[Entrant]>::to_vec).collect();
+        Self {
+            winners: vec![None; groups.len()],
+            groups,
+        }
+    }
+    pub fn player_group(&self) -> Option<usize> {
+        self.groups
+            .iter()
+            .position(|g| g.contains(&Entrant::Player))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Round { round: usize },
+    Eliminated { round: usize },
+    Won,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MatchResult {
+    Won {
+        points: u32,
+        kills: u32,
+        seconds: f32,
+    },
+    Lost {
+        points: u32,
+        kills: u32,
+    },
+    Draw,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tally {
+    pub wins: u32,
+    pub losses: u32,
+    pub points: u32,
+    pub best_match: u32,
+    pub kills: u32,
+    pub fastest_win: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventRun {
+    pub event: usize,
+    pub slot: usize,
+    pub bots: usize,
+    pub total_rounds: usize,
+    pub seed: u64,
+    pub rounds: Vec<Round>,
+    pub stage: Stage,
+    pub in_match: bool,
+    pub tally: Tally,
+}
+
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+impl EventRun {
+    /// `ai_bots[team]` is the robot slot each AI team sends, and every AI team enters.
+    pub fn start(
+        event: usize,
+        slot: usize,
+        bots: usize,
+        total_rounds: usize,
+        ai_bots: &[(usize, usize)],
+        seed: u64,
+    ) -> Result<Self, String> {
+        if bots.checked_pow(total_rounds as u32) != Some(FIELD) || ai_bots.len() != FIELD - 1 {
+            return Err("This event does not fit a sixteen-team bracket".into());
+        }
+        let mut field: Vec<_> = std::iter::once(Entrant::Player)
+            .chain(ai_bots.iter().map(|&(team, bot)| Entrant::Ai { team, bot }))
+            .collect();
+        for i in (1..field.len()).rev() {
+            field.swap(i, mix(seed ^ mix(i as u64)) as usize % (i + 1));
+        }
+        Ok(Self {
+            event,
+            slot,
+            bots,
+            total_rounds,
+            seed,
+            rounds: vec![Round::new(field, bots)],
+            stage: Stage::Round { round: 0 },
+            in_match: false,
+            tally: Tally::default(),
+        })
+    }
+    pub fn rounds_won(&self) -> usize {
+        match self.stage {
+            Stage::Round { round } | Stage::Eliminated { round } => round,
+            Stage::Won => self.total_rounds,
+        }
+    }
+    pub fn finished(&self) -> bool {
+        !matches!(self.stage, Stage::Round { .. })
+    }
+    pub fn round(&self) -> Option<&Round> {
+        match self.stage {
+            Stage::Round { round } => self.rounds.get(round),
+            _ => None,
+        }
+    }
+    pub fn opponents(&self) -> Vec<Entrant> {
+        self.round()
+            .and_then(|r| r.player_group().map(|g| &r.groups[g]))
+            .map(|g| {
+                g.iter()
+                    .copied()
+                    .filter(|e| *e != Entrant::Player)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub fn heading(&self) -> String {
+        match self.stage {
+            Stage::Round { round } if round + 1 == self.total_rounds => "FINAL MATCH".into(),
+            Stage::Round { round } => format!("ROUND {}", round + 1),
+            Stage::Eliminated { round } => format!("ELIMINATED IN ROUND {}", round + 1),
+            Stage::Won => "EVENT WON".into(),
+        }
+    }
+    pub fn begin_match(&mut self) -> Result<(), String> {
+        if self.round().is_none() {
+            return Err("This event is over".into());
+        }
+        self.in_match = true;
+        Ok(())
+    }
+    /// A match left unfinished, or interrupted by quitting the game, counts as a loss.
+    pub fn abandon_match(&mut self) {
+        if self.in_match {
+            self.finish_match(MatchResult::Lost {
+                points: 0,
+                kills: 0,
+            });
+        }
+    }
+    pub fn finish_match(&mut self, result: MatchResult) {
+        self.in_match = false;
+        let Stage::Round { round } = self.stage else {
+            return;
+        };
+        let player = Entrant::Player;
+        match result {
+            MatchResult::Draw => {}
+            MatchResult::Won {
+                points,
+                kills,
+                seconds,
+            } => {
+                self.tally.wins += 1;
+                self.tally.points += points;
+                self.tally.best_match = self.tally.best_match.max(points);
+                self.tally.kills += kills;
+                self.tally.fastest_win = Some(
+                    self.tally
+                        .fastest_win
+                        .map_or(seconds, |fastest| fastest.min(seconds)),
+                );
+                self.resolve_round(round, Some(player));
+                self.stage = if round + 1 == self.total_rounds {
+                    Stage::Won
+                } else {
+                    let next = self.rounds[round]
+                        .winners
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .collect::<Vec<_>>();
+                    self.rounds.push(Round::new(next, self.bots));
+                    Stage::Round { round: round + 1 }
+                };
+            }
+            MatchResult::Lost { points, kills } => {
+                self.tally.losses += 1;
+                self.tally.points += points;
+                self.tally.best_match = self.tally.best_match.max(points);
+                self.tally.kills += kills;
+                self.resolve_round(round, None);
+                self.stage = Stage::Eliminated { round };
+            }
+        }
+    }
+    pub fn forfeit(&mut self) {
+        self.in_match = false;
+        if let Stage::Round { round } = self.stage {
+            self.resolve_round(round, None);
+            self.stage = Stage::Eliminated { round };
+        }
+    }
+    /// Matches between AI teams have no simulation: a seeded draw picks each winner.
+    fn resolve_round(&mut self, round: usize, player_won: Option<Entrant>) {
+        let seed = self.seed;
+        let record = &mut self.rounds[round];
+        for (index, group) in record.groups.iter().enumerate() {
+            record.winners[index] = if group.contains(&Entrant::Player) {
+                player_won
+            } else {
+                let draw = mix(seed ^ mix(((round as u64) << 32) | (index as u64 + 1)));
+                Some(group[draw as usize % group.len()])
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ai() -> Vec<(usize, usize)> {
+        (0..15).map(|team| (team, team % 3)).collect()
+    }
+    fn run(bots: usize, rounds: usize, seed: u64) -> EventRun {
+        EventRun::start(7, 2, bots, rounds, &ai(), seed).unwrap()
+    }
+    fn win() -> MatchResult {
+        MatchResult::Won {
+            points: 40,
+            kills: 1,
+            seconds: 90.,
+        }
+    }
+
+    #[test]
+    fn the_field_holds_the_player_and_every_ai_team_once() {
+        let run = run(2, 4, 99);
+        let field: Vec<_> = run.rounds[0].groups.iter().flatten().copied().collect();
+        assert_eq!(field.len(), 16);
+        assert_eq!(field.iter().filter(|e| **e == Entrant::Player).count(), 1);
+        for team in 0..15 {
+            assert!(field.contains(&Entrant::Ai {
+                team,
+                bot: team % 3
+            }));
+        }
+        assert!(run.rounds[0].groups.iter().all(|g| g.len() == 2));
+        assert_eq!(run.opponents().len(), 1);
+        assert_ne!(run.rounds[0], self::run(2, 4, 100).rounds[0]);
+        assert_eq!(run.rounds[0], self::run(2, 4, 99).rounds[0]);
+    }
+
+    #[test]
+    fn brackets_that_do_not_fill_sixteen_places_are_refused() {
+        assert!(EventRun::start(0, 0, 2, 3, &ai(), 1).is_err());
+        assert!(EventRun::start(0, 0, 4, 2, &ai()[..14], 1).is_err());
+        assert!(EventRun::start(0, 0, 3, 2, &ai(), 1).is_err());
+    }
+
+    #[test]
+    fn winning_every_round_wins_the_event_with_the_final_prize() {
+        let mut run = run(2, 4, 5);
+        let sizes = [16, 8, 4, 2];
+        for (round, size) in sizes.into_iter().enumerate() {
+            assert_eq!(run.stage, Stage::Round { round });
+            assert_eq!(run.rounds_won(), round);
+            assert_eq!(run.round().unwrap().groups.len() * 2, size);
+            assert_eq!(
+                run.heading(),
+                if round == 3 {
+                    "FINAL MATCH".into()
+                } else {
+                    format!("ROUND {}", round + 1)
+                }
+            );
+            run.begin_match().unwrap();
+            assert!(run.in_match);
+            run.finish_match(win());
+            assert!(!run.in_match);
+        }
+        assert_eq!(run.stage, Stage::Won);
+        assert_eq!(run.rounds_won(), 4);
+        assert!(run.finished());
+        assert_eq!(
+            run.tally,
+            Tally {
+                wins: 4,
+                losses: 0,
+                points: 160,
+                best_match: 40,
+                kills: 4,
+                fastest_win: Some(90.)
+            }
+        );
+        assert!(run.begin_match().is_err());
+        let winners: Vec<_> = run
+            .rounds
+            .iter()
+            .map(|r| r.winners.iter().flatten().count())
+            .collect();
+        assert_eq!(winners, [8, 4, 2, 1]);
+        assert_eq!(run.rounds[3].winners[0], Some(Entrant::Player));
+    }
+
+    #[test]
+    fn a_four_bot_event_is_two_rounds_of_groups_of_four() {
+        let mut run = run(4, 2, 11);
+        assert_eq!(run.round().unwrap().groups.len(), 4);
+        assert_eq!(run.opponents().len(), 3);
+        run.begin_match().unwrap();
+        run.finish_match(win());
+        assert_eq!(run.stage, Stage::Round { round: 1 });
+        assert_eq!(run.round().unwrap().groups.len(), 1);
+        assert_eq!(run.heading(), "FINAL MATCH");
+        assert!(run.round().unwrap().groups[0].contains(&Entrant::Player));
+        run.begin_match().unwrap();
+        run.finish_match(win());
+        assert_eq!(run.stage, Stage::Won);
+    }
+
+    #[test]
+    fn a_loss_eliminates_the_player_in_that_round_and_keeps_the_prize_index() {
+        let mut run = run(2, 4, 5);
+        run.begin_match().unwrap();
+        run.finish_match(win());
+        run.begin_match().unwrap();
+        run.finish_match(MatchResult::Lost {
+            points: 12,
+            kills: 0,
+        });
+        assert_eq!(run.stage, Stage::Eliminated { round: 1 });
+        assert_eq!(run.rounds_won(), 1);
+        assert_eq!(
+            run.tally,
+            Tally {
+                wins: 1,
+                losses: 1,
+                points: 52,
+                best_match: 40,
+                kills: 1,
+                fastest_win: Some(90.)
+            }
+        );
+        assert!(run.round().is_none() && run.opponents().is_empty());
+        assert_eq!(run.rounds[1].winners.iter().flatten().count(), 3);
+        assert_eq!(
+            run.rounds[1].winners[run.rounds[1].player_group().unwrap()],
+            None
+        );
+        assert_eq!(run.heading(), "ELIMINATED IN ROUND 2");
+        run.finish_match(win());
+        assert_eq!(run.stage, Stage::Eliminated { round: 1 });
+    }
+
+    #[test]
+    fn a_draw_leaves_the_round_to_be_replayed() {
+        let mut run = run(2, 4, 5);
+        run.begin_match().unwrap();
+        run.finish_match(MatchResult::Draw);
+        assert_eq!(run.stage, Stage::Round { round: 0 });
+        assert!(!run.in_match);
+        assert_eq!(run.tally, Tally::default());
+    }
+
+    #[test]
+    fn forfeiting_eliminates_at_the_current_round_without_counting_a_loss() {
+        let mut run = run(2, 4, 5);
+        run.begin_match().unwrap();
+        run.finish_match(win());
+        run.forfeit();
+        assert_eq!(run.stage, Stage::Eliminated { round: 1 });
+        assert_eq!(run.rounds_won(), 1);
+        assert_eq!((run.tally.wins, run.tally.losses), (1, 0));
+    }
+
+    #[test]
+    fn an_abandoned_match_is_a_loss_and_an_idle_run_is_untouched() {
+        let mut idle = run(2, 4, 5);
+        idle.abandon_match();
+        assert_eq!(idle.stage, Stage::Round { round: 0 });
+        let mut started = run(2, 4, 5);
+        started.begin_match().unwrap();
+        started.abandon_match();
+        assert_eq!(started.stage, Stage::Eliminated { round: 0 });
+        assert_eq!(started.tally.losses, 1);
+    }
+
+    #[test]
+    fn ai_matches_resolve_the_same_way_for_the_same_seed() {
+        let play = |seed| {
+            let mut run = run(2, 4, seed);
+            run.begin_match().unwrap();
+            run.finish_match(win());
+            run.rounds[0].winners.clone()
+        };
+        assert_eq!(play(3), play(3));
+        assert_ne!(play(3), play(4));
+        for winners in [play(3), play(4)] {
+            assert!(winners.iter().all(Option::is_some));
+        }
+    }
+}

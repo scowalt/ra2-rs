@@ -1,4 +1,5 @@
-//! Read-only native season data. Field order verified against 1.12 reader 0x4fabf0.
+//! Native season data as the Team HQ tabs show it. Field order verified against 1.12 reader 0x4fabf0.
+use super::event::{Availability, EventRun, EventSpec};
 use super::*;
 #[derive(Default)]
 pub struct Statistics {
@@ -20,89 +21,29 @@ pub struct Statistics {
 }
 impl Statistics {
     pub fn read(team: &Team) -> Option<Self> {
-        let line = |at: usize| std::str::from_utf8(team.lines.get(at)?).ok();
-        let number = |at| line(at)?.trim().parse::<u32>().ok();
-        let prizes = number(15)? as usize;
-        let flag = 16usize.checked_add(prizes)?;
-        let schedule = if line(flag)? == "true" {
-            line(flag + 1)?
-                .split_whitespace()
-                .map(str::parse)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?
-        } else {
-            vec![]
-        };
-        let tail = team.lines.len().checked_sub(4)?;
-        let opponents: Vec<u32> = line(tail)?
-            .split_whitespace()
-            .map(str::parse)
-            .collect::<Result<_, _>>()
-            .ok()?;
-        if opponents.len() != 15 {
-            return None;
-        }
+        let season = team.season()?;
         Some(Self {
-            seasons: number(5)?.saturating_add(1),
-            current_rank: number(6)?,
-            best_rank: number(7)?,
-            total_events: number(8)?,
-            wins: number(9)?,
-            losses: number(10)?,
-            events_won: number(11)?,
-            highest_score: number(12)?,
-            fastest_win: line(13)?.parse().ok()?,
-            points: number(tail + 2)?,
-            opponents,
-            kills: number(tail + 1)?,
-            league: line(tail + 3)?.split_whitespace().next()?.parse().ok()?,
-            schedule,
-            prizes: (16..flag)
-                .filter_map(|i| line(i).map(String::from))
+            seasons: season.seasons_played.saturating_add(1),
+            current_rank: season.current_rank,
+            best_rank: season.best_rank,
+            total_events: season.total_events,
+            wins: season.wins,
+            losses: season.losses,
+            events_won: season.events_won,
+            highest_score: season.highest_score,
+            fastest_win: season.fastest_win,
+            points: season.points,
+            opponents: season.opponents,
+            league: season.league,
+            kills: season.kills,
+            schedule: season.schedule.unwrap_or_default(),
+            prizes: season
+                .prizes
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
                 .collect(),
         })
     }
-}
-pub struct Event {
-    pub name: String,
-    pub description: String,
-    pub preview: String,
-}
-fn events(bytes: &[u8]) -> Result<Vec<Event>, String> {
-    let text = String::from_utf8_lossy(bytes);
-    let lines: Vec<_> = text.lines().collect();
-    let mut at = 0;
-    let mut result = vec![];
-    while at < lines.len() {
-        if lines[at].is_empty() {
-            at += 1;
-            continue;
-        }
-        let id = lines[at]
-            .parse::<usize>()
-            .map_err(|_| "Invalid native event ID")?;
-        if id != result.len() {
-            return Err("Native event IDs must be consecutive".into());
-        }
-        at += 1;
-        let rounds = lines
-            .get(at + 2)
-            .and_then(|l| l.parse::<usize>().ok())
-            .filter(|&n| n <= 16)
-            .ok_or("Invalid native event rounds")?;
-        let preview = at + 3 + 2 * (rounds + 1) + 1;
-        let end = at + 3 + 2 * (rounds + 1) + 7;
-        if end > lines.len() {
-            return Err("Truncated Events.txt record".into());
-        }
-        result.push(Event {
-            name: lines[at].into(),
-            description: lines[at + 1].into(),
-            preview: ui_path(lines[preview]),
-        });
-        at = end;
-    }
-    Ok(result)
 }
 pub fn ui_path(path: &str) -> String {
     let path = normalize(path);
@@ -111,33 +52,38 @@ pub fn ui_path(path: &str) -> String {
 #[derive(Resource, Default)]
 pub struct NativeData {
     pub opponents: Vec<Team>,
-    pub events: Vec<Event>,
+    pub opponent_ids: Vec<usize>,
+    pub events: Vec<EventSpec>,
 }
 impl NativeData {
     pub fn load(root: &Path) -> Self {
-        let opponents = std::fs::read(root.join("AI/Teams.txt"))
+        let (opponent_ids, opponents) = std::fs::read(root.join("AI/Teams.txt"))
             .ok()
-            .map(|b| {
-                ra2_formats::teams::decode_opponents(&b)
-                    .into_iter()
-                    .map(|(_, t)| t)
-                    .collect()
-            })
+            .map(|b| ra2_formats::teams::decode_opponents(&b).into_iter().unzip())
             .unwrap_or_default();
         let events = std::fs::read(root.join("Events.txt"))
             .map_err(|e| e.to_string())
-            .and_then(|b| events(&b))
+            .and_then(|b| event::spec::parse(&b))
             .unwrap_or_else(|e| {
                 warn!("Native event catalogue: {e}");
                 vec![]
             });
-        Self { opponents, events }
+        Self {
+            opponents,
+            opponent_ids,
+            events,
+        }
+    }
+    pub fn opponent(&self, id: usize) -> Option<&Team> {
+        let at = self.opponent_ids.iter().position(|&i| i == id)?;
+        self.opponents.get(at)
     }
 }
 pub fn bind(
     data: Option<&NativeData>,
     hq: &Headquarters,
     team: &Team,
+    active: Option<&EventRun>,
     assets: &mut LegacyAssets,
     ui: &mut legacy_ui::State,
 ) {
@@ -201,9 +147,17 @@ pub fn bind(
     ] {
         ui.values.insert(key.into(), value);
     }
+    let catalogue = data.map_or(0, |d| d.events.len());
+    let calendar = event::calendar(Some(stats.schedule.as_slice()), catalogue);
     ui.values.insert(
         "events remaining".into(),
-        format!("Events remaining: {}", stats.schedule.len()),
+        format!(
+            "Events remaining: {}",
+            calendar
+                .iter()
+                .filter(|(_, state)| *state == Availability::Open)
+                .count()
+        ),
     );
     ui.values.insert(
         "schedule title".into(),
@@ -280,20 +234,19 @@ pub fn bind(
     if hq.tab == 2
         && let Some(data) = data
     {
-        // Until a new season is started, display actual available events from
-        // the catalogue; an existing saved nine-event schedule is used verbatim.
-        let schedule: Vec<_> = if stats.schedule.is_empty() {
-            (0..data.events.len().min(9)).collect()
-        } else {
-            stats.schedule
-        };
         ui.cells.insert(
             "event grid".into(),
-            schedule
+            calendar
                 .into_iter()
-                .filter_map(|id| {
+                .filter_map(|(id, availability)| {
                     let event = data.events.get(id)?;
-                    let mut cell = (*assets.widget("teamhq/eventcell.gib").ok()?).clone();
+                    let file = match (active, availability) {
+                        (Some(run), _) if run.event == id => "eventcell_inprogress",
+                        (_, Availability::Completed) => "eventcell_completed",
+                        (Some(_), Availability::Open) => "eventcell_disabled",
+                        (None, Availability::Open) => "eventcell",
+                    };
+                    let mut cell = (*assets.widget(&format!("teamhq/{file}.gib")).ok()?).clone();
                     patch_image(&mut cell, "preview img", &event.preview);
                     Some(Cell {
                         key: format!("event:{id}"),
@@ -332,7 +285,7 @@ mod tests {
     fn original_season_catalogue_loads_all_events_and_opponents() {
         let root = crate::test_assets::game_dir();
         let raw = std::fs::read(root.join("Events.txt")).unwrap();
-        let catalogue = events(&raw).unwrap();
+        let catalogue = event::spec::parse(&raw).unwrap();
         assert_eq!(catalogue.len(), 25);
         assert_eq!(catalogue[0].name, "F.O.R.C.E. Tournament");
         assert_eq!(

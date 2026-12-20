@@ -1,0 +1,38 @@
+//! Competition events: pick an event on Team HQ, fight each bracket round in the shared match
+//! runtime, resume later and settle the result into the team's native season record.
+mod bracket;
+mod flow;
+mod run;
+mod settle;
+pub(super) mod spec;
+mod store;
+mod ui;
+
+use crate::legacy_ui;
+use bevy::prelude::*;
+
+pub(super) use flow::{Event, active_run, enter, open_cell};
+pub(super) use run::EventRun;
+pub(super) use settle::{Availability, calendar};
+pub(super) use spec::EventSpec;
+
+pub(super) struct EventPlugin;
+impl Plugin for EventPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Event>()
+            .add_systems(
+                Update,
+                ui::capture
+                    .after(legacy_ui::Input)
+                    .before(crate::battle::ui::input),
+            )
+            .add_systems(
+                Update,
+                (ui::input, ui::bind)
+                    .chain()
+                    .after(legacy_ui::Input)
+                    .after(crate::battle::lifecycle)
+                    .before(legacy_ui::Paint),
+            );
+    }
+}
