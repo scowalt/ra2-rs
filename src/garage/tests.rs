@@ -1,17 +1,16 @@
 use super::*;
 use arena_core::robot::RobotDefinition;
 use bevy::time::TimeUpdateStrategy;
-use std::{path::Path, time::Duration};
+use std::time::Duration;
+
 pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
-    let root = std::env::var_os("RA2_GAME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"));
+    let root = crate::test_assets::game_dir();
     let catalog = crate::editor::catalog::Catalog::load(
         &root,
         &mut legacy_ui::assets::LegacyAssets::default(),
     )
     .unwrap();
-    let robot = ra2_formats::bot::decode(&std::fs::read(root.join(path)).unwrap()).unwrap();
+    let robot = crate::test_assets::robot(path);
     let mut editor = Editor {
         mode: Mode::Test,
         ..Default::default()
@@ -108,7 +107,7 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
 #[test]
 #[ignore = "requires original wheel definitions and models"]
 fn native_wheel_contacts_are_smooth_for_every_wheel_variant() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+    let root = crate::test_assets::game_dir();
     let catalog = crate::editor::catalog::Catalog::load(
         &root,
         &mut legacy_ui::assets::LegacyAssets::default(),
@@ -926,10 +925,11 @@ fn native_burst_physics_goals_match_editor_end_poses() {
     }
 }
 
+#[cfg(feature = "anusai-tests")]
 #[test]
 #[ignore = "requires user's ANUSAI robot; read only"]
 fn anusai_test_bot_wheels_respond_to_native_wiring() {
-    let (mut app, robot) = native_garage("Teams/Team1/Bot0.bot");
+    let (mut app, robot) = native_garage(crate::test_assets::TEST_BOT);
     let original = ra2_formats::bot::encode(&robot).unwrap();
     for _ in 0..240 {
         app.update();
@@ -1171,11 +1171,12 @@ fn garage_broken_motor_drops_its_whole_branch_and_preserves_other_joints() {
     );
 }
 
+#[cfg(feature = "anusai-tests")]
 #[test]
 #[ignore = "requires ANUSAI New Robot; read only"]
 fn anusai_new_robot_accelerates_without_flipping_in_place() {
     for key in [17, 31] {
-        let (mut app, robot) = native_garage("Teams/Team1/Bot1.bot");
+        let (mut app, robot) = native_garage(crate::test_assets::NEW_ROBOT);
         let saved = ra2_formats::bot::encode(&robot).unwrap();
         app.update();
         let g = app.world().resource::<Garage>();
@@ -1268,185 +1269,230 @@ fn anusai_new_robot_accelerates_without_flipping_in_place() {
 }
 
 #[test]
-#[ignore = "requires native garage walls/floor and ANUSAI robot"]
+#[ignore = "requires native garage and C.R.U.S.H."]
+fn driven_wheel_hit_damages_the_wheel_without_denting_the_hull() {
+    check_driven_wall("Teams/Team0/Bot0.bot", 31, WallHit::Wheel);
+}
+
+#[test]
+#[ignore = "requires native garage and Scout"]
 fn driven_robots_take_damage_against_original_shared_wall_floor_mesh() {
-    for (file, key) in [("Teams/Team0/Bot0.bot", 31), ("Teams/Team1/Bot1.bot", 17)] {
+    check_driven_wall("AI/Team0/Bot0.bot", 31, WallHit::Hull);
+}
+
+#[cfg(feature = "anusai-tests")]
+#[test]
+#[ignore = "requires ANUSAI New Robot"]
+fn anusai_driven_wall_hit() {
+    check_driven_wall(crate::test_assets::NEW_ROBOT, 17, WallHit::Hull);
+}
+
+enum WallHit {
+    Wheel,
+    Hull,
+}
+
+fn check_driven_wall(file: &str, key: i32, hit: WallHit) {
+    let (mut app, robot) = native_garage(file);
+    for _ in 0..240 {
+        app.update();
+    }
+    let body = app.world().resource::<Garage>().bodies[0];
+    press_native_keys(&mut app, &robot, &[key]);
+    let initial_positions = app
+        .world()
+        .resource::<Garage>()
+        .damage
+        .shell
+        .as_ref()
+        .unwrap()
+        .geometry
+        .positions
+        .clone();
+    let mut speed = 0_f32;
+    let mut popup = false;
+    for _ in 0..720 {
+        app.update();
+        speed = speed.max(
+            app.world()
+                .get::<Velocity>(body)
+                .unwrap()
+                .linear
+                .xz()
+                .length(),
+        );
+        popup |= app
+            .world()
+            .resource::<Garage>()
+            .damage
+            .health
+            .numbers
+            .iter()
+            .any(|n| n.age >= 0.15 && n.amount >= 0.5);
+    }
+    let g = app.world().resource::<Garage>();
+    println!(
+        "DRIVEN WALL {} speed {speed:.3} received {:.3} hull {:.3}/{:.3} popup {popup}",
+        robot.name,
+        g.damage.health.received,
+        g.damage.health.parts[0].current,
+        g.damage.health.parts[0].maximum
+    );
+    assert!(
+        g.damage.health.received >= 1.,
+        "real garage wall impact did not damage {}",
+        robot.name
+    );
+    assert!(popup, "no damage number for real garage wall hit");
+    let shell = g.damage.shell.as_ref().unwrap();
+    let hull = &g.damage.health.parts[0];
+    match hit {
+        WallHit::Wheel => {
+            let wheel_damaged =
+                robot
+                    .components
+                    .iter()
+                    .zip(&g.damage.health.parts)
+                    .any(|(part, hp)| {
+                        part.class.eq_ignore_ascii_case("Wheel") && hp.current < hp.maximum
+                    });
+            assert!(wheel_damaged, "no wheel lost HP");
+            assert_eq!(hull.current, hull.maximum);
+            assert_eq!(shell.revision, 0);
+            assert_eq!(shell.geometry.positions, initial_positions);
+        }
+        WallHit::Hull => {
+            assert!(hull.current < hull.maximum, "hull was not damaged");
+            assert!(shell.revision > 0, "wall impact did not dent hull");
+            assert_ne!(shell.geometry.positions, initial_positions);
+        }
+    }
+    assert!(!shell.meshes.is_empty());
+    let assets = app.world().resource::<Assets<Mesh>>();
+    for handle in &shell.meshes {
+        let mesh = assets.get(handle).unwrap();
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        assert_eq!(positions.len(), shell.geometry.triangles.len() * 3);
+        assert!(positions.iter().all(|p| Vec3::from_array(*p).is_finite()));
+        for (triangle, actual) in shell
+            .geometry
+            .triangles
+            .iter()
+            .zip(positions.as_chunks::<3>().0)
+        {
+            assert_eq!(
+                triangle
+                    .nodes
+                    .map(|i| shell.geometry.positions[i].to_array()),
+                *actual
+            );
+        }
+    }
+    press_native_keys(&mut app, &robot, &[]);
+    for _ in 0..360 {
+        app.update();
+    }
+    let received = app.world().resource::<Garage>().damage.health.received;
+    for _ in 0..360 {
+        app.update();
+    }
+    assert!(
+        (app.world().resource::<Garage>().damage.health.received - received).abs() < 0.001,
+        "resting against wall kept causing damage"
+    );
+    assert_eq!(
+        ra2_formats::bot::encode(&app.world().resource::<Editor>().document.robot).unwrap(),
+        ra2_formats::bot::encode(&robot).unwrap()
+    );
+}
+
+#[test]
+#[ignore = "requires native garage and C.R.U.S.H."]
+fn garage_wall_damage_speed_sweep() {
+    check_wall_speeds("Teams/Team0/Bot0.bot");
+}
+
+#[cfg(feature = "anusai-tests")]
+#[test]
+#[ignore = "requires ANUSAI New Robot"]
+fn anusai_garage_wall_damage_speed_sweep() {
+    check_wall_speeds(crate::test_assets::NEW_ROBOT);
+}
+
+fn check_wall_speeds(file: &str) {
+    for speed in [2., 5., 10., 20., 30.] {
         let (mut app, robot) = native_garage(file);
         for _ in 0..240 {
             app.update();
         }
-        let body = app.world().resource::<Garage>().bodies[0];
-        press_native_keys(&mut app, &robot, &[key]);
-        let initial_positions = app
-            .world()
-            .resource::<Garage>()
-            .damage
-            .shell
-            .as_ref()
-            .unwrap()
-            .geometry
-            .positions
-            .clone();
-        let mut speed = 0_f32;
-        let mut popup = false;
-        for _ in 0..720 {
-            app.update();
-            speed = speed.max(
-                app.world()
-                    .get::<Velocity>(body)
-                    .unwrap()
-                    .linear
-                    .xz()
-                    .length(),
-            );
-            popup |= app
-                .world()
-                .resource::<Garage>()
-                .damage
-                .health
-                .numbers
-                .iter()
-                .any(|n| n.age >= 0.15 && n.amount >= 0.5);
-        }
         let g = app.world().resource::<Garage>();
+        let bodies = g.bodies.clone();
+        let wall_z = g
+            .environment
+            .iter()
+            .filter_map(|e| app.world().get::<Collider>(*e))
+            .map(|c| c.raw.compute_local_aabb().maxs.z)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let front = bodies
+            .iter()
+            .filter_map(|e| {
+                let c = app.world().get::<Collider>(*e)?;
+                let t = app.world().get::<Transform>(*e)?;
+                Some(
+                    c.raw
+                        .compute_aabb(&bevy_rapier3d::rapier::math::Pose::from_parts(
+                            t.translation,
+                            t.rotation,
+                        ))
+                        .maxs
+                        .z,
+                )
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        // Measure damage at a known short run-up. Passive tyre drag now
+        // slows a released robot; a distant wall also measures stopping distance.
+        for body in &bodies {
+            app.world_mut()
+                .get_mut::<Transform>(*body)
+                .unwrap()
+                .translation
+                .z += wall_z - front - 0.08;
+        }
+        app.update();
+        for body in bodies {
+            app.world_mut().get_mut::<Velocity>(body).unwrap().linear = Vec3::Z * speed;
+        }
+        let mut peak = 0_f32;
+        for _ in 0..420 {
+            app.update();
+            let h = &app.world().resource::<Garage>().damage.health;
+            peak = h.numbers.iter().map(|n| n.amount).fold(peak, f32::max);
+        }
+        let h = &app.world().resource::<Garage>().damage.health;
         println!(
-            "DRIVEN WALL {} speed {speed:.3} received {:.3} hull {:.3}/{:.3} popup {popup}",
-            robot.name,
-            g.damage.health.received,
-            g.damage.health.parts[0].current,
-            g.damage.health.parts[0].maximum
+            "WALL SWEEP {} speed {speed:.1} peak {peak:.3} total {:.3}",
+            robot.name, h.received
         );
+        assert!(peak >= 1., "wall damage disappeared");
         assert!(
-            g.damage.health.received >= 1.,
-            "real garage wall impact did not damage {}",
+            peak <= 2. * speed,
+            "{}: wall damage outside calibrated native order at {speed}: {peak}",
             robot.name
         );
-        assert!(popup, "no damage number for real garage wall hit");
-        assert!(
-            g.damage.health.parts[0].current < g.damage.health.parts[0].maximum,
-            "hull was not damaged"
-        );
-        let shell = g.damage.shell.as_ref().unwrap();
-        assert!(shell.revision > 0, "wall impact did not dent hull");
-        assert_ne!(shell.geometry.positions, initial_positions);
-        assert!(!shell.meshes.is_empty());
-        let assets = app.world().resource::<Assets<Mesh>>();
-        for handle in &shell.meshes {
-            let mesh = assets.get(handle).unwrap();
-            let positions = mesh
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap();
-            assert_eq!(positions.len(), shell.geometry.triangles.len() * 3);
-            assert!(positions.iter().all(|p| Vec3::from_array(*p).is_finite()));
-            for (triangle, actual) in shell
-                .geometry
-                .triangles
-                .iter()
-                .zip(positions.as_chunks::<3>().0)
-            {
-                assert_eq!(
-                    triangle
-                        .nodes
-                        .map(|i| shell.geometry.positions[i].to_array()),
-                    *actual
-                );
-            }
-        }
-        press_native_keys(&mut app, &robot, &[]);
-        for _ in 0..360 {
-            app.update();
-        }
-        let received = app.world().resource::<Garage>().damage.health.received;
-        for _ in 0..360 {
-            app.update();
+        if speed == 20. {
+            assert!(
+                (20. ..30.).contains(&peak),
+                "fast wall strike should be a few tens of HP"
+            );
         }
         assert!(
-            (app.world().resource::<Garage>().damage.health.received - received).abs() < 0.001,
-            "resting against wall kept causing damage"
+            h.parts[0].current > 0.,
+            "a single wall strike destroyed the hull"
         );
-        assert_eq!(
-            ra2_formats::bot::encode(&app.world().resource::<Editor>().document.robot).unwrap(),
-            ra2_formats::bot::encode(&robot).unwrap()
-        );
-    }
-}
-
-#[test]
-#[ignore = "requires original garage and stock/user robot files"]
-fn garage_wall_damage_speed_sweep() {
-    for file in ["Teams/Team0/Bot0.bot", "Teams/Team1/Bot1.bot"] {
-        for speed in [2., 5., 10., 20., 30.] {
-            let (mut app, robot) = native_garage(file);
-            for _ in 0..240 {
-                app.update();
-            }
-            let g = app.world().resource::<Garage>();
-            let bodies = g.bodies.clone();
-            let wall_z = g
-                .environment
-                .iter()
-                .filter_map(|e| app.world().get::<Collider>(*e))
-                .map(|c| c.raw.compute_local_aabb().maxs.z)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let front = bodies
-                .iter()
-                .filter_map(|e| {
-                    let c = app.world().get::<Collider>(*e)?;
-                    let t = app.world().get::<Transform>(*e)?;
-                    Some(
-                        c.raw
-                            .compute_aabb(&bevy_rapier3d::rapier::math::Pose::from_parts(
-                                t.translation,
-                                t.rotation,
-                            ))
-                            .maxs
-                            .z,
-                    )
-                })
-                .fold(f32::NEG_INFINITY, f32::max);
-            // Measure damage at a known short run-up. Passive tyre drag now
-            // slows a released robot; a distant wall also measures stopping distance.
-            for body in &bodies {
-                app.world_mut()
-                    .get_mut::<Transform>(*body)
-                    .unwrap()
-                    .translation
-                    .z += wall_z - front - 0.08;
-            }
-            app.update();
-            for body in bodies {
-                app.world_mut().get_mut::<Velocity>(body).unwrap().linear = Vec3::Z * speed;
-            }
-            let mut peak = 0_f32;
-            for _ in 0..420 {
-                app.update();
-                let h = &app.world().resource::<Garage>().damage.health;
-                peak = h.numbers.iter().map(|n| n.amount).fold(peak, f32::max);
-            }
-            let h = &app.world().resource::<Garage>().damage.health;
-            println!(
-                "WALL SWEEP {} speed {speed:.1} peak {peak:.3} total {:.3}",
-                robot.name, h.received
-            );
-            assert!(peak >= 1., "wall damage disappeared");
-            assert!(
-                peak <= 2. * speed,
-                "{}: wall damage outside calibrated native order at {speed}: {peak}",
-                robot.name
-            );
-            if speed == 20. {
-                assert!(
-                    (20. ..30.).contains(&peak),
-                    "fast wall strike should be a few tens of HP"
-                );
-            }
-            assert!(
-                h.parts[0].current > 0.,
-                "a single wall strike destroyed the hull"
-            );
-        }
     }
 }
 
@@ -1884,11 +1930,12 @@ fn wheel_rotation_matches_travel_in_reverse_and_tank_turns() {
     }
 }
 
+#[cfg(feature = "anusai-tests")]
 #[test]
 #[ignore = "requires user's native TEST_BOT; read only"]
-fn piston_spikes_damage_afk_hull_without_taxing_attacker_hull() {
+fn anusai_piston_spikes_damage_afk_hull_without_taxing_attacker_hull() {
     use bevy::ecs::system::RunSystemOnce;
-    let (mut app, robot) = native_garage("Teams/Team1/Bot0.bot");
+    let (mut app, robot) = native_garage(crate::test_assets::TEST_BOT);
     let saved = ra2_formats::bot::encode(&robot).unwrap();
     assert!(robot.name.eq_ignore_ascii_case("TEST_BOT"));
     app.update();
@@ -2113,8 +2160,7 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
         let g = app.world().resource::<Garage>();
         (g.context, g.placement.unwrap(), g.bodies[0])
     };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2/Teams/Team0/Bot1.bot");
-    let target = ra2_formats::bot::decode(&std::fs::read(path).unwrap()).unwrap();
+    let target = crate::test_assets::robot("Teams/Team0/Bot1.bot");
     assert_eq!(target.name.to_ascii_lowercase(), "sting ray");
     placement.translation.x += 8.;
     let opponent = app
@@ -2270,9 +2316,25 @@ fn community_robot_drives_and_spins_in_garage() {
         .joints
         .clone();
     let mut spin = vec![0_f32; joints.len()];
+    // World up in the chassis frame ignores yaw, so turning on the spot is not tilt.
+    let rest = app
+        .world()
+        .get::<Transform>(body)
+        .unwrap()
+        .rotation
+        .inverse()
+        * Vec3::Y;
+    let (mut tilt, mut rise) = (0_f32, 0_f32);
     for frame in 0..480 {
         press_native_keys(&mut app, &robot, &keys);
         app.update();
+        let t = app.world().get::<Transform>(body).unwrap();
+        tilt = tilt.max(
+            (t.rotation.inverse() * Vec3::Y)
+                .angle_between(rest)
+                .to_degrees(),
+        );
+        rise = rise.max(t.translation.y - start.y);
         let g = app.world().resource::<Garage>();
         for (i, j) in joints.iter().enumerate() {
             if j.kind == ActuatorKind::Spin {
@@ -2295,6 +2357,12 @@ fn community_robot_drives_and_spins_in_garage() {
     for (j, s) in joints.iter().zip(&spin) {
         println!("{} {s:.1} rad/s", robot.components[j.component].definition);
     }
+    println!("tilt from rest {tilt:.1} deg, rise {rise:.3} m");
     assert!((end - start).xz().length() > 0.2, "robot did not drive");
     assert!(spin.iter().any(|s| *s > 20.0), "no weapon spun up");
+    // A spinner's own reaction must not lift the robot onto its edge.
+    assert!(
+        tilt < 5. && rise < 0.05,
+        "robot tipped: {tilt:.1} deg, {rise:.3} m"
+    );
 }

@@ -1,0 +1,698 @@
+//! Moves a competition event between Team HQ, the shared match runtime and Teams.txt.
+use super::{
+    run::{Entrant, EventRun, MatchResult},
+    settle::{self, Availability},
+    spec::{EventSpec, Prize},
+    store,
+};
+use crate::{
+    battle::{self, Phase, Session},
+    content::{arenas::Arena, robots::Entry},
+    frontend::{Navigation, Page},
+    team_hq::{Dialog, Headquarters, data::NativeData, robot_path},
+};
+use arena_core::match_rules::Mode;
+use bevy::prelude::*;
+use ra2_formats::teams::Team;
+use std::path::{Path, PathBuf};
+
+pub const EVENT_MINUTES: u32 = 5;
+
+pub struct Finished {
+    pub run: EventRun,
+    pub event: usize,
+    pub team: String,
+    pub robot: String,
+    pub prize: Prize,
+}
+
+struct Exhibition {
+    arena: usize,
+    mode: Mode,
+    selected: [Option<usize>; 4],
+    minutes: u32,
+    weight: Option<u32>,
+    hazards: bool,
+    started: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct Event {
+    pub team: usize,
+    pub run: Option<EventRun>,
+    pub finished: Option<Finished>,
+    pub forfeiting: bool,
+    pub unsaved: bool,
+    pub help: bool,
+    pub message: Option<String>,
+    pub revision: u64,
+    exhibition: Option<Exhibition>,
+}
+impl Event {
+    pub fn show(&mut self, team: usize, run: EventRun) {
+        *self = Self {
+            team,
+            run: Some(run),
+            revision: self.revision + 1,
+            ..Self::default()
+        };
+    }
+    pub fn touch(&mut self) {
+        self.revision += 1;
+    }
+}
+
+/// The saved run of a team, when its robot is marked in the event and the event is still on the
+/// team's calendar. A run the calendar no longer offers could not be resumed or left, so it is
+/// ignored and the robot stays free.
+pub fn active_run(root: &Path, team: usize, record: &Team, catalogue: usize) -> Option<EventRun> {
+    let run = store::load(root, team)
+        .inspect_err(|e| warn!("Saved event for team {team}: {e}"))
+        .ok()
+        .flatten()
+        .filter(|run| record.robot_in_event() == Some(run.slot))?;
+    let schedule = record.season().and_then(|s| s.schedule);
+    let offered =
+        settle::calendar(schedule.as_deref(), catalogue).contains(&(run.event, Availability::Open));
+    if !offered {
+        warn!(
+            "Saved event {} of team {team} is not on its calendar; ignoring it",
+            run.event
+        );
+    }
+    offered.then_some(run)
+}
+
+pub fn robot_name(root: &Path, team: usize, slot: usize) -> String {
+    std::fs::read(robot_path(root, team, slot))
+        .ok()
+        .and_then(|bytes| ra2_formats::bot::decode(&bytes).ok())
+        .map(|robot| robot.name)
+        .unwrap_or_default()
+}
+
+fn ai_path(root: &Path, team: usize, slot: usize) -> PathBuf {
+    root.join("AI").join(format!("Team{team}/Bot{slot}.bot"))
+}
+
+/// Each AI team sends the robot of the player's weight class, else its first robot.
+fn ai_bots(
+    data: &NativeData,
+    library: &[Entry],
+    root: &Path,
+    weight: u32,
+) -> Result<Vec<(usize, usize)>, String> {
+    data.opponent_ids
+        .iter()
+        .zip(&data.opponents)
+        .map(|(&id, team)| {
+            let robots: Vec<_> = team
+                .robots()
+                .into_iter()
+                .filter_map(|slot| {
+                    let path = ai_path(root, id, slot);
+                    library
+                        .iter()
+                        .find(|e| e.path == path)
+                        .map(|e| (slot, e.robot.weight_class))
+                })
+                .collect();
+            robots
+                .iter()
+                .find(|(_, class)| *class == weight)
+                .or(robots.first())
+                .map(|(slot, _)| (id, *slot))
+                .ok_or_else(|| format!("{} has no playable robot", team.name()))
+        })
+        .collect()
+}
+
+fn seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+}
+
+pub fn enter(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    session: &Session,
+    event: &mut Event,
+    nav: &mut Navigation,
+) -> Result<(), String> {
+    let Some(Dialog::Event(id)) = hq.dialog else {
+        return Ok(());
+    };
+    let spec = data.events.get(id).ok_or("Unknown competition event")?;
+    let team = hq.team()?;
+    let record = &hq.teams.records[team];
+    if !hq.slot_selected || !record.robots().contains(&hq.slot) {
+        return Err("Select a robot to enter this event".into());
+    }
+    if hq.active_event(team).is_some() {
+        return Err("Finish or forfeit your current event first".into());
+    }
+    let season = record
+        .season()
+        .ok_or("This team's season record cannot be read")?;
+    let calendar = settle::calendar(season.schedule.as_deref(), data.events.len());
+    if !calendar.contains(&(id, Availability::Open)) {
+        return Err("This event is not on your schedule".into());
+    }
+    let robot = std::fs::read(robot_path(&hq.root, team, hq.slot))
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| ra2_formats::bot::decode(&bytes))?;
+    let ai = ai_bots(data, &session.library, &hq.root, robot.weight_class)?;
+    let run = EventRun::start(id, hq.slot, spec.bots, spec.rounds, &ai, seed())?;
+    let mut db = hq.teams.clone();
+    db.records[team].set_robot_in_event(Some(hq.slot))?;
+    store::save(&hq.root, team, &run)?;
+    if let Err(error) = hq.persist(db) {
+        let _ = store::remove(&hq.root, team);
+        return Err(error);
+    }
+    event.show(team, run);
+    hq.dialog = None;
+    nav.page = Page::Event;
+    Ok(())
+}
+
+pub fn open_cell(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    id: usize,
+    event: &mut Event,
+    nav: &mut Navigation,
+) -> Result<(), String> {
+    let team = hq.team()?;
+    if event.unsaved && event.team == team && event.run.as_ref().is_some_and(|run| run.event == id)
+    {
+        nav.page = Page::Event;
+        return Ok(());
+    }
+    let record = &hq.teams.records[team];
+    if let Some(run) = hq.active_event(team) {
+        if run.event != id {
+            return Err("Finish or forfeit your current event first".into());
+        }
+        event.show(team, run);
+        nav.page = Page::Event;
+        return Ok(());
+    }
+    let schedule = record.season().and_then(|s| s.schedule);
+    match settle::calendar(schedule.as_deref(), data.events.len())
+        .into_iter()
+        .find(|(event, _)| *event == id)
+    {
+        Some((_, Availability::Open)) => {
+            hq.slot_selected = false;
+            hq.dialog = Some(Dialog::Event(id));
+            Ok(())
+        }
+        Some((_, Availability::Completed)) => Err("You have already completed this event".into()),
+        None => Err("This event is not on your schedule".into()),
+    }
+}
+
+/// An unfinished match when the page opens is a loss: it was left or the game was closed.
+/// A match that could not start is not: `failed_to_start` replays it without penalty. A result
+/// that is only in memory, or a finished run whose settlement failed, is saved or settled again.
+pub fn arrive(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    event: &mut Event,
+    failed_to_start: bool,
+) -> Result<(), String> {
+    if event.finished.is_some() {
+        return Ok(());
+    }
+    let unsaved = event.unsaved;
+    let Some(run) = event.run.as_mut() else {
+        return Ok(());
+    };
+    if run.in_match && !unsaved {
+        if failed_to_start {
+            run.in_match = false;
+        } else {
+            run.abandon_match();
+        }
+    } else if !run.finished() && !unsaved {
+        return Ok(());
+    }
+    event.touch();
+    save_or_settle(hq, data, event)
+}
+
+/// Leaving for Team HQ must not strand a result that exists only in memory.
+pub fn leave(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Result<(), String> {
+    if event.unsaved || event.run.as_ref().is_some_and(|run| run.finished()) {
+        save_or_settle(hq, data, event)
+    } else {
+        Ok(())
+    }
+}
+
+/// The applied result reaches the sidecar before Teams.txt is written, so a failed settlement is
+/// retried from a finished run, also after the game restarts.
+pub fn save_or_settle(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    event: &mut Event,
+) -> Result<(), String> {
+    let Some(run) = &event.run else {
+        return Ok(());
+    };
+    let saved = store::save(&hq.root, event.team, run);
+    event.unsaved = saved.is_err();
+    if !run.finished() {
+        return saved;
+    }
+    let run = run.clone();
+    let spec = data
+        .events
+        .get(run.event)
+        .ok_or("Unknown competition event")?;
+    let mut db = hq.teams.clone();
+    let record = &mut db.records[event.team];
+    let mut season = record
+        .season()
+        .ok_or("This team's season record cannot be read")?;
+    settle::settle(&mut season, spec, &run, &data.opponent_ids);
+    record.set_season(&season)?;
+    record.set_robot_in_event(None)?;
+    let team = record.name();
+    hq.persist(db)?;
+    let _ = store::remove(&hq.root, event.team);
+    event.finished = Some(Finished {
+        event: run.event,
+        team,
+        robot: robot_name(&hq.root, event.team, run.slot),
+        prize: spec.prize(run.rounds_won()).clone(),
+        run,
+    });
+    event.run = None;
+    event.forfeiting = false;
+    event.unsaved = false;
+    event.touch();
+    Ok(())
+}
+
+pub fn find_arena(arenas: &[Arena], spec: &EventSpec) -> Option<usize> {
+    let preview = ra2_formats::components::normalize(&spec.arena_preview);
+    arenas
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case(&spec.arena))
+        .or_else(|| {
+            arenas
+                .iter()
+                .position(|a| ra2_formats::components::normalize(&a.preview) == preview)
+        })
+}
+
+fn library_index(library: &[Entry], path: &Path) -> Result<usize, String> {
+    library
+        .iter()
+        .position(|e| e.path == path)
+        .ok_or_else(|| format!("{} is not a playable robot", path.display()))
+}
+
+pub fn play(
+    event: &mut Event,
+    hq: &Headquarters,
+    data: &NativeData,
+    session: &mut Session,
+    options: &crate::Options,
+    catalog: &crate::editor::catalog::Catalog,
+    assets: &mut crate::legacy_ui::assets::LegacyAssets,
+) -> Result<(), String> {
+    let team = event.team;
+    let run = event.run.as_ref().ok_or("No event is in progress")?;
+    let spec: &EventSpec = data
+        .events
+        .get(run.event)
+        .ok_or("Unknown competition event")?;
+    battle::refresh_library(session, options, catalog, assets);
+    let mode = spec.mode();
+    let arena = find_arena(&session.arenas, spec)
+        .filter(|&i| session.arenas[i].modes.contains(&mode))
+        .ok_or_else(|| format!("{} cannot host this event", spec.arena))?;
+    let mut selected = [None; 4];
+    selected[0] = Some(library_index(
+        &session.library,
+        &robot_path(&hq.root, team, run.slot),
+    )?);
+    for (slot, opponent) in run.opponents().into_iter().enumerate() {
+        let Entrant::Ai { team, bot } = opponent else {
+            continue;
+        };
+        selected[slot + 1] = Some(library_index(
+            &session.library,
+            &ai_path(&hq.root, team, bot),
+        )?);
+    }
+    let saved = Exhibition {
+        arena: session.arena,
+        mode: session.mode,
+        selected: session.selected,
+        minutes: session.minutes,
+        weight: session.weight,
+        hazards: session.hazards,
+        started: false,
+    };
+    let run = event.run.as_mut().ok_or("No event is in progress")?;
+    run.begin_match()?;
+    if let Err(error) = store::save(&hq.root, team, run) {
+        run.in_match = false;
+        return Err(error);
+    }
+    event.exhibition.get_or_insert(saved);
+    session.network = false;
+    session.authority = true;
+    session.local_slot = 0;
+    session.net_waiting = false;
+    session.net_paused = false;
+    session.arena = arena;
+    session.mode = mode;
+    session.selected = selected;
+    session.minutes = EVENT_MINUTES;
+    session.weight = None;
+    session.hazards = true;
+    session.error = None;
+    session.after_match = Page::Event;
+    session.start = true;
+    session.revision += 1;
+    event.touch();
+    Ok(())
+}
+
+/// Reads who won from the finished match so the bracket advances even if the player leaves the results.
+pub fn finish_match(session: &Session) -> MatchResult {
+    let Phase::Finished(winner) = session.phase else {
+        return MatchResult::Lost {
+            points: 0,
+            kills: 0,
+            winner: None,
+        };
+    };
+    let points = session.score[0].max(0.) as u32;
+    match winner {
+        None => MatchResult::Draw,
+        Some(0) => MatchResult::Won {
+            points,
+            kills: (1..session.mode.slots())
+                .filter(|&i| session.eliminated[i] && !session.winners[i])
+                .count() as u32,
+            seconds: (session.minutes as f32 * 60. - session.remaining).max(0.),
+        },
+        Some(slot) => MatchResult::Lost {
+            points,
+            kills: 0,
+            winner: Some(slot - 1),
+        },
+    }
+}
+
+pub fn capture(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    event: &mut Event,
+    session: &Session,
+) -> Result<(), String> {
+    let Some(run) = event.run.as_mut().filter(|run| run.in_match) else {
+        return Ok(());
+    };
+    run.finish_match(finish_match(session));
+    event.touch();
+    save_or_settle(hq, data, event)
+}
+
+/// The Exhibition setup the match borrowed comes back once the match scene is left.
+pub fn restore(event: &mut Event, session: &mut Session, nav: &Navigation) {
+    let Some(saved) = event.exhibition.as_mut() else {
+        return;
+    };
+    if session.start {
+        return;
+    }
+    if !saved.started {
+        saved.started = true;
+        return;
+    }
+    if matches!(
+        nav.page,
+        Page::Match | Page::Results | Page::Pause | Page::Settings
+    ) {
+        return;
+    }
+    let Some(saved) = event.exhibition.take() else {
+        return;
+    };
+    session.arena = saved.arena;
+    session.mode = saved.mode;
+    session.selected = saved.selected;
+    session.minutes = saved.minutes;
+    session.weight = saved.weight;
+    session.hazards = saved.hazards;
+    session.after_match = Page::Exhibition;
+    session.revision += 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::team_hq::{
+        event::{run::Stage, spec},
+        write_atomic,
+    };
+    use ra2_formats::teams::Teams;
+
+    struct Sandbox(PathBuf);
+    impl Sandbox {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("ra2-flow-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("Teams/Team0")).unwrap();
+            let body = Teams::default().encode();
+            let mut bytes = b"0 \r\n".to_vec();
+            bytes.extend(&body[2..]);
+            write_atomic(&root.join("Teams/Teams.txt"), &bytes).unwrap();
+            Self(root)
+        }
+        fn hq(&self, catalogue: usize) -> Headquarters {
+            let bytes = std::fs::read(self.0.join("Teams/Teams.txt")).unwrap();
+            Headquarters {
+                root: self.0.clone(),
+                teams: Teams::decode(&bytes).unwrap(),
+                selected: Some(0),
+                slot: 0,
+                slot_selected: true,
+                tab: 2,
+                dialog: None,
+                logo: String::new(),
+                revision: 0,
+                catalogue,
+            }
+        }
+        fn block(&self, path: &str) {
+            std::fs::create_dir_all(self.0.join(path)).unwrap();
+        }
+        fn unblock(&self, path: &str) {
+            std::fs::remove_dir_all(self.0.join(path)).unwrap();
+        }
+        fn season(&self) -> ra2_formats::season::Season {
+            self.hq(9).teams.records[0].season().unwrap()
+        }
+    }
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn data(events: usize) -> NativeData {
+        let mut text = String::new();
+        for id in 0..events {
+            text += &format!(
+                "{id}\nEvent {id}\n<text font fg_mcn14>About</text>\n4\n{}UI\\t.tga\nUI\\e.bmp\nBox\nArenas\\box\\b.bmp\n2\n1\n1\n",
+                "m.gmf\nPrize\n".repeat(5)
+            );
+        }
+        NativeData {
+            opponents: (0..15).map(|_| Team::empty()).collect(),
+            opponent_ids: (0..15).collect(),
+            events: spec::parse(text.as_bytes()).unwrap(),
+        }
+    }
+    fn enter_event(hq: &mut Headquarters, id: usize) -> Event {
+        let ai: Vec<_> = (0..15).map(|t| (t, 0)).collect();
+        let run = EventRun::start(id, 0, 2, 4, &ai, 21).unwrap();
+        let mut db = hq.teams.clone();
+        db.records[0].set_robot_in_event(Some(0)).unwrap();
+        store::save(&hq.root, 0, &run).unwrap();
+        hq.persist(db).unwrap();
+        let mut event = Event::default();
+        event.show(0, run);
+        event
+    }
+    fn win() -> MatchResult {
+        MatchResult::Won {
+            points: 10,
+            kills: 1,
+            seconds: 60.,
+        }
+    }
+    fn play_round(
+        hq: &mut Headquarters,
+        data: &NativeData,
+        event: &mut Event,
+    ) -> Result<(), String> {
+        let run = event.run.as_mut().unwrap();
+        run.begin_match().unwrap();
+        store::save(&hq.root, 0, run).unwrap();
+        run.finish_match(win());
+        save_or_settle(hq, data, event)
+    }
+    fn nav() -> Navigation {
+        Navigation {
+            page: Page::TeamHQ,
+            back: Page::Main,
+        }
+    }
+
+    #[test]
+    fn a_won_final_survives_a_failed_teams_write_and_settles_after_a_restart() {
+        let sandbox = Sandbox::new("final");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        for _ in 0..3 {
+            play_round(&mut hq, &data, &mut event).unwrap();
+        }
+        sandbox.block("Teams/Teams.tmp");
+        assert!(play_round(&mut hq, &data, &mut event).is_err());
+        let saved = store::load(&sandbox.0, 0).unwrap().unwrap();
+        assert_eq!((saved.stage, saved.in_match), (Stage::Won, false));
+        assert_eq!(sandbox.season().total_events, 0);
+
+        sandbox.unblock("Teams/Teams.tmp");
+        let mut hq = sandbox.hq(9);
+        let run = hq.active_event(0).expect("the finished run is still saved");
+        let mut reopened = Event::default();
+        reopened.show(0, run);
+        arrive(&mut hq, &data, &mut reopened, false).unwrap();
+        let done = reopened.finished.as_ref().unwrap();
+        assert_eq!(done.run.stage, Stage::Won);
+        let season = sandbox.season();
+        assert_eq!(
+            (
+                season.total_events,
+                season.wins,
+                season.losses,
+                season.events_won
+            ),
+            (1, 4, 0, 1)
+        );
+        assert_eq!(season.prizes.len(), 1);
+        assert_eq!(sandbox.hq(9).teams.records[0].robot_in_event(), None);
+        assert!(!store::path(&sandbox.0, 0).exists());
+    }
+
+    #[test]
+    fn a_failed_teams_write_is_retried_in_the_same_session() {
+        let sandbox = Sandbox::new("retry");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        event.run.as_mut().unwrap().forfeit();
+        sandbox.block("Teams/Teams.tmp");
+        assert!(save_or_settle(&mut hq, &data, &mut event).is_err());
+        assert!(leave(&mut hq, &data, &mut event).is_err());
+        sandbox.unblock("Teams/Teams.tmp");
+        leave(&mut hq, &data, &mut event).unwrap();
+        assert!(event.finished.is_some() && event.run.is_none());
+        assert_eq!(sandbox.season().total_events, 1);
+    }
+
+    #[test]
+    fn a_round_won_while_the_sidecar_cannot_be_saved_is_kept_and_never_scored_as_abandoned() {
+        let sandbox = Sandbox::new("sidecar");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        let run = event.run.as_mut().unwrap();
+        run.begin_match().unwrap();
+        store::save(&sandbox.0, 0, run).unwrap();
+        sandbox.block("Teams/Team0/Event.tmp");
+        run.finish_match(win());
+        assert!(save_or_settle(&mut hq, &data, &mut event).is_err());
+        assert!(event.unsaved);
+
+        assert!(leave(&mut hq, &data, &mut event).is_err());
+        let mut nav = nav();
+        open_cell(&mut hq, &data, 0, &mut event, &mut nav).unwrap();
+        assert_eq!(nav.page, Page::Event);
+        assert!(arrive(&mut hq, &data, &mut event, false).is_err());
+        let run = event.run.as_ref().unwrap();
+        assert_eq!(
+            (run.stage, run.tally.wins, run.tally.losses),
+            (Stage::Round { round: 1 }, 1, 0)
+        );
+
+        sandbox.unblock("Teams/Team0/Event.tmp");
+        leave(&mut hq, &data, &mut event).unwrap();
+        assert!(!event.unsaved);
+        let mut restarted = Event::default();
+        restarted.show(0, hq.active_event(0).unwrap());
+        arrive(&mut hq, &data, &mut restarted, false).unwrap();
+        let run = restarted.run.as_ref().unwrap();
+        assert_eq!(
+            (run.stage, run.tally.wins, run.tally.losses),
+            (Stage::Round { round: 1 }, 1, 0)
+        );
+        assert!(!run.in_match);
+    }
+
+    #[test]
+    fn a_saved_event_that_the_calendar_does_not_offer_neither_locks_the_robot_nor_the_cells() {
+        let sandbox = Sandbox::new("calendar");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        enter_event(&mut hq, 7);
+        let mut db = hq.teams.clone();
+        let mut season = db.records[0].season().unwrap();
+        season.schedule = Some(vec![1, 2, 3]);
+        db.records[0].set_season(&season).unwrap();
+        hq.persist(db).unwrap();
+        assert!(store::load(&sandbox.0, 0).unwrap().is_some());
+        assert!(hq.active_event(0).is_none());
+        assert!(hq.ensure_robot_free().is_ok());
+        for id in 0..9 {
+            let result = open_cell(&mut hq, &data, id, &mut Event::default(), &mut nav());
+            if [1, 2, 3].contains(&id) {
+                assert!(
+                    result.is_ok()
+                        && matches!(hq.dialog, Some(Dialog::Event(shown)) if shown == id)
+                );
+            } else {
+                assert_eq!(result, Err("You have already completed this event".into()));
+            }
+        }
+
+        let mut offered = sandbox.hq(9);
+        enter_event(&mut offered, 2);
+        assert_eq!(offered.active_event(0).map(|run| run.event), Some(2));
+        assert!(offered.ensure_robot_free().is_err());
+    }
+
+    #[test]
+    fn a_saved_event_beyond_the_catalogue_is_ignored() {
+        let sandbox = Sandbox::new("catalogue");
+        let mut hq = sandbox.hq(9);
+        enter_event(&mut hq, 7);
+        assert_eq!(hq.active_event(0).map(|run| run.event), Some(7));
+        let mut shrunk = sandbox.hq(5);
+        assert!(shrunk.active_event(0).is_none());
+        assert!(shrunk.ensure_robot_free().is_ok());
+        shrunk.slot_selected = true;
+    }
+}

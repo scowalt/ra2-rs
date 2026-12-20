@@ -233,10 +233,8 @@ fn concave_base_and_vertical_limits_survive_rasterization() {
 fn crush_board_and_tank_maps_match_workshop_placements() {
     use super::super::viewport::{self, Pick};
     use bevy::ecs::system::RunSystemOnce;
-    let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
-    let robot =
-        ra2_formats::bot::decode(&std::fs::read(root.join("Teams/Team0/Bot0.bot")).unwrap())
-            .unwrap();
+    let root = crate::test_assets::game_dir();
+    let robot = crate::test_assets::robot("Teams/Team0/Bot0.bot");
     assert_eq!(robot.name, "C.R.U.S.H.");
     let catalog = Catalog::load(&root, &mut Default::default()).unwrap();
     let mut world = World::new();
@@ -251,6 +249,7 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
         editor_smoke_test: false,
         workshop_check: false,
         exhibition_check: false,
+        event_check: false,
         multiplayer_check: false,
         destruction: false,
         destruction_check: false,
@@ -259,25 +258,28 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
     });
     world.run_system_once(viewport::setup).unwrap();
     let mut view = world.remove_resource::<View>().unwrap();
-    let frozen = catalog.freeze(&robot).unwrap();
-    view.models = frozen
-        .models
-        .into_iter()
-        .map(|m| (m.key, m.model))
-        .collect();
-    view.collisions = view
-        .models
-        .iter()
-        .map(|(key, m)| (key.clone(), arena_runtime::robot::collision_parts(m)))
-        .collect();
-    view.assembly = Some(frozen.assembly);
+    let refresh_view = |editor: &Editor, view: &mut View| {
+        let frozen = catalog.freeze(&editor.document.robot).unwrap();
+        view.models = frozen
+            .models
+            .into_iter()
+            .map(|m| (m.key, m.model))
+            .collect();
+        view.collisions = view
+            .models
+            .iter()
+            .map(|(key, m)| (key.clone(), arena_runtime::robot::collision_parts(m)))
+            .collect();
+        view.assembly = Some(frozen.assembly);
+    };
     let board = catalog
         .components
         .values()
         .find(|a| a.definition.value("base") == "ControlBoard")
         .unwrap();
     let mut editor = Editor::default();
-    editor.document.robot = robot;
+    editor.document.robot = robot.clone();
+    refresh_view(&editor, &mut view);
     editor.ghost_pick = Some(Pick {
         component: 0,
         attachment: None,
@@ -354,6 +356,8 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
         bevy::tasks::TaskPoolBuilder::new().num_threads(2).build()
     });
     for clear_board_slot in [false, true] {
+        let mut editor = Editor::default();
+        editor.document.robot = robot.clone();
         if clear_board_slot {
             let index = editor
                 .document
@@ -363,7 +367,7 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
                 .position(|c| c.class.eq_ignore_ascii_case("ControlBoard"))
                 .unwrap();
             editor.document.remove_component(index).unwrap();
-            view.assembly = Some(catalog.freeze(&editor.document.robot).unwrap().assembly);
+            refresh_view(&editor, &mut view);
             // The vacant slot in the native sloped chassis must remain discoverable.
             editor.pending = Some(board.key.clone());
             editor.selected_socket = placement::default_socket(&board.model);
@@ -393,13 +397,21 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
                     "recommended board vertex {point:?}"
                 );
             }
-            editor.suggestions = None;
+            assert_eq!(
+                editor.document.robot.components.len(),
+                robot.components.len()
+            );
         }
+        // Ctrl+A installs the suggested part. Probe each tank on the same pre-tank layout.
+        let layout = editor.document.robot;
         for tank in catalog
             .components
             .values()
             .filter(|a| matches!(a.definition.value("dir"), "airtank" | "airtank_big"))
         {
+            let mut editor = Editor::default();
+            editor.document.robot = layout.clone();
+            refresh_view(&editor, &mut view);
             editor.pending = Some(tank.key.clone());
             editor.selected_socket = placement::default_socket(&tank.model);
             editor.attach_angle = 0.;
@@ -460,6 +472,11 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
                 }
                 continue;
             }
+            assert_eq!(
+                editor.document.robot.components.len(),
+                layout.components.len() + 1
+            );
+            refresh_view(&editor, &mut view);
             placement::checked_candidate(
                 &editor,
                 &catalog,
@@ -467,7 +484,6 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
                 &view,
             )
             .unwrap();
-            editor.suggestions = None;
         }
     }
 }
@@ -475,8 +491,8 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
 #[test]
 #[ignore = "uses original installed game assets"]
 fn measure_crowded_native_robot() {
-    use std::{path::PathBuf, time::Instant};
-    let root = PathBuf::from(std::env::var_os("RA2_GAME_DIR").expect("RA2_GAME_DIR"));
+    use std::time::Instant;
+    let root = crate::test_assets::game_dir();
     let catalog = Catalog::load(&root, &mut Default::default()).unwrap();
     let mut files = Vec::new();
     crate::content::scan(&root.join("AI"), &mut files).unwrap();

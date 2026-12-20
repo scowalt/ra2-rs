@@ -137,10 +137,8 @@ mod tests {
     #[test]
     #[ignore = "uses the installed C.R.U.S.H. robot and component models"]
     fn crush_axe_targets_follow_the_extender_and_hammer() {
-        let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
-        let robot =
-            ra2_formats::bot::decode(&std::fs::read(root.join("Teams/Team0/Bot0.bot")).unwrap())
-                .unwrap();
+        let root = crate::test_assets::game_dir();
+        let robot = crate::test_assets::robot("Teams/Team0/Bot0.bot");
         assert_eq!(robot.name, "C.R.U.S.H.");
         let catalog = Catalog::load(&root, &mut Default::default()).unwrap();
         let mut world = World::new();
@@ -155,6 +153,7 @@ mod tests {
             editor_smoke_test: false,
             workshop_check: false,
             exhibition_check: false,
+            event_check: false,
             multiplayer_check: false,
             destruction: false,
             destruction_check: false,

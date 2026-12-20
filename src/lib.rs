@@ -23,6 +23,9 @@ mod trackpad;
 mod ui_sound;
 mod workshop_check;
 
+#[cfg(test)]
+mod test_assets;
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "ios")]
@@ -48,6 +51,7 @@ pub struct Options {
     pub editor_smoke_test: bool,
     pub workshop_check: bool,
     pub exhibition_check: bool,
+    pub event_check: bool,
     pub multiplayer_check: bool,
     pub destruction: bool,
     pub destruction_check: bool,
@@ -105,8 +109,10 @@ pub fn run(options: Options) {
         std::process::exit(1)
     });
     let store = settings::SettingsStore(options.settings_file.clone());
-    let offscreen_check =
-        options.workshop_check || options.exhibition_check || options.multiplayer_check;
+    let offscreen_check = options.workshop_check
+        || options.exhibition_check
+        || options.event_check
+        || options.multiplayer_check;
     let preferences = if offscreen_check {
         // These checks render to an 800x600 texture and inject logical window coordinates.
         settings::EngineSettings {
@@ -174,6 +180,9 @@ pub fn run(options: Options) {
     }
     if app.world().resource::<Options>().exhibition_check {
         app.add_plugins(exhibition::check::CheckPlugin);
+    }
+    if app.world().resource::<Options>().event_check {
+        app.add_plugins(team_hq::event::check::CheckPlugin);
     }
     if app.world().resource::<Options>().multiplayer_check {
         app.add_plugins(multiplayer::check::CheckPlugin);

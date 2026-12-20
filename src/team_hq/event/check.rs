@@ -1,0 +1,664 @@
+//! End-to-end exercise of competition events on the real UI, match runtime and Teams.txt.
+//! Run it on a copy of the game's Teams folder: it plays events and rewrites Teams.txt.
+use super::{
+    flow::Event,
+    run::{Entrant, Stage, round_points},
+};
+use crate::{
+    battle::{MatchCamera, Phase, Session},
+    frontend::{MenuCamera, Navigation, Page},
+    legacy_ui::{self, Output},
+    team_hq::Headquarters,
+};
+use bevy::{
+    camera::RenderTarget,
+    input::{ButtonState, mouse::MouseButtonInput},
+    prelude::*,
+    time::TimeUpdateStrategy,
+};
+use ra2_formats::{season::Season, teams::Teams};
+use std::sync::Arc;
+
+#[derive(Resource)]
+struct Capture(Handle<Image>);
+
+#[derive(Resource)]
+struct Scores {
+    opponents: Vec<u32>,
+    best_rank: u32,
+}
+
+#[derive(Resource)]
+struct Baseline {
+    arena: usize,
+    mode: arena_core::match_rules::Mode,
+    minutes: u32,
+    hazards: bool,
+    weight: Option<u32>,
+}
+
+type Action = Arc<dyn Fn(&mut World) + Send + Sync>;
+type Test = Arc<dyn Fn(&mut World) -> bool + Send + Sync>;
+#[derive(Clone)]
+enum Step {
+    Click(String),
+    Shot(&'static str),
+    Wait(usize),
+    Run(Action),
+    Until(&'static str, Test),
+}
+
+#[derive(Default)]
+struct Check {
+    script: Vec<Step>,
+    cursor: usize,
+    wait: usize,
+    stuck: usize,
+    release: Option<Entity>,
+}
+
+pub(crate) struct CheckPlugin;
+impl Plugin for CheckPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 60.),
+        ))
+        .add_systems(
+            Startup,
+            setup
+                .after(crate::battle::setup)
+                .after(crate::frontend::FrontendSetup),
+        )
+        .add_systems(
+            Update,
+            run.after(legacy_ui::Paint)
+                .after(crate::gameplay::numbers::project),
+        );
+    }
+}
+type Cameras = Or<(With<MatchCamera>, With<MenuCamera>)>;
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    cameras: Query<Entity, Cameras>,
+) {
+    let image = images.add(Image::new_target_texture(
+        800,
+        600,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    for camera in &cameras {
+        commands
+            .entity(camera)
+            .insert(RenderTarget::Image(image.clone().into()));
+    }
+    commands.insert_resource(Capture(image));
+}
+
+fn shot(world: &mut World, name: &str) {
+    let image = world.resource::<Capture>().0.clone();
+    let directory = std::env::var("RA2_EVENT_SHOTS").unwrap_or_else(|_| "logs/event".into());
+    std::fs::create_dir_all(&directory).expect("screenshot directory");
+    world
+        .spawn(bevy::render::view::screenshot::Screenshot::image(image))
+        .observe(bevy::render::view::screenshot::save_to_disk(format!(
+            "{directory}/{name}.png"
+        )));
+}
+fn press(world: &mut World, name: &str) -> Option<Entity> {
+    let output = world.resource::<Output>();
+    let hit = output.hits.iter().rev().find(|h| h.name == name)?;
+    let rect = hit.rect.intersect(hit.clip);
+    if rect.is_empty() {
+        return None;
+    }
+    let point = output.origin + rect.center() * output.scale;
+    let (window, mut data) = world
+        .query::<(Entity, &mut Window)>()
+        .single_mut(world)
+        .unwrap();
+    data.set_cursor_position(Some(point));
+    world.write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state: ButtonState::Pressed,
+        window,
+    });
+    Some(window)
+}
+
+fn teams(world: &World) -> Teams {
+    let root = &world.resource::<Headquarters>().root;
+    Teams::decode(&std::fs::read(root.join("Teams/Teams.txt")).unwrap()).unwrap()
+}
+fn season(world: &World) -> Season {
+    teams(world).records[0].season().expect("season record")
+}
+fn page(world: &World) -> Page {
+    world.resource::<Navigation>().page
+}
+fn run_of(world: &World) -> super::run::EventRun {
+    world
+        .resource::<Event>()
+        .run
+        .clone()
+        .expect("an event is in progress")
+}
+fn shown(world: &World, name: &str) -> String {
+    let root = world.resource::<legacy_ui::State>().root.clone().unwrap();
+    let mut text = String::new();
+    root.find(name).unwrap().visit(&mut |w| {
+        if w.kind == "Text" && text.is_empty() {
+            text = w.value("_Text").into();
+        }
+    });
+    text
+}
+/// The AI scores in Teams.txt must be exactly what the finished events earned the AI teams, the
+/// whole bracket must be scored, and the ranks must follow the League tab's rule.
+fn expect_scores(world: &mut World) {
+    let run = world
+        .resource::<Event>()
+        .finished
+        .as_ref()
+        .unwrap()
+        .run
+        .clone();
+    let full: u32 = (0..run.total_rounds)
+        .map(|r| {
+            (super::run::FIELD / run.bots.pow(r as u32 + 1)) as u32 * round_points(r, run.bots)
+        })
+        .sum();
+    let earned = run.ai_points();
+    assert_eq!(earned.values().sum::<u32>() + run.tally.points, full);
+    assert_eq!(run.rounds.len(), run.total_rounds);
+    let ids = world
+        .resource::<crate::team_hq::data::NativeData>()
+        .opponent_ids
+        .clone();
+    let mut scores = world.remove_resource::<Scores>().unwrap();
+    for (team, points) in earned {
+        scores.opponents[ids.iter().position(|&id| id == team).unwrap()] += points;
+    }
+    let s = season(world);
+    assert_eq!(s.opponents, scores.opponents);
+    let rank = 1 + s.opponents.iter().filter(|&&p| p > s.points).count() as u32;
+    scores.best_rank = scores.best_rank.min(rank);
+    assert_eq!((s.current_rank, s.best_rank), (rank, scores.best_rank));
+    world.insert_resource(scores);
+}
+fn act(f: impl Fn(&mut World) + Send + Sync + 'static) -> Step {
+    Step::Run(Arc::new(f))
+}
+fn until(label: &'static str, f: impl Fn(&mut World) -> bool + Send + Sync + 'static) -> Step {
+    Step::Until(label, Arc::new(f))
+}
+fn click(name: &str) -> [Step; 2] {
+    [Step::Click(name.into()), Step::Wait(14)]
+}
+fn look(name: &'static str) -> [Step; 2] {
+    [Step::Wait(16), Step::Shot(name)]
+}
+fn on_page(want: Page) -> Step {
+    until("the expected page", move |w| page(w) == want)
+}
+
+/// Starts the match of the current round, skips the introduction and lets `finish` end it.
+fn fight(shots: Option<&'static str>, finish: Action) -> Vec<Step> {
+    let mut steps = vec![];
+    steps.extend(click("play button"));
+    steps.push(until("the match scene", |w| page(w) == Page::Match));
+    steps.push(act(|w| {
+        let mut s = w.resource_mut::<Session>();
+        if matches!(s.phase, Phase::Introduction(_)) {
+            s.begin_countdown();
+        }
+    }));
+    steps.push(until("play to begin", |w| {
+        w.resource::<Session>().phase == Phase::Playing
+    }));
+    steps.push(Step::Wait(30));
+    if let Some(name) = shots {
+        steps.push(Step::Shot(name));
+        steps.push(Step::Wait(8));
+    }
+    steps.push(Step::Run(finish));
+    steps.push(until("the results", |w| page(w) == Page::Results));
+    steps
+}
+fn knock_out_opponents() -> Action {
+    Arc::new(|w| {
+        let mut s = w.resource_mut::<Session>();
+        for robot in s.robots.iter_mut().skip(1) {
+            robot.damage.pending.push((0, 100_000., Vec3::ZERO));
+        }
+    })
+}
+
+fn script() -> Vec<Step> {
+    let mut s = vec![];
+    s.push(act(|w| {
+        let s = w.resource::<Session>();
+        let baseline = Baseline {
+            arena: s.arena,
+            mode: s.mode,
+            minutes: s.minutes,
+            hazards: s.hazards,
+            weight: s.weight,
+        };
+        w.insert_resource(baseline);
+        w.insert_resource(Scores {
+            opponents: vec![0; 15],
+            best_rank: 16,
+        });
+        w.resource_mut::<Navigation>().page = Page::TeamSelect;
+    }));
+    s.extend(click("team:0"));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(click("events button"));
+    s.extend(look("1-events-tab"));
+    s.push(act(|w| {
+        let s = season(w);
+        assert_eq!((s.total_events, s.wins, s.schedule.clone()), (0, 0, None));
+        assert_eq!(
+            w.resource::<legacy_ui::State>().values["events remaining"],
+            "Events remaining: 9"
+        );
+    }));
+
+    s.extend(click("event:0"));
+    s.extend(look("2-join-dialog"));
+    s.extend(click("robot:0"));
+    s.extend(click("enter event button"));
+    s.push(on_page(Page::Event));
+    s.extend(look("3-bracket"));
+    s.push(act(|w| {
+        let run = run_of(w);
+        assert_eq!((run.event, run.slot, run.rounds_won()), (0, 0, 0));
+        assert_eq!(run.opponents().len(), 1);
+        let on_disk = teams(w);
+        assert_eq!(on_disk.records[0].robot_in_event(), Some(0));
+        let root = &w.resource::<Headquarters>().root;
+        assert!(root.join("Teams/Team0/Event.txt").is_file());
+        let output = w.resource::<Output>();
+        for button in ["play button", "later button", "forfeit button"] {
+            assert!(output.hits.iter().any(|h| h.name == button), "{button}");
+        }
+        let regions = &output.regions;
+        assert!(regions.contains_key("bracket group"));
+    }));
+
+    s.extend(fight(Some("4-match"), knock_out_opponents()));
+    s.extend(look("5-results"));
+    s.push(act(|w| {
+        assert_eq!(w.resource::<Session>().winners, [true, false, false, false]);
+        let run = run_of(w);
+        assert_eq!(run.stage, Stage::Round { round: 1 });
+        assert_eq!(run.tally.wins, 1);
+        assert_eq!(run.tally.kills, 1);
+        assert!(!run.in_match);
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::Event));
+    s.extend(look("6-bracket-round-2"));
+    s.push(act(|w| {
+        let run = run_of(w);
+        assert_eq!(run.heading(), "ROUND 2");
+        assert_eq!(run.rounds[0].winners.iter().flatten().count(), 8);
+        assert!(
+            run.rounds[1]
+                .groups
+                .iter()
+                .flatten()
+                .any(|e| *e == Entrant::Player)
+        );
+        let session = w.resource::<Session>();
+        assert_eq!(session.after_match, Page::Exhibition);
+        assert_eq!(session.minutes, 5);
+    }));
+
+    s.extend(click("Help button"));
+    s.extend(look("6b-bracket-help"));
+    s.push(act(|w| assert!(w.resource::<Event>().help)));
+    s.extend(click("close button"));
+    s.push(act(|w| {
+        assert!(!w.resource::<Event>().help);
+        assert_eq!(page(w), Page::Event);
+    }));
+
+    s.extend(click("later button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(look("7-events-in-progress"));
+    s.push(act(|w| {
+        assert_eq!(teams(w).records[0].robot_in_event(), Some(0));
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.cells["event grid"].len(), 9);
+    }));
+    s.extend(click("robots button"));
+    s.extend(click("robot:0"));
+    s.push(Step::Wait(8));
+    s.push(act(|w| {
+        let ui = w.resource::<legacy_ui::State>();
+        assert!(
+            ui.disabled.contains("scrap button"),
+            "The robot in the event can be scrapped"
+        );
+        assert!(
+            ui.disabled.contains("import button"),
+            "The robot in the event can be replaced"
+        );
+    }));
+    s.extend(click("events button"));
+    s.extend(click("event:3"));
+    s.push(act(|w| {
+        assert_eq!(page(w), Page::TeamHQ);
+        assert_eq!(w.resource::<Event>().run.as_ref().map(|r| r.event), Some(0));
+    }));
+    s.extend(look("8-other-event-refused"));
+    s.extend(click("ok button"));
+    s.extend(click("event:0"));
+    s.push(on_page(Page::Event));
+    s.extend(look("9-resumed-bracket"));
+    s.push(act(|w| {
+        assert_eq!(run_of(w).stage, Stage::Round { round: 1 })
+    }));
+
+    s.extend(click("forfeit button"));
+    s.extend(look("10-forfeit-confirm"));
+    s.extend(click("yes button"));
+    s.push(until("the results window", |w| {
+        w.resource::<Event>().finished.is_some()
+    }));
+    s.extend(look("11-event-results"));
+    s.push(act(|w| {
+        expect_scores(w);
+        let done = w.resource::<Event>().finished.as_ref().unwrap();
+        assert_eq!(done.run.stage, Stage::Eliminated { round: 1 });
+        assert_eq!(done.team, "The Rookies");
+        assert!(
+            done.prize.text.contains("won the first round"),
+            "{}",
+            done.prize.text
+        );
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.values["prize description"], done.prize.text);
+        assert_eq!(done.run.tally.points, 10);
+        assert_eq!(shown(w, "team points"), "10");
+        assert_eq!(shown(w, "rounds won"), "1/4");
+        let best = done.run.tally.best_match;
+        let fastest = done.run.tally.fastest_win.unwrap();
+        let s = season(w);
+        assert_eq!(
+            (s.total_events, s.wins, s.losses, s.events_won, s.kills),
+            (1, 1, 0, 0, 1)
+        );
+        assert_eq!((s.points, s.highest_score), (10, best));
+        assert_eq!(s.opponents.iter().sum::<u32>(), 250);
+        assert_eq!(s.fastest_win, fastest);
+        assert!(s.prizes.is_empty());
+        assert_eq!(s.schedule, Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(teams(w).records[0].robot_in_event(), None);
+        let root = &w.resource::<Headquarters>().root;
+        assert!(!root.join("Teams/Team0/Event.txt").exists());
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(look("12-events-after-forfeit"));
+    s.push(act(|w| {
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.values["events remaining"], "Events remaining: 8");
+        assert_eq!(
+            ui.values["current rank"],
+            season(w).current_rank.to_string()
+        );
+        assert_eq!(ui.cells["event grid"].len(), 9);
+    }));
+
+    s.extend(click("event:1"));
+    s.extend(click("robot:2"));
+    s.extend(click("enter event button"));
+    s.push(on_page(Page::Event));
+    for round in 0..4 {
+        s.extend(fight(
+            (round == 3).then_some("13-final-match"),
+            knock_out_opponents(),
+        ));
+        s.extend(click("continue button"));
+        s.push(on_page(Page::Event));
+        s.push(Step::Wait(8));
+    }
+    s.push(until("the results window", |w| {
+        w.resource::<Event>().finished.is_some()
+    }));
+    s.extend(look("14-event-won"));
+    s.push(act(|w| {
+        expect_scores(w);
+        let done = w.resource::<Event>().finished.as_ref().unwrap();
+        assert_eq!(done.run.stage, Stage::Won);
+        assert_eq!(done.run.tally.points, 100);
+        assert_eq!(shown(w, "team points"), "100");
+        assert_eq!(shown(w, "rounds won"), "4/4");
+        assert!(
+            done.prize.text.contains("won the event") || done.prize.text.contains("FIRST PLACE"),
+            "{}",
+            done.prize.text
+        );
+        let s = season(w);
+        assert_eq!((s.total_events, s.wins, s.events_won), (2, 5, 1));
+        assert_eq!(s.points, 110);
+        assert_eq!(
+            s.prizes,
+            [b"UI\\teamhq\\events\\trophies\\Masters Trophy.tga".to_vec()]
+        );
+        assert_eq!(s.schedule, Some(vec![2, 3, 4, 5, 6, 7, 8]));
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(click("history button"));
+    s.extend(look("15-history-trophy"));
+    s.push(act(|w| {
+        let s = season(w);
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.values["current rank"], s.current_rank.to_string());
+        assert_eq!(ui.values["total events"], "2");
+    }));
+
+    s.extend(click("events button"));
+    s.extend(click("event:5"));
+    s.extend(click("robot:1"));
+    s.extend(click("enter event button"));
+    s.push(on_page(Page::Event));
+    s.extend(look("16-four-bot-bracket"));
+    for round in 0..2 {
+        s.extend(fight(
+            (round == 0).then_some("17-four-bot-match"),
+            knock_out_opponents(),
+        ));
+        s.extend(click("continue button"));
+        s.push(on_page(Page::Event));
+        s.push(Step::Wait(8));
+    }
+    s.push(until("the results window", |w| {
+        w.resource::<Event>().finished.is_some()
+    }));
+    s.extend(look("18-four-bot-won"));
+    s.push(act(|w| {
+        expect_scores(w);
+        assert_eq!(shown(w, "team points"), "90");
+        let s = season(w);
+        assert_eq!(s.points, 200);
+        assert_eq!((s.total_events, s.wins, s.events_won), (3, 7, 2));
+        assert_eq!(s.prizes.len(), 2);
+        assert_eq!(s.schedule, Some(vec![2, 3, 4, 6, 7, 8]));
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+
+    s.extend(click("event:4"));
+    s.extend(click("robot:4"));
+    s.extend(click("enter event button"));
+    s.push(on_page(Page::Event));
+    s.extend(fight(
+        None,
+        Arc::new(|w| {
+            let mut s = w.resource_mut::<Session>();
+            s.robots[0].damage.pending.push((0, 100_000., Vec3::ZERO));
+        }),
+    ));
+    s.extend(look("19-match-lost"));
+    s.push(act(|w| {
+        assert_eq!(w.resource::<Session>().winners, [false, true, false, false]);
+        let done = w.resource::<Event>().finished.as_ref().unwrap();
+        assert_eq!(done.run.stage, Stage::Eliminated { round: 0 });
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::Event));
+    s.push(until("the results window", |w| {
+        w.resource::<Event>().finished.is_some()
+    }));
+    s.extend(look("20-event-lost"));
+    s.push(act(|w| {
+        expect_scores(w);
+        assert_eq!(shown(w, "team points"), "0");
+        let s = season(w);
+        assert_eq!(s.points, 200);
+        assert_eq!(
+            (s.total_events, s.wins, s.losses, s.events_won),
+            (4, 7, 1, 2)
+        );
+        assert_eq!(s.prizes.len(), 2);
+        assert_eq!(s.schedule, Some(vec![2, 3, 6, 7, 8]));
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+
+    s.extend(click("event:3"));
+    s.extend(click("robot:5"));
+    s.extend(click("enter event button"));
+    s.push(on_page(Page::Event));
+    s.extend(click("play button"));
+    s.push(until("the match scene", |w| page(w) == Page::Match));
+    s.push(act(|w| {
+        let mut s = w.resource_mut::<Session>();
+        if matches!(s.phase, Phase::Introduction(_)) {
+            s.begin_countdown();
+        }
+    }));
+    s.push(until("play to begin", |w| {
+        w.resource::<Session>().phase == Phase::Playing
+    }));
+    s.push(Step::Wait(20));
+    s.push(act(|w| {
+        let s = w.resource::<Session>();
+        assert_eq!(s.mode, arena_core::match_rules::Mode::KingOfHill);
+        assert_eq!(s.robots.len(), 4);
+        w.resource_mut::<Navigation>().page = Page::Pause;
+    }));
+    s.extend(click("end match button"));
+    s.push(on_page(Page::Event));
+    s.push(until("the results window", |w| {
+        w.resource::<Event>().finished.is_some()
+    }));
+    s.extend(look("21-end-match-forfeits-the-round"));
+    s.push(act(|w| {
+        expect_scores(w);
+        let done = w.resource::<Event>().finished.as_ref().unwrap();
+        assert_eq!(done.run.stage, Stage::Eliminated { round: 0 });
+        assert_eq!(done.run.ai_points().values().sum::<u32>(), 4 * 30 + 60);
+        assert_eq!((done.run.tally.wins, done.run.tally.losses), (0, 1));
+        let s = season(w);
+        assert_eq!(
+            (s.total_events, s.wins, s.losses, s.events_won),
+            (5, 7, 2, 2)
+        );
+        assert_eq!(s.schedule, Some(vec![2, 6, 7, 8]));
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(look("22-events-tab-completed"));
+    s.extend(click("league button"));
+    s.extend(look("23-league-standings"));
+    s.push(act(|w| {
+        let s = season(w);
+        let rank = 1 + s.opponents.iter().filter(|&&p| p > s.points).count();
+        let grid = &w.resource::<legacy_ui::State>().cells["league grid"];
+        assert_eq!(grid.len(), 16);
+        let player = grid.iter().position(|c| c.selected).unwrap();
+        assert_eq!(player + 1, rank, "{:?} / {}", s.opponents, s.points);
+        assert!(s.opponents.iter().sum::<u32>() > 0);
+    }));
+    s.push(Step::Wait(30));
+    s.push(act(|w| {
+        let s = w.resource::<Session>();
+        let b = w.resource::<Baseline>();
+        assert!(s.robots.is_empty());
+        assert_eq!(
+            (s.arena, s.mode, s.minutes, s.hazards, s.weight),
+            (b.arena, b.mode, b.minutes, b.hazards, b.weight),
+            "The Exhibition setup was not restored after the events"
+        );
+        assert_eq!(s.after_match, Page::Exhibition);
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.values["events remaining"], "Events remaining: 4");
+        info!("PASS: competition events from the Events tab through bracket, matches, resume, forfeit, prizes and Teams.txt");
+        w.write_message(AppExit::Success);
+    }));
+    s
+}
+
+fn run(world: &mut World, mut check: Local<Check>) {
+    if check.script.is_empty() {
+        check.script = script();
+    }
+    if let Some(window) = check.release.take() {
+        world.write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Released,
+            window,
+        });
+        return;
+    }
+    if check.wait > 0 {
+        check.wait -= 1;
+        return;
+    }
+    let Some(step) = check.script.get(check.cursor).cloned() else {
+        return;
+    };
+    match step {
+        Step::Click(name) => match press(world, &name) {
+            Some(window) => {
+                check.release = Some(window);
+                check.cursor += 1;
+                check.stuck = 0;
+            }
+            None => {
+                check.stuck += 1;
+                assert!(check.stuck < 600, "Control {name} never appeared");
+            }
+        },
+        Step::Shot(name) => {
+            shot(world, name);
+            check.cursor += 1;
+            check.wait = 6;
+        }
+        Step::Wait(frames) => {
+            check.cursor += 1;
+            check.wait = frames;
+        }
+        Step::Run(action) => {
+            action(world);
+            check.cursor += 1;
+        }
+        Step::Until(label, test) => {
+            if test(world) {
+                check.cursor += 1;
+                check.stuck = 0;
+            } else {
+                check.stuck += 1;
+                assert!(check.stuck < 3000, "Timed out waiting for {label}");
+            }
+        }
+    }
+}

@@ -4,6 +4,10 @@ version = "1.0.0-rc3"
 edition = "2024"
 rust-version = "1.97.1"
 
+[features]
+# Extra ignored tests requiring the original author's ANUSAI saves.
+anusai-tests = []
+
 [workspace]
 members = ["crates/arena-input", "crates/arena-core", "crates/ra2-formats", "crates/arena-runtime", "crates/arena-net", "crates/arena-net-io", "crates/arena-net-lab"]
 resolver = "3"
