@@ -234,11 +234,7 @@ pub(crate) fn motors_for(
         } else if wheel_radii[*i].is_some() {
             // Wheel control uses a torque response, independent of the tyre's
             // inertia. A mass-normalized gain makes small wheels stall in turns.
-            data.set_motor_velocity(
-                axis,
-                velocity.clamp(-max_spin, max_spin),
-                tuning.wheel_motor_damping,
-            );
+            data.set_motor_velocity(axis, velocity, tuning.wheel_motor_damping);
         } else {
             data.set_motor_velocity(
                 axis,

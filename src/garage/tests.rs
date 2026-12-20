@@ -2270,14 +2270,24 @@ fn community_robot_drives_and_spins_in_garage() {
         .joints
         .clone();
     let mut spin = vec![0_f32; joints.len()];
-    let rest =
-        (app.world().get::<Transform>(body).unwrap().rotation * Vec3::Y).angle_between(Vec3::Y);
+    // World up in the chassis frame ignores yaw, so turning on the spot is not tilt.
+    let rest = app
+        .world()
+        .get::<Transform>(body)
+        .unwrap()
+        .rotation
+        .inverse()
+        * Vec3::Y;
     let (mut tilt, mut rise) = (0_f32, 0_f32);
     for frame in 0..480 {
         press_native_keys(&mut app, &robot, &keys);
         app.update();
         let t = app.world().get::<Transform>(body).unwrap();
-        tilt = tilt.max(((t.rotation * Vec3::Y).angle_between(Vec3::Y) - rest).to_degrees());
+        tilt = tilt.max(
+            (t.rotation.inverse() * Vec3::Y)
+                .angle_between(rest)
+                .to_degrees(),
+        );
         rise = rise.max(t.translation.y - start.y);
         let g = app.world().resource::<Garage>();
         for (i, j) in joints.iter().enumerate() {
