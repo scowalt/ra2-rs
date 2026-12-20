@@ -3,13 +3,17 @@ use bevy::{app::PluginGroupBuilder, prelude::*};
 /// Shared window identity for the game, editor and standalone labs.
 pub fn plugins(mut window: Window) -> PluginGroupBuilder {
     window.name = Some(env!("CARGO_PKG_NAME").into());
-    DefaultPlugins
+    let plugins = DefaultPlugins
         .set(WindowPlugin {
             primary_window: Some(window),
             close_when_requested: false,
             ..default()
         })
-        .add(DesktopIconPlugin)
+        .add(DesktopIconPlugin);
+    // UIKit views may only be touched on the main thread, where the render world must stay.
+    #[cfg(target_os = "ios")]
+    let plugins = plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+    plugins
 }
 
 struct DesktopIconPlugin;

@@ -247,18 +247,17 @@ fn native_wheels_rest_at_visible_tyre_height_without_polygon_colliders() {
 }
 
 fn press_native_keys(app: &mut App, robot: &RobotDefinition, keys: &[i32]) {
+    apply_key_levels(app, robot, |code| f32::from(keys.contains(&code)));
+}
+
+fn apply_key_levels(app: &mut App, robot: &RobotDefinition, level: impl Fn(i32) -> f32) {
     let samples: Vec<_> = robot
         .controllers
         .iter()
         .map(|c| {
             c.keys
                 .iter()
-                .map(|k| {
-                    f32::from(
-                        k.get(k.len().saturating_sub(2))
-                            .is_some_and(|k| keys.contains(k)),
-                    )
-                })
+                .map(|k| k.get(k.len().saturating_sub(2)).copied().map_or(0., &level))
                 .collect()
         })
         .collect();
@@ -2298,24 +2297,41 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
 fn community_robot_drives_and_spins_in_garage() {
     let path = std::env::var("RA2_COMMUNITY_BOT")
         .unwrap_or_else(|_| "Robot Designs/Hypno-Disc.bot".into());
-    let keys: Vec<i32> = std::env::var("RA2_COMMUNITY_KEYS").map_or(vec![57, 200], |k| {
-        k.split(',').map(|k| k.parse().unwrap()).collect()
-    });
     let (mut app, robot) = native_garage(&path);
     for _ in 0..240 {
         app.update();
     }
     let body = app.world().resource::<Garage>().bodies[0];
     let start = app.world().get::<Transform>(body).unwrap().translation;
-    let joints = app
-        .world()
-        .resource::<Garage>()
-        .rig
-        .as_ref()
-        .unwrap()
+    let garage = app.world().resource::<Garage>();
+    let rig = garage.rig.as_ref().unwrap();
+    let keys = std::env::var("RA2_COMMUNITY_KEYS").ok().map(|k| {
+        k.split(',')
+            .map(|k| k.parse().unwrap())
+            .collect::<Vec<i32>>()
+    });
+    let weapon = std::env::var("RA2_COMMUNITY_WEAPON").map_or(57, |key| key.parse().unwrap());
+    let mut stick = crate::touch::DriveMap::new(&robot, rig).expect("no drive stick");
+    let mut steer = arena_input::Steer::default();
+    let want = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z)
+        .xz()
+        .normalize();
+    if keys.is_none() {
+        assert!(
+            crate::touch::specs(&robot).iter().any(|s| s.code == weapon)
+                && !stick.codes().contains(&weapon),
+            "no weapon button for key {weapon}"
+        );
+    }
+    let joints: Vec<_> = rig
         .joints
-        .clone();
+        .iter()
+        .filter(|j| j.kind == ActuatorKind::Spin && garage.damage.bodies[j.child].wheels.is_empty())
+        .cloned()
+        .collect();
+    assert!(!joints.is_empty(), "no non-wheel spinner");
     let mut spin = vec![0_f32; joints.len()];
+    let mut samples = 0;
     // World up in the chassis frame ignores yaw, so turning on the spot is not tilt.
     let rest = app
         .world()
@@ -2326,7 +2342,23 @@ fn community_robot_drives_and_spins_in_garage() {
         * Vec3::Y;
     let (mut tilt, mut rise) = (0_f32, 0_f32);
     for frame in 0..480 {
-        press_native_keys(&mut app, &robot, &keys);
+        if let Some(keys) = &keys {
+            press_native_keys(&mut app, &robot, keys);
+        } else {
+            let nose = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+            let direction = if frame < 120 { Vec2::ZERO } else { want };
+            let levels = stick.drive_levels(nose.to_array(), direction.to_array(), &mut steer);
+            apply_key_levels(&mut app, &robot, |code| {
+                if code == weapon {
+                    return 1.;
+                }
+                levels
+                    .iter()
+                    .filter(|(k, _)| *k == code)
+                    .map(|(_, v)| *v)
+                    .fold(0., f32::max)
+            });
+        }
         app.update();
         let t = app.world().get::<Transform>(body).unwrap();
         tilt = tilt.max(
@@ -2335,16 +2367,20 @@ fn community_robot_drives_and_spins_in_garage() {
                 .to_degrees(),
         );
         rise = rise.max(t.translation.y - start.y);
-        let g = app.world().resource::<Garage>();
-        for (i, j) in joints.iter().enumerate() {
-            if j.kind == ActuatorKind::Spin {
+        if frame >= 120 {
+            samples += 1;
+            let g = app.world().resource::<Garage>();
+            for (i, j) in joints.iter().enumerate() {
                 let p = app.world().get::<Velocity>(g.bodies[j.parent]).unwrap();
                 let c = app.world().get::<Velocity>(g.bodies[j.child]).unwrap();
-                spin[i] = spin[i].max((c.angular - p.angular).length());
+                spin[i] += (c.angular - p.angular).length();
             }
         }
+        // End the drive on the flat starting area before a fast robot hits the wall.
+        if samples >= 120 && (t.translation - start).xz().length() >= 4. {
+            break;
+        }
         if frame % 60 == 59 {
-            let t = app.world().get::<Transform>(body).unwrap();
             println!(
                 "t={:.1}s pos={:.2} up={:.2}",
                 (frame + 1) as f32 / 120.0,
@@ -2354,11 +2390,19 @@ fn community_robot_drives_and_spins_in_garage() {
         }
     }
     let end = app.world().get::<Transform>(body).unwrap().translation;
-    for (j, s) in joints.iter().zip(&spin) {
+    for (j, s) in joints.iter().zip(&mut spin) {
+        *s /= samples as f32;
         println!("{} {s:.1} rad/s", robot.components[j.component].definition);
     }
+    println!("displacement {:.3} m", (end - start).xz().length());
     println!("tilt from rest {tilt:.1} deg, rise {rise:.3} m");
-    assert!((end - start).xz().length() > 0.2, "robot did not drive");
+    let forward = (end - start).xz().dot(want);
+    println!("forward {forward:.3} m");
+    if keys.is_none() {
+        assert!(forward > 1., "robot did not drive forward");
+    } else {
+        assert!((end - start).xz().length() > 0.2, "robot did not drive");
+    }
     assert!(spin.iter().any(|s| *s > 20.0), "no weapon spun up");
     // A spinner's own reaction must not lift the robot onto its edge.
     assert!(

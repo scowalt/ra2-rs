@@ -74,6 +74,42 @@ impl DriveMap {
     pub fn codes(&self) -> BTreeSet<i32> {
         self.slots.iter().map(|s| s.2).collect()
     }
+
+    pub(crate) fn drive_levels(
+        &mut self,
+        nose: [f32; 2],
+        want: [f32; 2],
+        steer: &mut Steer,
+    ) -> Vec<(i32, f32)> {
+        let request = drive(nose, want, self.steering, steer);
+        self.levels(request.forward, request.turn)
+    }
+
+    /// Level of every drive key for a forward/turn request (turn > 0 is left), quantised to
+    /// 1/8 steps so the solver's cache hits on most frames.
+    pub fn levels(&mut self, forward: f32, turn: f32) -> Vec<(i32, f32)> {
+        let q = |v: f32| (v * 8.0).round() / 8.0;
+        let samples = self.ai.samples_with_spin(
+            Intent {
+                forward: q(forward),
+                turn: q(turn),
+                fire: false,
+            },
+            false,
+        );
+        self.slots
+            .iter()
+            .filter_map(|&(c, k, code)| {
+                let level = samples
+                    .get(c)
+                    .and_then(|s| s.get(k))
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                (level > 0.02).then_some((code, level))
+            })
+            .collect()
+    }
 }
 
 /// Runtime state of the stick (lives inside the touch surface).
@@ -140,40 +176,13 @@ pub fn update(
     let basis = Basis { right, up };
     stick.heading = Some(basis.screen(nose));
 
-    let request = match &stick.active {
-        Some((_, s)) => drive(
-            nose,
-            basis.ground(s.deflection()),
-            map.steering,
-            &mut stick.steer,
-        ),
+    stick.levels = match &stick.active {
+        Some((_, s)) => map.drive_levels(nose, basis.ground(s.deflection()), &mut stick.steer),
         None => {
             stick.steer = Steer::default();
-            arena_input::Drive::default()
+            map.levels(0., 0.)
         }
     };
-    // Quantised to 1/8 steps so the solver's cache hits on most frames.
-    let q = |v: f32| (v * 8.0).round() / 8.0;
-    let samples = map.ai.samples_with_spin(
-        Intent {
-            forward: q(request.forward),
-            turn: q(request.turn),
-            fire: false,
-        },
-        false,
-    );
-    stick.levels.clear();
-    for &(c, k, code) in &map.slots {
-        let level = samples
-            .get(c)
-            .and_then(|s| s.get(k))
-            .copied()
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-        if level > 0.02 {
-            stick.levels.push((code, level));
-        }
-    }
     super::controls::set_analog(&stick.levels);
 }
 
@@ -250,7 +259,7 @@ pub fn draw(
     let window = surface.window();
     let r = StickState::radius(window);
     let state = &surface.stick;
-    let idle = [window[0] * 0.80, window[1] * 0.64];
+    let idle = [surface.drive_edge_x(window[0] * 0.20), window[1] * 0.64];
     let (origin, offset, active) = match &state.active {
         Some((_, s)) => (s.origin, s.offset(), true),
         None => (idle, [0.0, 0.0], false),

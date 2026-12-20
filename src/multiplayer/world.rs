@@ -319,6 +319,7 @@ pub(crate) fn controls(
             continue;
         };
         if slot == local {
+            crate::gamepad::demand(doc, r.rig.as_ref());
             let samples =
                 crate::editor::controls::samples(doc, &keys, nav.page == Page::Match && r.running);
             r.commands = r.controls.evaluate(doc, &samples);

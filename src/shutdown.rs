@@ -3,6 +3,10 @@
 //! Destroying a fullscreen Wayland/Vulkan surface in the same step as disabling
 //! VRR can trigger an NVIDIA GSP display-task fault (Xid 120). This is a driver
 //! workaround, not a guarantee that all VRR transitions are safe.
+/// iOS apps cannot quit themselves: the system ignores the request, and Apple's guidelines
+/// leave closing an app to the app switcher, so Quit buttons are hidden there.
+pub const CAN_QUIT: bool = !cfg!(target_os = "ios");
+
 use bevy::{
     app::AppExit,
     ecs::system::NonSendMarker,
@@ -78,8 +82,8 @@ fn request_exit(
         .filter(|(_, window)| window.mode != WindowMode::Windowed)
         .map(|(entity, _)| entity)
         .collect();
-    // The Wayland/NVIDIA workaround is desktop-only; Android must leave at once.
-    if fullscreen.is_empty() || cfg!(target_os = "android") {
+    // The Wayland/NVIDIA workaround is desktop-only; mobile must leave at once.
+    if fullscreen.is_empty() || cfg!(mobile) {
         shutdown.finished = true;
         exit.write(AppExit::Success);
         return;

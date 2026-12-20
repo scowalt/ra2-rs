@@ -226,7 +226,7 @@ impl Scene {
             );
         // The prediction world is stepped several times per frame; on a phone the thread
         // hand-offs of the multi-threaded executor cost far more than the systems themselves.
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         {
             macro_rules! single {
             ($($label:expr),*) => {$(

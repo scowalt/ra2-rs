@@ -1,6 +1,8 @@
 //! Original team-selection/HQ layouts bound to native Teams.txt and team BOT slots.
 mod data;
 pub(crate) mod event;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) mod pack;
 use crate::{
     Options,
     editor::{self, Editor},
@@ -54,7 +56,7 @@ impl Plugin for TeamHqPlugin {
         app.add_plugins(event::EventPlugin)
             .add_systems(Startup, setup.after(legacy_ui::assets::load))
             .configure_sets(Update, Input.after(legacy_ui::Input).before(editor::Edit))
-            .add_systems(Update, input.in_set(Input))
+            .add_systems(Update, (input, receive_pack).chain().in_set(Input))
             .add_systems(Update, sync.after(editor::Edit).before(legacy_ui::Paint));
     }
 }
@@ -168,6 +170,33 @@ impl Headquarters {
         }
         Ok(())
     }
+    fn finish_pack(
+        &mut self,
+        result: Result<pack::Installed, String>,
+        ui: &mut legacy_ui::State,
+    ) -> Result<(), String> {
+        let installed = result?;
+        let summary = installed.summary();
+        if let [robot] = installed.robots.as_slice()
+            && self.slot_selected
+        {
+            ui.values.insert("import path".into(), robot.clone());
+            let bytes = std::fs::read(self.design(robot)?).map_err(|e| e.to_string())?;
+            self.import_robot(&bytes)
+                .map_err(|e| format!("{summary} It could not go into the slot: {e}"))?;
+            self.dialog = Some(Dialog::Message(format!(
+                "{summary} It's now in robot slot {}.",
+                self.slot + 1
+            )));
+        } else {
+            ui.values
+                .insert("import path".into(), installed.robots[0].clone());
+            self.dialog = Some(Dialog::Message(format!(
+                "{summary} Choose Import to put one in a robot slot."
+            )));
+        }
+        Ok(())
+    }
     fn team(&self) -> Result<usize, String> {
         self.selected
             .filter(|i| self.teams.active.contains(i))
@@ -222,6 +251,9 @@ impl Headquarters {
         if name == "Help button" {
             self.dialog = Some(Dialog::Help);
             return Ok(());
+        }
+        if name == "files button" {
+            return pick_files(self.root.clone());
         }
         if name == "cancel button" || name == "no button" || name == "close button" {
             self.dialog = None;
@@ -513,6 +545,38 @@ fn input(
         hq.revision += 1;
     }
 }
+#[cfg(target_os = "ios")]
+fn pick_files(root: PathBuf) -> Result<(), String> {
+    crate::ios::robot_files::pick(root)
+}
+#[cfg(not(target_os = "ios"))]
+fn pick_files(_root: PathBuf) -> Result<(), String> {
+    Err("Adding robots from Files works on iPhone and iPad.".into())
+}
+fn receive_pack(
+    mut hq: ResMut<Headquarters>,
+    mut ui: ResMut<legacy_ui::State>,
+    mut assets: ResMut<LegacyAssets>,
+    catalog: Option<ResMut<editor::catalog::Catalog>>,
+) {
+    let Some(result) = pack::take() else {
+        return;
+    };
+    #[cfg(target_os = "ios")]
+    crate::ios::robot_files::release();
+    if result.as_ref().is_ok_and(|i| i.parts > 0)
+        && let Some(mut catalog) = catalog
+    {
+        match editor::catalog::Catalog::load(&hq.root, &mut assets) {
+            Ok(fresh) => *catalog = fresh,
+            Err(e) => warn!("Workshop catalog: {e}"),
+        }
+    }
+    if let Err(error) = hq.finish_pack(result, &mut ui) {
+        hq.dialog = Some(Dialog::Message(error));
+    }
+    hq.revision += 1;
+}
 fn patch_image(w: &mut Widget, name: &str, path: &str) {
     if w.name() == name {
         w.fields.insert("_Filename".into(), vec![path.into()]);
@@ -720,6 +784,15 @@ fn sync(
             _ => "common/messagebox.gib",
         };
         if let Ok(mut w) = assets.widget(file) {
+            if matches!(dialog, Dialog::Import) && pack::CAN_PICK {
+                let c = legacy_ui::controls::Controls(&assets);
+                if let Ok(mut button) =
+                    c.button("files button", "From Files", [10., 232., 110., 24.])
+                {
+                    legacy_ui::controls::set(&mut button, "ChildOrder", 100);
+                    std::sync::Arc::make_mut(&mut w).children.push(button);
+                }
+            }
             if matches!(dialog, Dialog::Team(_)) {
                 // Teams.txt stores each motto on one physical line. Keep visual wrapping.
                 legacy_ui::widgets::patch(
@@ -872,6 +945,60 @@ fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_picked_pack_with_one_robot_goes_straight_into_the_selected_slot() {
+        let root = std::env::temp_dir().join(format!("ra2-hq-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut teams = Teams::default();
+        teams.active.push(0);
+        write_atomic(&root.join("Teams/Teams.txt"), &teams.encode()).unwrap();
+        let bot = pack::tests::sample_bot();
+        let name = ra2_formats::bot::decode(&bot).unwrap().name;
+        write_atomic(&root.join(format!("Robot Designs/{name}.bot")), &bot).unwrap();
+        let mut hq = Headquarters {
+            root: root.clone(),
+            teams,
+            selected: Some(0),
+            slot: 2,
+            slot_selected: true,
+            tab: 0,
+            dialog: Some(Dialog::Import),
+            logo: String::new(),
+            revision: 0,
+            catalogue: 0,
+        };
+        let mut ui = legacy_ui::State::default();
+        let installed = pack::Installed {
+            robots: vec![name.clone()],
+            parts: 3,
+            kept: 0,
+        };
+        hq.finish_pack(Ok(installed), &mut ui).unwrap();
+        assert_eq!(std::fs::read(robot_path(&root, 0, 2)).unwrap(), bot);
+        let saved = Teams::decode(&std::fs::read(root.join("Teams/Teams.txt")).unwrap()).unwrap();
+        assert!(saved.records[0].robots().contains(&2));
+        assert!(matches!(&hq.dialog, Some(Dialog::Message(m)) if m.contains("robot slot 3")));
+        assert!(hq.finish_pack(Err("nope".into()), &mut ui).is_err());
+        hq.dialog = Some(Dialog::Import);
+        let settings = EngineSettings::default();
+        let routed = hq.activate(
+            "files button",
+            "",
+            &mut ui,
+            &mut Editor::default(),
+            &mut Navigation {
+                page: Page::TeamHQ,
+                back: Page::Main,
+            },
+            &mut Draft(settings.clone()),
+            &settings,
+        );
+        assert_eq!(
+            routed,
+            Err("Adding robots from Files works on iPhone and iPad.".into())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[test]
     #[ignore = "requires the original UI and BOT assets"]
     fn original_hq_edits_native_teams_and_robot_slots_without_losing_saved_state() {
