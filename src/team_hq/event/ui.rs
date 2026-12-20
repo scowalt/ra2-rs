@@ -116,14 +116,16 @@ pub fn input(
                 &catalog,
                 &mut assets,
             ),
-            "later button" | "continue button" => {
-                event.finished = None;
-                event.forfeiting = false;
-                hq.tab = 2;
-                hq.slot_selected = false;
-                hq.revision += 1;
-                nav.page = Page::TeamHQ;
+            "continue button" => {
+                return_to_hq(&mut hq, &mut event, &mut nav);
                 Ok(())
+            }
+            "later button" => {
+                let left = flow::leave(&mut hq, &data, &mut event);
+                if left.is_ok() && event.finished.is_none() {
+                    return_to_hq(&mut hq, &mut event, &mut nav);
+                }
+                left
             }
             "forfeit button" if event.run.is_some() => {
                 event.forfeiting = true;
@@ -145,6 +147,15 @@ pub fn input(
             event.message = Some(error);
         }
     }
+}
+
+fn return_to_hq(hq: &mut Headquarters, event: &mut Event, nav: &mut Navigation) {
+    event.finished = None;
+    event.forfeiting = false;
+    hq.tab = 2;
+    hq.slot_selected = false;
+    hq.revision += 1;
+    nav.page = Page::TeamHQ;
 }
 
 fn entrant_name(entrant: Entrant, data: &NativeData, hq: &Headquarters, event: &Event) -> String {

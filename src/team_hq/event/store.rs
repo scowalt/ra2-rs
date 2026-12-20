@@ -160,14 +160,18 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
 
 fn validate(run: &EventRun) -> Result<(), String> {
     let invalid = || Err("The saved event does not describe a valid bracket".to_string());
-    if run.slot >= 6
-        || !(2..=4).contains(&run.bots)
-        || run.bots.checked_pow(run.total_rounds as u32) != Some(FIELD)
-    {
+    let fills_field = u32::try_from(run.total_rounds)
+        .ok()
+        .and_then(|rounds| run.bots.checked_pow(rounds))
+        == Some(FIELD);
+    if run.slot >= 6 || !(2..=4).contains(&run.bots) || !fills_field {
         return invalid();
     }
     let (current, rounds) = match run.stage {
-        Stage::Round { round } => (round, round + 1),
+        Stage::Round { round } => match round.checked_add(1) {
+            Some(rounds) => (round, rounds),
+            None => return invalid(),
+        },
         Stage::Eliminated { round } => (round, run.total_rounds),
         Stage::Won => (run.total_rounds - 1, run.total_rounds),
     };
@@ -269,5 +273,22 @@ mod tests {
         remove(&root, 2).unwrap();
         assert_eq!(load(&root, 2).unwrap(), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rounds_beyond_the_bracket_are_refused_without_overflowing() {
+        let text = encode(&started());
+        for stage in [
+            "round 18446744073709551615",
+            "eliminated 18446744073709551615",
+            "round 4",
+            "round 99",
+            "eliminated 4",
+        ] {
+            let broken = text.replace("stage round 0", &format!("stage {stage}"));
+            assert!(decode(&broken).is_err(), "{stage}");
+        }
+        let truncating = text.replace("total_rounds 4", "total_rounds 4294967300");
+        assert!(decode(&truncating).is_err());
     }
 }

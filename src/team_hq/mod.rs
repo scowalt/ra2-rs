@@ -44,6 +44,7 @@ pub struct Headquarters {
     dialog: Option<Dialog>,
     logo: String,
     revision: u64,
+    catalogue: usize,
 }
 pub struct TeamHqPlugin;
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
@@ -119,6 +120,7 @@ fn setup(mut commands: Commands, options: Res<Options>, mut assets: ResMut<Legac
             assets.images.insert(normalize(&team.logo()), image);
         }
     }
+    let catalogue = data.events.len();
     commands.insert_resource(data);
     let selected = teams.active.first().copied();
     commands.insert_resource(Headquarters {
@@ -131,6 +133,7 @@ fn setup(mut commands: Commands, options: Res<Options>, mut assets: ResMut<Legac
         dialog,
         logo: String::new(),
         revision: 0,
+        catalogue,
     });
 }
 impl Headquarters {
@@ -170,9 +173,12 @@ impl Headquarters {
             .filter(|i| self.teams.active.contains(i))
             .ok_or("Select a team".into())
     }
+    fn active_event(&self, team: usize) -> Option<event::EventRun> {
+        event::active_run(&self.root, team, &self.teams.records[team], self.catalogue)
+    }
     fn ensure_robot_free(&self) -> Result<(), String> {
         let id = self.team()?;
-        match event::active_run(&self.root, id, &self.teams.records[id]) {
+        match self.active_event(id) {
             Some(run) if run.slot == self.slot => Err(
                 "This robot is in a competition event. Finish or forfeit the event first.".into(),
             ),
@@ -659,7 +665,7 @@ fn sync(
         }
     } else if let Ok(id) = hq.team() {
         let team = &hq.teams.records[id];
-        let active = event::active_run(&hq.root, id, team);
+        let active = hq.active_event(id);
         ui.values.insert("hq team name textbox".into(), team.name());
         ui.values.insert("hq motto textbox".into(), team.motto());
         ui.images
@@ -905,6 +911,7 @@ mod tests {
             dialog: None,
             logo: String::new(),
             revision: 0,
+            catalogue: 25,
         };
         let activate = |hq: &mut Headquarters,
                         name,
