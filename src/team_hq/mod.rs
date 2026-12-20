@@ -1,5 +1,6 @@
 //! Original team-selection/HQ layouts bound to native Teams.txt and team BOT slots.
 mod data;
+pub(crate) mod event;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) mod pack;
 use crate::{
@@ -45,13 +46,15 @@ pub struct Headquarters {
     dialog: Option<Dialog>,
     logo: String,
     revision: u64,
+    catalogue: usize,
 }
 pub struct TeamHqPlugin;
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
 struct Input;
 impl Plugin for TeamHqPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup.after(legacy_ui::assets::load))
+        app.add_plugins(event::EventPlugin)
+            .add_systems(Startup, setup.after(legacy_ui::assets::load))
             .configure_sets(Update, Input.after(legacy_ui::Input).before(editor::Edit))
             .add_systems(Update, (input, receive_pack).chain().in_set(Input))
             .add_systems(Update, sync.after(editor::Edit).before(legacy_ui::Paint));
@@ -119,6 +122,7 @@ fn setup(mut commands: Commands, options: Res<Options>, mut assets: ResMut<Legac
             assets.images.insert(normalize(&team.logo()), image);
         }
     }
+    let catalogue = data.events.len();
     commands.insert_resource(data);
     let selected = teams.active.first().copied();
     commands.insert_resource(Headquarters {
@@ -131,6 +135,7 @@ fn setup(mut commands: Commands, options: Res<Options>, mut assets: ResMut<Legac
         dialog,
         logo: String::new(),
         revision: 0,
+        catalogue,
     });
 }
 impl Headquarters {
@@ -197,6 +202,18 @@ impl Headquarters {
             .filter(|i| self.teams.active.contains(i))
             .ok_or("Select a team".into())
     }
+    fn active_event(&self, team: usize) -> Option<event::EventRun> {
+        event::active_run(&self.root, team, &self.teams.records[team], self.catalogue)
+    }
+    fn ensure_robot_free(&self) -> Result<(), String> {
+        let id = self.team()?;
+        match self.active_event(id) {
+            Some(run) if run.slot == self.slot => Err(
+                "This robot is in a competition event. Finish or forfeit the event first.".into(),
+            ),
+            _ => Ok(()),
+        }
+    }
     fn design(&self, name: &str) -> Result<PathBuf, String> {
         let name = name.trim().trim_end_matches(".bot");
         if name.is_empty() || name.contains(['/', '\\', ':', '\0']) || name == ".." {
@@ -233,12 +250,6 @@ impl Headquarters {
         }
         if name == "Help button" {
             self.dialog = Some(Dialog::Help);
-            return Ok(());
-        }
-        if name == "enter event button" {
-            self.dialog = Some(Dialog::Message(
-                "Competition events are not available in this build yet.".into(),
-            ));
             return Ok(());
         }
         if name == "files button" {
@@ -340,14 +351,6 @@ impl Headquarters {
             return Ok(());
         }
         if let Some(id) = name
-            .strip_prefix("event:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            self.slot_selected = false;
-            self.dialog = Some(Dialog::Event(id));
-            return Ok(());
-        }
-        if let Some(id) = name
             .strip_prefix("team:")
             .and_then(|s| s.parse::<usize>().ok())
         {
@@ -422,6 +425,7 @@ impl Headquarters {
                 nav.page = Page::Workshop;
             }
             "import button" => {
+                self.ensure_robot_free()?;
                 ui.values.insert("import path".into(), String::new());
                 self.dialog = Some(Dialog::Import);
             }
@@ -433,7 +437,10 @@ impl Headquarters {
                 ui.values.insert("file name".into(), robot.name);
                 self.dialog = Some(Dialog::Export);
             }
-            "scrap button" => self.dialog = Some(Dialog::Scrap),
+            "scrap button" => {
+                self.ensure_robot_free()?;
+                self.dialog = Some(Dialog::Scrap);
+            }
             _ => (),
         }
         Ok(())
@@ -449,6 +456,9 @@ fn input(
     mut draft: ResMut<Draft>,
     settings: Res<EngineSettings>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
+    data: Option<Res<data::NativeData>>,
+    battle: Res<crate::battle::Session>,
+    mut competition: ResMut<event::Event>,
 ) {
     if !matches!(nav.page, Page::TeamSelect | Page::TeamHQ) {
         return;
@@ -462,6 +472,30 @@ fn input(
                 ..
             } => {
                 sounds.play("Sounds/button_click.wav");
+                let event_id = name
+                    .strip_prefix("event:")
+                    .and_then(|s| s.parse::<usize>().ok());
+                if let Some(data) = data.as_deref()
+                    && let Some(result) = match (&hq.dialog, event_id) {
+                        (Some(Dialog::Event(_)), _) if name == "enter event button" => Some(
+                            event::enter(&mut hq, data, &battle, &mut competition, &mut nav),
+                        ),
+                        (None, Some(id)) => Some(event::open_cell(
+                            &mut hq,
+                            data,
+                            id,
+                            &mut competition,
+                            &mut nav,
+                        )),
+                        _ => None,
+                    }
+                {
+                    if let Err(error) = result {
+                        hq.dialog = Some(Dialog::Message(error));
+                    }
+                    hq.revision += 1;
+                    continue;
+                }
                 // The first click selects this cell; the second invokes its normal open action.
                 let action = if double && hq.dialog.is_none() {
                     match nav.page {
@@ -695,6 +729,7 @@ fn sync(
         }
     } else if let Ok(id) = hq.team() {
         let team = &hq.teams.records[id];
+        let active = hq.active_event(id);
         ui.values.insert("hq team name textbox".into(), team.name());
         ui.values.insert("hq motto textbox".into(), team.motto());
         ui.images
@@ -725,8 +760,19 @@ fn sync(
                 ui.disabled
                     .extend(["export button".into(), "scrap button".into()]);
             }
+            if hq.slot_selected && active.as_ref().is_some_and(|run| run.slot == hq.slot) {
+                ui.disabled
+                    .extend(["import button".into(), "scrap button".into()]);
+            }
         }
-        data::bind(data.as_deref(), &hq, team, &mut assets, &mut ui);
+        data::bind(
+            data.as_deref(),
+            &hq,
+            team,
+            active.as_ref(),
+            &mut assets,
+            &mut ui,
+        );
     }
     if let Some(dialog) = &hq.dialog {
         let file = match dialog {
@@ -919,6 +965,7 @@ mod tests {
             dialog: Some(Dialog::Import),
             logo: String::new(),
             revision: 0,
+            catalogue: 0,
         };
         let mut ui = legacy_ui::State::default();
         let installed = pack::Installed {
@@ -991,6 +1038,7 @@ mod tests {
             dialog: None,
             logo: String::new(),
             revision: 0,
+            catalogue: 25,
         };
         let activate = |hq: &mut Headquarters,
                         name,
