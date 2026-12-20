@@ -166,9 +166,10 @@ fn validate(run: &EventRun) -> Result<(), String> {
     {
         return invalid();
     }
-    let current = match run.stage {
-        Stage::Round { round } | Stage::Eliminated { round } => round,
-        Stage::Won => run.total_rounds - 1,
+    let (current, rounds) = match run.stage {
+        Stage::Round { round } => (round, round + 1),
+        Stage::Eliminated { round } => (round, run.total_rounds),
+        Stage::Won => (run.total_rounds - 1, run.total_rounds),
     };
     let fits = |(n, round): (usize, &Round)| {
         round.winners.len() == round.groups.len()
@@ -178,9 +179,9 @@ fn validate(run: &EventRun) -> Result<(), String> {
                 .and_then(|places| round.groups.len().checked_mul(places))
                 == Some(FIELD)
             && round.groups.iter().all(|g| g.len() == run.bots)
-            && round.player_group().is_some()
+            && round.player_group().is_some() == (n <= current)
     };
-    if run.rounds.len() != current + 1 || !run.rounds.iter().enumerate().all(fits) {
+    if run.rounds.len() != rounds || !run.rounds.iter().enumerate().all(fits) {
         return invalid();
     }
     Ok(())

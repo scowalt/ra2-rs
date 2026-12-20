@@ -41,6 +41,11 @@ pub fn calendar(schedule: Option<&[usize]>, catalog: usize) -> Vec<(usize, Avail
     }
 }
 
+/// Place in the league: one more than the number of opponents with more points.
+pub fn league_rank(points: u32, opponents: &[u32]) -> u32 {
+    opponents.iter().filter(|&&score| score > points).count() as u32 + 1
+}
+
 /// `opponent_ids` lists the AI team of each place in the season's opponent scores.
 pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun, opponent_ids: &[usize]) {
     let tally = &run.tally;
@@ -59,6 +64,12 @@ pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun, opponent_id
             *score = score.saturating_add(earned);
         }
     }
+    season.current_rank = league_rank(season.points, &season.opponents);
+    season.best_rank = if (1..=16).contains(&season.best_rank) {
+        season.best_rank.min(season.current_rank)
+    } else {
+        season.current_rank
+    };
     if let Some(seconds) = tally.fastest_win {
         season.fastest_win = season.fastest_win.min(seconds);
     }
@@ -211,5 +222,27 @@ mod tests {
         season.schedule = Some(vec![5]);
         settle(&mut season, &spec(5), &run(1), &ids());
         assert_eq!(season.schedule, None);
+    }
+
+    #[test]
+    fn settling_writes_the_current_rank_from_the_new_points_and_keeps_the_best() {
+        assert_eq!(league_rank(50, &[0, 50, 60, 70]), 3);
+        assert_eq!(league_rank(0, &[0; 15]), 1);
+        let mut season = Team::empty().season().unwrap();
+        assert_eq!((season.current_rank, season.best_rank), (16, 16));
+        let run = run(4);
+        settle(&mut season, &spec(3), &run, &ids());
+        let rank = league_rank(season.points, &season.opponents);
+        assert_eq!(season.current_rank, rank);
+        assert!(rank < 16);
+        assert_eq!(season.best_rank, rank);
+        season.points = 0;
+        season.opponents = vec![1000; 15];
+        settle(&mut season, &spec(4), &run, &ids());
+        assert_eq!(season.current_rank, 16);
+        assert_eq!(season.best_rank, rank);
+        season.best_rank = 0;
+        settle(&mut season, &spec(5), &run, &ids());
+        assert_eq!(season.best_rank, season.current_rank);
     }
 }

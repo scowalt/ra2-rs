@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 pub(super) use flow::{Event, active_run, enter, open_cell};
 pub(super) use run::EventRun;
-pub(super) use settle::{Availability, calendar};
+pub(super) use settle::{Availability, calendar, league_rank};
 pub(super) use spec::EventSpec;
 
 pub(super) struct EventPlugin;

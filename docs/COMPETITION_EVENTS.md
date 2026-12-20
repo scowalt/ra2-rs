@@ -37,8 +37,10 @@ robots earns `10 x r x (b - 1)` points (`round_points` in `team_hq/event/run.rs`
 The player keeps the points of every round won, also after a forfeit. AI teams earn the same
 points for the rounds they win in the bracket, whether the match was drawn at random or played
 against the player (a robot that beats the player, or takes the match when the player forfeits or
-leaves, wins it). The rounds that follow the player's elimination are not simulated, so they earn
-the AI teams nothing.
+leaves, wins it). When the player's run ends, by defeat, forfeit or victory, the rest of the
+bracket is drawn with the same seeded rule, so every round has its winners and the AI teams are
+scored for all of them. The whole bracket is worth 260 points in a 1v1 event and 180 in a
+four-bot event; the AI teams earn what the player did not.
 
 ## Saved state
 
@@ -58,6 +60,7 @@ When a run ends, the team record in Teams.txt changes (`team_hq/event/settle.rs`
 | fastest win | the smaller of its value and the quickest won match, in seconds |
 | kills | opponents eliminated in matches the player won |
 | points | + the player's team points for the event |
+| current rank, best rank | the player's place by the League tab's rule (one more than the AI teams with more points), written from the new points; best rank is the smaller of its value and the new rank, and a stored best rank outside 1-16 is replaced |
 | opponent scores | + the points each AI team earned, on that team's place in the 15-number opponents line that the league standings read; written together with `points` |
 | prize list | the event's trophy `.tga` path, when the event is won |
 | schedule | the event leaves the remaining list; the first change writes the nine events shown by default |
@@ -73,5 +76,3 @@ was; the original Teams.txt and AI/Teams.txt round-trip byte for byte.
 * The end of a season is not implemented. After the last event of the schedule the schedule is
   cleared, so the next nine events are offered again and the season counter stays put.
 * Team points and their per-round numbers are a guess (see above).
-* Current season rank on the History tab shows the rank stored in the record while a schedule
-  exists, so it does not follow the new points; the League tab does.

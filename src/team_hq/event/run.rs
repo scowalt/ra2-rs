@@ -216,6 +216,7 @@ impl EventRun {
                 self.tally.kills += kills;
                 self.resolve_round(round, Fate::Beaten(winner));
                 self.stage = Stage::Eliminated { round };
+                self.complete_bracket();
             }
         }
     }
@@ -224,6 +225,21 @@ impl EventRun {
         if let Stage::Round { round } = self.stage {
             self.resolve_round(round, Fate::Beaten(None));
             self.stage = Stage::Eliminated { round };
+            self.complete_bracket();
+        }
+    }
+    /// Once the player is out, the rounds that remain are drawn the same way, so every round of
+    /// the event has its winners.
+    fn complete_bracket(&mut self) {
+        for round in self.rounds.len()..self.total_rounds {
+            let field: Vec<_> = self.rounds[round - 1]
+                .winners
+                .iter()
+                .flatten()
+                .copied()
+                .collect();
+            self.rounds.push(Round::new(field, self.bots));
+            self.resolve_round(round, Fate::Beaten(None));
         }
     }
     /// Matches between AI teams have no simulation: a seeded draw picks each winner. When the
@@ -282,6 +298,11 @@ mod tests {
     }
     fn run(bots: usize, rounds: usize, seed: u64) -> EventRun {
         EventRun::start(7, 2, bots, rounds, &ai(), seed).unwrap()
+    }
+    fn full_bracket(bots: usize, rounds: usize) -> u32 {
+        (0..rounds)
+            .map(|r| (FIELD / bots.pow(r as u32 + 1)) as u32 * round_points(r, bots))
+            .sum()
     }
     fn win() -> MatchResult {
         MatchResult::Won {
@@ -506,7 +527,7 @@ mod tests {
         });
         assert_eq!(
             run.ai_points().values().sum::<u32>(),
-            7 * 10 + 3 * 20 + 2 * 30
+            full_bracket(2, 4) - 30
         );
     }
 
@@ -527,7 +548,73 @@ mod tests {
         let Entrant::Ai { team, .. } = opponents[2] else {
             unreachable!()
         };
-        assert_eq!(run.ai_points()[&team], 30);
-        assert_eq!(run.ai_points().values().sum::<u32>(), 4 * 30);
+        assert!(run.ai_points()[&team] >= 30);
+        assert_eq!(run.ai_points().values().sum::<u32>(), full_bracket(4, 2));
+    }
+
+    #[test]
+    fn every_round_has_its_winners_once_the_player_is_out_and_the_ai_points_add_up() {
+        let lose = MatchResult::Lost {
+            points: 0,
+            kills: 0,
+            winner: None,
+        };
+        for (bots, rounds) in [(2, 4), (4, 2)] {
+            let total = full_bracket(bots, rounds);
+            let mut ends = vec![];
+            for wins in 0..=rounds {
+                let mut played = run(bots, rounds, 40 + wins as u64);
+                for _ in 0..wins {
+                    played.finish_match(win());
+                }
+                if wins < rounds {
+                    let mut forfeited = played.clone();
+                    played.begin_match().unwrap();
+                    played.finish_match(lose);
+                    forfeited.forfeit();
+                    ends.push(forfeited);
+                    let mut abandoned = run(bots, rounds, 80 + wins as u64);
+                    for _ in 0..wins {
+                        abandoned.finish_match(win());
+                    }
+                    abandoned.begin_match().unwrap();
+                    abandoned.abandon_match();
+                    ends.push(abandoned);
+                }
+                ends.push(played);
+            }
+            for end in ends {
+                assert!(end.finished());
+                assert_eq!(end.rounds.len(), rounds);
+                for (n, round) in end.rounds.iter().enumerate() {
+                    assert_eq!(round.groups.len() * bots.pow(n as u32 + 1), FIELD);
+                    assert!(round.winners.iter().all(Option::is_some));
+                    if n > 0 {
+                        let field: Vec<_> = end.rounds[n - 1]
+                            .winners
+                            .iter()
+                            .flatten()
+                            .copied()
+                            .collect();
+                        assert_eq!(round.groups.concat(), field);
+                    }
+                    let with_player = round.player_group().is_some();
+                    assert_eq!(
+                        with_player,
+                        n <= end.rounds_won().min(rounds - 1),
+                        "{:?}",
+                        end.stage
+                    );
+                }
+                let ai: u32 = end.ai_points().values().sum();
+                assert_eq!(ai + end.tally.points, total, "{:?}", end.stage);
+                assert_eq!(
+                    end.tally.points,
+                    (0..end.rounds_won())
+                        .map(|r| round_points(r, bots))
+                        .sum::<u32>()
+                );
+            }
+        }
     }
 }

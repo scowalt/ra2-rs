@@ -104,12 +104,7 @@ pub fn bind(
         "competition level".into(),
         format!("{league} LEAGUE STANDINGS"),
     );
-    let rank_now = stats
-        .opponents
-        .iter()
-        .filter(|&&score| score > stats.points)
-        .count() as u32
-        + 1;
+    let rank_now = event::league_rank(stats.points, &stats.opponents);
     for (key, value) in [
         ("total seasons", stats.seasons.to_string()),
         (
