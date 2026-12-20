@@ -34,6 +34,9 @@ pub(crate) fn motors_for(
         return;
     };
     let dt = crate::STEP as f32;
+    // Rapier clamps each body to π/4 of rotation per step. A motor aimed above
+    // that never settles and pushes its full torque into the chassis.
+    let max_spin = 0.9 * std::f32::consts::FRAC_PI_4 / dt;
     let mut electric_capacity = 0.;
     let mut electric_rate = 0.;
     let mut air_capacity = 0.;
@@ -231,9 +234,17 @@ pub(crate) fn motors_for(
         } else if wheel_radii[*i].is_some() {
             // Wheel control uses a torque response, independent of the tyre's
             // inertia. A mass-normalized gain makes small wheels stall in turns.
-            data.set_motor_velocity(axis, velocity, tuning.wheel_motor_damping);
+            data.set_motor_velocity(
+                axis,
+                velocity.clamp(-max_spin, max_spin),
+                tuning.wheel_motor_damping,
+            );
         } else {
-            data.set_motor_velocity(axis, velocity, tuning.motor_damping);
+            data.set_motor_velocity(
+                axis,
+                velocity.clamp(-max_spin, max_spin),
+                tuning.motor_damping,
+            );
         }
         let native_torque = if burst && !states[*i].returning && activity > 0. {
             spec.burst_force * tuning.strike_force_scale
