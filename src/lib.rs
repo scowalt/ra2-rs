@@ -22,6 +22,9 @@ mod trackpad;
 mod ui_sound;
 mod workshop_check;
 
+#[cfg(test)]
+mod test_assets;
+
 #[cfg(target_os = "android")]
 mod android;
 
