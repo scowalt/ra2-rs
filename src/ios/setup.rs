@@ -388,13 +388,7 @@ fn start_import(url: &NSURL) {
     });
 }
 
-/// Copies the picked folder or ZIP into `target`.
-fn import(source: &Path, documents: &Path, target: &Path) -> Result<(), String> {
-    let staging = documents.join(".import");
-    let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    let archive = staging.join("game.zip");
-    // The coordinator downloads cloud files first and hands a folder over as a ZIP.
+pub(super) fn copy_coordinated(source: &Path, archive: &Path) -> Result<(), String> {
     let coordinator = NSFileCoordinator::new();
     let url = NSURL::fileURLWithPath(&NSString::from_str(&source.to_string_lossy()));
     let copied: RefCell<Result<(), String>> =
@@ -403,7 +397,7 @@ fn import(source: &Path, documents: &Path, target: &Path) -> Result<(), String> 
     let reader = block2::StackBlock::new(|given: std::ptr::NonNull<NSURL>| {
         let given = unsafe { given.as_ref() };
         *copied.borrow_mut() = match given.path() {
-            Some(p) => fs::copy(p.to_string(), &archive)
+            Some(p) => fs::copy(p.to_string(), archive)
                 .map(|_| ())
                 .map_err(|e| format!("Could not read the files: {e}")),
             None => Err("The picked item has no path.".into()),
@@ -421,7 +415,16 @@ fn import(source: &Path, documents: &Path, target: &Path) -> Result<(), String> 
             error.localizedDescription()
         ));
     }
-    copied.into_inner()?;
+    copied.into_inner()
+}
+
+/// Copies the picked folder or ZIP into `target`.
+fn import(source: &Path, documents: &Path, target: &Path) -> Result<(), String> {
+    let staging = documents.join(".import");
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let archive = staging.join("game.zip");
+    copy_coordinated(source, &archive)?;
 
     let unpacked = staging.join("files");
     let file = fs::File::open(&archive).map_err(|e| e.to_string())?;

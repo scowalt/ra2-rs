@@ -1,6 +1,7 @@
 //! iOS entry point. The app ships without game files. Until they are in place, a native
 //! screen asks for them and the game's own schedules do not run.
 pub(crate) mod keyboard;
+pub(crate) mod robot_files;
 mod setup;
 
 use crate::Options;
