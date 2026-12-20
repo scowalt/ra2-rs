@@ -75,6 +75,16 @@ impl DriveMap {
         self.slots.iter().map(|s| s.2).collect()
     }
 
+    pub(crate) fn drive_levels(
+        &mut self,
+        nose: [f32; 2],
+        want: [f32; 2],
+        steer: &mut Steer,
+    ) -> Vec<(i32, f32)> {
+        let request = drive(nose, want, self.steering, steer);
+        self.levels(request.forward, request.turn)
+    }
+
     /// Level of every drive key for a forward/turn request (turn > 0 is left), quantised to
     /// 1/8 steps so the solver's cache hits on most frames.
     pub fn levels(&mut self, forward: f32, turn: f32) -> Vec<(i32, f32)> {
@@ -166,19 +176,13 @@ pub fn update(
     let basis = Basis { right, up };
     stick.heading = Some(basis.screen(nose));
 
-    let request = match &stick.active {
-        Some((_, s)) => drive(
-            nose,
-            basis.ground(s.deflection()),
-            map.steering,
-            &mut stick.steer,
-        ),
+    stick.levels = match &stick.active {
+        Some((_, s)) => map.drive_levels(nose, basis.ground(s.deflection()), &mut stick.steer),
         None => {
             stick.steer = Steer::default();
-            arena_input::Drive::default()
+            map.levels(0., 0.)
         }
     };
-    stick.levels = map.levels(request.forward, request.turn);
     super::controls::set_analog(&stick.levels);
 }
 
