@@ -144,18 +144,25 @@ mod tests {
     #[test]
     #[ignore = "requires native robot models"]
     fn native_wiring_preview_spins_wheels_and_cycles_weapons_without_editing() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        check_wiring_preview(&["Teams/Team0/Bot0.bot", "AI/Team6/Bot1.bot"]);
+    }
+
+    #[cfg(feature = "anusai-tests")]
+    #[test]
+    #[ignore = "requires ANUSAI TEST_BOT"]
+    fn anusai_wiring_preview() {
+        check_wiring_preview(&[crate::test_assets::TEST_BOT]);
+    }
+
+    fn check_wiring_preview(files: &[&str]) {
+        let root = crate::test_assets::game_dir();
         let catalog = Catalog::load(
             &root,
             &mut crate::legacy_ui::assets::LegacyAssets::default(),
         )
         .unwrap();
-        for file in [
-            "Teams/Team1/Bot0.bot",
-            "Teams/Team0/Bot0.bot",
-            "AI/Team6/Bot1.bot",
-        ] {
-            let robot = ra2_formats::bot::decode(&std::fs::read(root.join(file)).unwrap()).unwrap();
+        for file in files {
+            let robot = crate::test_assets::robot(file);
             let saved = ra2_formats::bot::encode(&robot).unwrap();
             let mut p = Preview::new(&catalog, &robot).unwrap();
             let mut keys = ButtonInput::default();
