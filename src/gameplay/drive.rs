@@ -233,7 +233,16 @@ pub(crate) fn motors_for(
             // inertia. A mass-normalized gain makes small wheels stall in turns.
             data.set_motor_velocity(axis, velocity, tuning.wheel_motor_damping);
         } else {
-            data.set_motor_velocity(axis, velocity, tuning.motor_damping);
+            // Above Rapier's rotation limit the motor never settles. Even just
+            // below it, steering a heavy disc can lift the chassis. Use the
+            // fastest stock spinner (Z-Tek) as the weapon speed ceiling.
+            const MAX_WEAPON_SPEED: f32 = 36.0;
+            let speed = if spec.kind == ActuatorKind::Spin {
+                velocity.clamp(-MAX_WEAPON_SPEED, MAX_WEAPON_SPEED)
+            } else {
+                velocity
+            };
+            data.set_motor_velocity(axis, speed, tuning.motor_damping);
         }
         let native_torque = if burst && !states[*i].returning && activity > 0. {
             spec.burst_force * tuning.strike_force_scale
