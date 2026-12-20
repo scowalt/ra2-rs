@@ -15,14 +15,15 @@ mod multiplayer;
 mod settings;
 mod shutdown;
 mod team_hq;
-#[cfg(test)]
-mod test_assets;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod touch;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod trackpad;
 mod ui_sound;
 mod workshop_check;
+
+#[cfg(test)]
+mod test_assets;
 
 #[cfg(target_os = "android")]
 mod android;
