@@ -77,7 +77,7 @@ impl DestructionWorld {
         iterations: usize,
     ) -> Result<Self, String> {
         let mut world = PhysicsWorld::new();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         world.configure_thread_pool(1).map_err(|e| e.to_string())?;
         world.integration_parameters.soft_bodies.fem.max_dense_dofs = 1400;
         world

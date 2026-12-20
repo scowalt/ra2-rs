@@ -52,10 +52,21 @@ ron.workspace = true
 # so desktop builds do not link an extra shared library.
 crate-type = ["lib"]
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
-bevy = { workspace = true, features = ["wayland", "x11", "system_clipboard"] }
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+bevy = { workspace = true, features = ["wayland", "x11", "system_clipboard", "bevy_gilrs"] }
 # The parallel solver synchronises worker threads with futexes, which dominates a phone's step time.
 bevy_rapier3d = { workspace = true, features = ["parallel"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+bevy = { workspace = true, features = ["bevy_clipboard"] }
+bevy_gamepad = "=0.2.3"
+bevy_ios_app_delegate = "=0.7.0"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSError", "NSFileCoordinator", "NSObject", "NSString", "NSURL"] }
+objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "objc2-core-foundation", "NSLayoutAnchor", "NSLayoutConstraint", "NSText", "UIAction", "UIApplication", "UIButton", "UIButtonConfiguration", "UIColor", "UIControl", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIImage", "UIImageView", "UILabel", "UIMenuElement", "UIEvent", "UIKey", "UIKeyConstants", "UIPress", "UIPressesEvent", "UIProgressView", "UIResponder", "UIScene", "UISceneDefinitions", "UIStackView", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }
+objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
+zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { workspace = true, features = ["android-native-activity", "bevy_clipboard"] }

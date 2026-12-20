@@ -544,6 +544,7 @@ pub(crate) fn lifecycle(
         && let Some(robot) = &player.document
     {
         crate::touch::demand(robot, player.rig.as_ref(), player.bodies.first().copied());
+        crate::gamepad::demand(robot, player.rig.as_ref());
         let input = crate::editor::controls::samples(robot, &keys, true);
         let mut next = player.controls.evaluate(robot, &input);
         for (n, old) in next.iter_mut().zip(&player.commands) {
