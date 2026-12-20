@@ -46,7 +46,7 @@ pub(super) fn input(
                         net.return_lobby();
                         nav.page = Page::Multiplayer;
                     } else {
-                        nav.page = Page::Exhibition;
+                        nav.page = battle.after_match;
                     }
                     sounds.play("Sounds/button_click.wav");
                     continue;

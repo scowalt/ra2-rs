@@ -249,6 +249,7 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
         editor_smoke_test: false,
         workshop_check: false,
         exhibition_check: false,
+        event_check: false,
         multiplayer_check: false,
         destruction: false,
         destruction_check: false,
