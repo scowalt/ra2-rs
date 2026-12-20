@@ -46,7 +46,7 @@ pub(crate) fn input(
                     if s.network {
                         network.return_lobby();
                     } else {
-                        nav.page = Page::Exhibition;
+                        nav.page = s.after_match;
                     }
                 }
                 "Quit Session button" | "main menu button" => nav.page = Page::Main,

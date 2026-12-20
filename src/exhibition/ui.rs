@@ -120,7 +120,10 @@ pub(crate) fn input(
                         "lightweight cb" => s.weight = Some(0),
                         "mediumweight cb" => s.weight = Some(1),
                         "heavyweight cb" => s.weight = Some(2),
-                        "start game button" => s.start = true,
+                        "start game button" => {
+                            s.after_match = Page::Exhibition;
+                            s.start = true;
+                        }
                         "continue button" => nav.page = Page::Exhibition,
                         "MainMenu button" | "Quit Session button" | "main menu button" => {
                             nav.page = Page::Main

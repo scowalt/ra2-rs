@@ -65,6 +65,7 @@ pub(crate) struct Session {
     pub hazards_runtime: Vec<arena::Trap>,
     pub error: Option<String>,
     pub start: bool,
+    pub after_match: Page,
     pub revision: u64,
     pub score: [f32; 4],
     pub follow: crate::gameplay::camera::Rig,
@@ -110,6 +111,7 @@ impl Default for Session {
             hazards_runtime: vec![],
             error: None,
             start: false,
+            after_match: Page::Exhibition,
             revision: 0,
             score: [0.; 4],
             follow: default(),
@@ -359,6 +361,7 @@ pub(crate) fn refresh(
         s.local_slot = 0;
         s.net_waiting = false;
         s.net_paused = false;
+        s.after_match = Page::Exhibition;
         refresh_library(&mut s, &options, &catalog, &mut assets);
         s.revision += 1;
     }
@@ -507,7 +510,7 @@ pub(crate) fn lifecycle(
                 nav.page = if s.network {
                     Page::Multiplayer
                 } else {
-                    Page::Exhibition
+                    s.after_match
                 };
             }
         }

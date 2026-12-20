@@ -26,6 +26,7 @@ pub enum Page {
     TeamHQ,
     Exhibition,
     Multiplayer,
+    Event,
     Match,
     Results,
 }
@@ -54,6 +55,7 @@ impl Navigation {
                 | Page::TeamHQ
                 | Page::Multiplayer
                 | Page::Exhibition
+                | Page::Event
                 | Page::Match
                 | Page::Results
         )
@@ -67,6 +69,7 @@ impl Navigation {
                 | Page::TeamHQ
                 | Page::Multiplayer
                 | Page::Exhibition
+                | Page::Event
         ) || (self.page == Page::Settings
             && matches!(
                 self.back,
@@ -76,6 +79,7 @@ impl Navigation {
                     | Page::TeamHQ
                     | Page::Multiplayer
                     | Page::Exhibition
+                    | Page::Event
             ))
     }
 }
@@ -177,6 +181,7 @@ fn keyboard(
             Page::TeamSelect => Page::Main,
             Page::TeamHQ => Page::TeamSelect,
             Page::Exhibition | Page::Multiplayer => Page::Main,
+            Page::Event => Page::Event,
             Page::Match => {
                 nav.back = Page::Match;
                 Page::Pause
