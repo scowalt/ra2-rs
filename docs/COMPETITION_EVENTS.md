@@ -2,7 +2,9 @@
 
 The Events tab of Team HQ lists the season's events. Picking one opens the original
 `joinevent.gib` window; choosing a robot and pressing **Enter Event!** starts a run that the
-player finishes round by round, resumes later or forfeits.
+player finishes round by round, resumes later or forfeits. Run `tools/event-check.sh` to play five
+events through the real UI against a copy of the `Teams` folder; it saves screenshots and asserts
+what Teams.txt holds afterwards.
 
 ## Bracket
 

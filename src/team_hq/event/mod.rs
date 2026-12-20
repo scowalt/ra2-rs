@@ -1,6 +1,7 @@
 //! Competition events: pick an event on Team HQ, fight each bracket round in the shared match
 //! runtime, resume later and settle the result into the team's native season record.
 mod bracket;
+pub(crate) mod check;
 mod flow;
 mod run;
 mod settle;
