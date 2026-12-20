@@ -10,3 +10,7 @@ The fork adds:
 - an iPad build, with gamepad support on iPad
 
 Changes are offered back to upstream once they work.
+
+## Branches
+
+`main` is the only long-lived branch. Desktop, Android, iPad and iPhone builds all come from `main`, and every change goes in as a short-lived branch off `main` with a PR back into it.
