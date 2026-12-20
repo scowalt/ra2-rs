@@ -11,6 +11,7 @@ pub mod gib;
 pub mod giff;
 pub mod mechanisms;
 pub mod pose;
+pub mod season;
 pub mod teams;
 
 use arena_core::*;
