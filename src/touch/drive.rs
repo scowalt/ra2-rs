@@ -18,6 +18,7 @@ pub struct DriveMap {
     /// `(controller, key, native code)` of every key the analysis uses to move the chassis.
     slots: Vec<(usize, usize, i32)>,
     steering: bool,
+    pub(super) reversed_arrows: bool,
 }
 
 impl DriveMap {
@@ -63,11 +64,25 @@ impl DriveMap {
                     .map(|code| (c, k, code))
             })
             .collect();
-        (!slots.is_empty()).then(|| Self {
-            ai: AiControls::new(analysis),
+        if slots.is_empty() {
+            return None;
+        }
+        let mut map = Self {
+            ai: probe,
             slots,
             steering,
-        })
+            reversed_arrows: false,
+        };
+        // Only correct an unambiguous pair. Tank controls and mixed-key
+        // manoeuvres must keep their original keyboard bindings.
+        let mut sole_key = |forward| match map.levels(forward, 0.).as_slice() {
+            [(code, _)] => super::keys::key_for(*code),
+            _ => None,
+        };
+        map.reversed_arrows =
+            sole_key(1.) == Some(KeyCode::ArrowDown) && sole_key(-1.) == Some(KeyCode::ArrowUp);
+        map.ai = AiControls::new(analysis);
+        Some(map)
     }
 
     /// Native key codes the stick drives; their on-screen buttons are redundant.
