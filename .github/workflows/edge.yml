@@ -1,0 +1,37 @@
+name: Edge
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge
+  cancel-in-progress: true
+
+env:
+  CARGO_NET_RETRY: '5'
+
+jobs:
+  linux:
+    name: Publish the Linux edge build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build against Ubuntu 22.04
+        uses: docker://ubuntu:22.04
+        with:
+          entrypoint: bash
+          args: tools/ci/build-release.sh linux-x86_64 playtest
+      - name: Publish the edge release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash tools/ci/publish-edge.sh
