@@ -52,7 +52,7 @@ pub fn demand(
     let Ok(mut d) = DEMAND.lock() else {
         return;
     };
-    if d.hash != hash || d.name != robot.name {
+    if d.hash != hash || d.name != robot.name || d.body != body {
         d.hash = hash;
         d.name = robot.name.clone();
         d.drive = rig.and_then(|rig| super::drive::DriveMap::new(robot, rig));
@@ -128,6 +128,15 @@ pub fn signature(robot: &RobotDefinition) -> u64 {
                 eat(&k.to_le_bytes());
             }
         }
+    }
+    // Rewiring a motor can reverse travel without changing any key.
+    for binding in &robot.bindings {
+        eat(&binding.component.to_le_bytes());
+        eat(&binding.key.to_le_bytes());
+        for position in binding.controller {
+            eat(&position.to_le_bytes());
+        }
+        eat(binding.action.as_bytes());
     }
     h
 }
@@ -442,8 +451,11 @@ pub fn sync(mut surface: ResMut<Surface>, time: Res<Time<Real>>) {
                 d.body,
             )
         };
-        surface.stick.body = body;
-        if !surface.visible || surface.hash != hash || surface.robot != name {
+        if !surface.visible
+            || surface.hash != hash
+            || surface.robot != name
+            || surface.stick.body != body
+        {
             let aspect = (surface.window[0] / surface.window[1].max(1.0)).max(1.0);
             let mut layout = surface
                 .dir
@@ -456,6 +468,7 @@ pub fn sync(mut surface: ResMut<Surface>, time: Res<Time<Real>>) {
             surface.robot = name;
             surface.specs = specs;
             surface.stick.map = drive;
+            surface.stick.body = body;
             surface.stick.release();
             surface.visible = true;
             surface.revision += 1;
@@ -1031,6 +1044,17 @@ fn hardware_arrows_follow_drive_direction() {
     app.update();
     let garage = app.world().resource::<Garage>();
     let map = super::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+    let mut rewired = robot.clone();
+    for binding in &mut rewired.bindings {
+        binding.action = match binding.action.as_str() {
+            "Spin Clockwise" => "Spin Counter-clockwise".into(),
+            "Spin Counter-clockwise" => "Spin Clockwise".into(),
+            _ => continue,
+        };
+    }
+    assert_ne!(signature(&robot), signature(&rewired));
+    let updated = super::DriveMap::new(&rewired, garage.rig.as_ref().unwrap()).unwrap();
+    assert!(!updated.reversed_arrows);
     let mut surface = Surface {
         visible: true,
         ..default()
