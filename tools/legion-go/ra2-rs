@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+game=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+edge=$game/.edge
+engine=$edge/ra2-rs
+release=${RA2_EDGE_URL:-https://github.com/scowalt/ra2-rs/releases/download/edge}
+asset=ra2-rs-linux-x86_64.gz
+
+update() {
+  local expected download
+  expected=$(curl -fsSL --max-time 5 "$release/$asset.sha256") || { echo "edge build unreachable"; return; }
+  expected=${expected%% *}
+  [[ $expected =~ ^[0-9a-f]{64}$ ]] || { echo "unexpected checksum file"; return; }
+  if [[ -x $engine && $(cat "$edge/sha256" 2> /dev/null) == "$expected" ]]; then
+    echo "up to date $expected"
+    return
+  fi
+  download=$(mktemp "$edge/download.XXXXXX") || return
+  if curl -fsSL --max-time 120 -o "$download" "$release/$asset" &&
+    [[ $(sha256sum "$download" | cut -d' ' -f1) == "$expected" ]] &&
+    gzip -dc "$download" > "$download.bin" &&
+    chmod 755 "$download.bin" &&
+    "$download.bin" --version; then
+    mv -f "$download.bin" "$engine"
+    printf '%s\n' "$expected" > "$edge/sha256"
+    echo "installed $expected"
+  else
+    echo "download failed, keeping the installed build"
+  fi
+  rm -f "$download" "$download.bin"
+}
+
+mkdir -p "$edge"
+{
+  date --iso-8601=seconds
+  update
+} >> "$edge/update.log" 2>&1
+exec "$engine" --game-dir "$game" "$@"
