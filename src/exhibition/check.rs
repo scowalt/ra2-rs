@@ -159,6 +159,56 @@ fn run(world: &mut World, mut check: Local<Check>) {
         return;
     }
     check.frames = 0;
+    if std::env::var_os("RA2_CHECK_DEFAULT_MATCH").is_some() {
+        match check.stage {
+            0 => world.resource_mut::<Navigation>().page = Page::Exhibition,
+            1 => {
+                let mut session = world.resource_mut::<Session>();
+                let mut broken = session.library[session.selected[0].unwrap()].clone();
+                std::sync::Arc::make_mut(&mut broken.robot).components[1].definition =
+                    "Components/missing-part.txt".into();
+                let index = session.library.len();
+                session.library.push(broken);
+                session.selected[0] = Some(index);
+                check.release = Some(click(world, "start game button"));
+            }
+            2 => {
+                let error = world
+                    .resource::<Session>()
+                    .error
+                    .as_ref()
+                    .expect("missing component");
+                assert!(error.contains("missing-part.txt"), "{error}");
+                assert_eq!(
+                    world.resource::<legacy_ui::State>().values.get("text box"),
+                    Some(error)
+                );
+                shot(world, "start-error");
+                check.release = Some(click(world, "ok button"));
+            }
+            3 => {
+                let mut session = world.resource_mut::<Session>();
+                assert!(session.error.is_none());
+                session.library.pop();
+                session.selected[0] = Some(0);
+                check.release = Some(click(world, "start game button"));
+            }
+            _ => {
+                let session = world.resource::<Session>();
+                assert_eq!(
+                    world.resource::<Navigation>().page,
+                    Page::Match,
+                    "Default match failed: {:?}",
+                    session.error
+                );
+                assert_eq!(session.robots.len(), 2);
+                info!("PASS: Exhibition start error, dismissal and default Deathmatch");
+                world.write_message(AppExit::Success);
+            }
+        }
+        check.stage += 1;
+        return;
+    }
     match check.stage {
         0 => world.resource_mut::<Navigation>().page = Page::Exhibition,
         1 => {
