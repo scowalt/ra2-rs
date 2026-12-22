@@ -5,6 +5,7 @@ use crate::{
     garage::Garage,
 };
 use arena_core::{
+    device::DeviceState,
     health::Health,
     mechanism::{ActuatorState, Rig},
 };
@@ -13,7 +14,7 @@ use arena_net::session::Robot;
 use arena_net::session::{Frame, InputCommand, Pose};
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use bevy_rapier3d::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 #[derive(Clone)]
 struct Body {
     id: u32,
@@ -199,6 +200,9 @@ pub(super) struct Scene {
     ids: BTreeMap<u32, Entity>,
     pub edges: Vec<u32>,
     proxies: Vec<(Entity, Pose)>,
+    /// Device state after each predicted command. The checkpoint does not carry it,
+    /// and a replay must not fire a cannon that is already empty, or skip a shot.
+    devices: VecDeque<(u64, Vec<DeviceState>)>,
     steps: u64,
     pub source: Blueprint,
 }
@@ -218,8 +222,10 @@ impl Scene {
                 Update,
                 (
                     gameplay::drive::motors,
+                    gameplay::devices::fire,
                     gameplay::damage::capture,
                     gameplay::tyres::contacts,
+                    gameplay::devices::forces,
                 )
                     .chain()
                     .before(PhysicsSet::SyncBackend),
@@ -308,6 +314,13 @@ impl Scene {
         robot.bodies = (0..source.rig.bodies.len())
             .map(|i| ids[&super::super::world::id(source.slot, i, false)])
             .collect();
+        // No balls, zones or visuals: only recoil, lift and thrust are predicted.
+        robot.devices = source
+            .rig
+            .devices
+            .iter()
+            .map(|d| gameplay::devices::Device::new(d, &source.rig))
+            .collect();
         robot.damage.bodies = source.parts.clone();
         robot.damage.supplies = source.supplies.clone();
         robot.damage.health = Health {
@@ -329,6 +342,7 @@ impl Scene {
             ids,
             edges: vec![],
             proxies: vec![],
+            devices: VecDeque::new(),
             steps: 0,
             source,
         })
@@ -412,6 +426,15 @@ impl Scene {
                     returning: m[3] > 0.,
                 };
             }
+            // Without a record, keep the current chamber: it is the best guess.
+            if let Some((_, states)) = self.devices.iter().find(|(s, _)| *s == r.acknowledged) {
+                for (device, state) in garage.devices.iter_mut().zip(states) {
+                    device.state = state.clone();
+                }
+            } else {
+                let states = garage.devices.iter().map(|d| d.state.clone()).collect();
+                self.devices = [(r.acknowledged, states)].into();
+            }
             garage.controls.restore(&r.controls)?;
             garage.commands = r
                 .commands
@@ -486,6 +509,17 @@ impl Scene {
                 .evaluate_wire(&doc, &c.levels, &c.edges, &mut self.edges);
         }
         self.app.update();
+        let states = self
+            .robot()
+            .devices
+            .iter()
+            .map(|d| d.state.clone())
+            .collect();
+        self.devices.retain(|(s, _)| *s < c.sequence);
+        self.devices.push_back((c.sequence, states));
+        if self.devices.len() > 2 * arena_net::HISTORY {
+            self.devices.pop_front();
+        }
     }
     pub(super) fn poses(&self) -> Vec<Pose> {
         self.ids
