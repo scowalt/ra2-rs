@@ -75,6 +75,24 @@ pub struct Catalog {
     pub components: BTreeMap<String, ComponentAsset>,
     pub index: BTreeMap<String, PathBuf>,
     pub collisions: BTreeMap<String, Vec<(String, bevy_rapier3d::prelude::Collider)>>,
+    /// Controls that the original AI scripts connect to SmartZones.
+    pub zone_triggers: ra2_formats::ai_scripts::ZoneTriggers,
+    /// Armour IDs that a magnet cannot attract.
+    pub plastic_armour: Vec<u32>,
+}
+/// The interface loads the same records first; a headless catalog has no interface.
+fn plastic_armour(root: &Path, ui: &LegacyAssets) -> Result<Vec<u32>, String> {
+    let read = || -> Result<_, String> {
+        let bytes = std::fs::read(root.join("RA2.cfz")).map_err(|e| e.to_string())?;
+        let archive = ra2_formats::archive::CfzArchive::decode(&bytes)?;
+        ra2_formats::armor::decode(archive.get("Armor_Definitions.txt")?)
+    };
+    let armors = if ui.armors.is_empty() {
+        read()?
+    } else {
+        ui.armors.clone()
+    };
+    Ok(armors.iter().filter(|a| !a.metal()).map(|a| a.id).collect())
 }
 impl Catalog {
     pub fn load(root: &Path, ui: &mut LegacyAssets) -> Result<Self, String> {
@@ -196,6 +214,11 @@ impl Catalog {
             })
             .collect();
         Ok(Self {
+            zone_triggers: ra2_formats::ai_scripts::ZoneTriggers::load(root),
+            plastic_armour: plastic_armour(root, ui).unwrap_or_else(|e| {
+                warn!("Workshop catalog: armour: {e}");
+                vec![]
+            }),
             collisions,
             root: root.into(),
             components,
@@ -274,12 +297,21 @@ impl Catalog {
             .unwrap_or_else(|| vec![("Default".into(), key.into())])
     }
     pub fn browser(&self, category: &str) -> Vec<&ComponentAsset> {
+        self.browse(category, false)
+    }
+    /// `hidden = 2` marks the experimental parts that the original reveals with a
+    /// cheat; `hidden = 1` parts are never offered.
+    pub fn browse(&self, category: &str, experimental: bool) -> Vec<&ComponentAsset> {
         let mut items: Vec<_> = self
             .components
             .values()
             .filter(|a| {
                 a.definition.value("type") == category
-                    && a.definition.value("hidden").parse::<u32>().unwrap_or(0) == 0
+                    && match a.definition.value("hidden").parse::<u32>().unwrap_or(0) {
+                        0 => true,
+                        2 => experimental,
+                        _ => false,
+                    }
                     && !a.key.contains("/styles/")
             })
             .collect();
