@@ -95,8 +95,10 @@ pub fn run(
             for (sink, track) in &music {
                 let expected = *track == crate::frontend::Track::Workshop;
                 assert_eq!(!sink.is_paused(), expected, "{track:?}");
-                assert!(!expected || !sink.empty());
             }
+            let mut playing = music.iter().filter(|(sink, _)| !sink.is_paused());
+            let (workshop, _) = playing.next().expect("Workshop music has an audio sink");
+            assert!(!workshop.empty());
             assert!(output.hits.iter().any(|h| h.name == "chassis button"));
             shot(&mut commands, "overview");
         }
