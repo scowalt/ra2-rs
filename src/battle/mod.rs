@@ -4,7 +4,7 @@ pub(crate) mod ai_controls;
 mod ai_obstacles;
 mod ai_tactics;
 #[cfg(test)]
-mod ai_tests;
+pub(crate) mod ai_tests;
 mod announcer;
 pub(crate) mod arena;
 mod audio;

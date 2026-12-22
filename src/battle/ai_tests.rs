@@ -15,6 +15,17 @@ fn start_ai(app: &mut App) {
         .add_systems(FixedUpdate, ai::update.before(drive::motors));
 }
 
+/// The control systems of a multiplayer host, in the order the game runs them.
+pub(crate) fn start_hosting(app: &mut App) {
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.add_systems(
+        FixedUpdate,
+        (crate::multiplayer::world::controls, ai::update)
+            .chain()
+            .before(drive::motors),
+    );
+}
+
 #[test]
 #[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
 fn scout_ai_drives_toward_opponent_headlessly() {
@@ -118,7 +129,15 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
     );
 }
 
-fn check_approach(path: &str, direction: &str, offset: Vec2) {
+/// Robot 2 is the native robot, settled on the garage floor; robot 1 is a bare target.
+pub(crate) struct Duel {
+    pub app: App,
+    pub robot: arena_core::robot::RobotDefinition,
+    pub body: Entity,
+    pub start: Transform,
+    pub target: Vec3,
+}
+pub(crate) fn duel(path: &str, offset: Vec2) -> Duel {
     let (mut app, robot) = native_garage(path);
     // Let the native assembly spawn and settle before measuring its movement.
     for _ in 0..240 {
@@ -155,6 +174,23 @@ fn check_approach(path: &str, direction: &str, offset: Vec2) {
         robots: vec![opponent, scout],
         ..default()
     });
+    Duel {
+        app,
+        robot,
+        body,
+        start,
+        target: target_position,
+    }
+}
+
+fn check_approach(path: &str, direction: &str, offset: Vec2) {
+    let Duel {
+        mut app,
+        robot,
+        body,
+        start,
+        target: target_position,
+    } = duel(path, offset);
     start_ai(&mut app);
 
     let initial_distance = start.translation.distance(target_position);

@@ -81,7 +81,7 @@ pub(crate) fn update(
     mut facing_cache: Local<BTreeMap<Entity, f32>>,
 ) {
     if (session.network && (!session.authority || session.net_waiting || session.net_paused))
-        || nav.page != Page::Match
+        || (!session.network && nav.page != Page::Match)
         || session.phase != Phase::Playing
     {
         if session.robots.is_empty() || session.phase == Phase::Setup {
@@ -167,7 +167,7 @@ pub(crate) fn update(
     let session_network = session.network;
     for robot in &mut session.robots {
         if (if session_network {
-            !net.computer_slot(robot.id as usize - 1)
+            !net.computer_drives(robot.id as usize - 1)
         } else {
             robot.id == 1
         }) || !robot.running
