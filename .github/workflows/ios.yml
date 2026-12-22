@@ -72,6 +72,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: BobotArena2
+          path: ${{ runner.temp }}/artifact
+      - name: Unpack the app outside the checkout
+        run: |
+          mkdir "$RUNNER_TEMP/app"
+          tar -xf "$RUNNER_TEMP/artifact/BobotArena2.tar" -C "$RUNNER_TEMP/app" BobotArena2.app
+          test -z "$(find "$RUNNER_TEMP/app" -type l)"
       - name: Write the signing files
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
@@ -88,9 +94,7 @@ jobs:
           echo "RA2_SIGNING_DIR=$signing" >> "$GITHUB_ENV"
           echo "ASC_KEY_PATH=$signing/AuthKey.p8" >> "$GITHUB_ENV"
       - name: Sign for the App Store
-        run: |
-          tar -xf BobotArena2.tar
-          tools/ios/testflight sign BobotArena2.app "$RUNNER_TEMP/BobotArena2.ipa"
+        run: tools/ios/testflight sign "$RUNNER_TEMP/app/BobotArena2.app" "$RUNNER_TEMP/BobotArena2.ipa"
       - name: Upload to TestFlight
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
