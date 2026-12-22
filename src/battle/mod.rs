@@ -10,6 +10,8 @@ pub(crate) mod arena;
 mod audio;
 mod blackout;
 mod camera;
+#[cfg(test)]
+mod commentary_tests;
 mod hazards;
 mod immobility;
 pub(crate) mod immobility_marker;

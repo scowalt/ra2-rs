@@ -44,12 +44,16 @@ struct Cue {
     start: Option<String>,
 }
 impl Announcer {
-    /// Announcements queue up and cut a remark short. A remark is dropped unless it can follow
-    /// an announcement directly.
+    /// Announcements queue up and cut a remark short. A remark waits for announcements but is
+    /// dropped when it would follow another remark.
     pub fn say(&mut self, scene: Scene, path: String) {
         let line = Line { scene, path };
         if line.remark() {
-            if self.queue.is_empty() && !self.speaking.as_ref().is_some_and(Line::remark) {
+            let another = match self.speaking.as_ref() {
+                Some(speaking) if !self.interrupted => speaking.remark(),
+                _ => false,
+            };
+            if !another && !self.queue.iter().any(Line::remark) {
                 self.queue.push_back(line);
             }
             return;
