@@ -331,7 +331,7 @@ fn paint(
         && output.page == Some(nav.page)
         && output.appearance_revision == assets.appearance_revision()
         && output.overlay_revision == modal.revision
-        && output.reminder_revision == reminder.0.revision
+        && output.reminder_revision == reminder.ui.revision
         && output.size == size
         && output.scale == scale
         && output.origin == origin
@@ -376,7 +376,7 @@ fn paint(
         }
     }
     if state.dialogs.is_empty() {
-        layout::overlay(&mut frame, &assets, &reminder.0);
+        layout::overlay(&mut frame, &assets, &reminder.ui);
     }
     if matches!(
         nav.page,
@@ -452,6 +452,6 @@ fn paint(
     output.rendered = state.revision;
     output.appearance_revision = assets.appearance_revision();
     output.overlay_revision = modal.revision;
-    output.reminder_revision = reminder.0.revision;
+    output.reminder_revision = reminder.ui.revision;
     output.page = Some(nav.page);
 }

@@ -18,11 +18,15 @@ use std::sync::Arc;
 /// Kept apart from the page's own state, which match and workshop screens rebuild at will.
 /// The window is open while it has a root.
 #[derive(Resource, Default)]
-pub(crate) struct ControlsReminder(pub State);
+pub(crate) struct ControlsReminder {
+    pub ui: State,
+    /// Name and wiring signature of the robot in the window.
+    robot: (String, u64),
+}
 
 impl ControlsReminder {
     pub fn is_open(&self) -> bool {
-        self.0.root.is_some()
+        self.ui.root.is_some()
     }
     fn open(&mut self, robot: &RobotDefinition, assets: &LegacyAssets) {
         let Some(mut window) = widget(assets, "common/controls_reminder.gib") else {
@@ -33,9 +37,10 @@ impl ControlsReminder {
         if robot.controllers.iter().any(|c| c.position[1] == 2) {
             patch(&mut window, "control grid", "RowHeight", "66");
         }
-        self.0.rebuild();
-        self.0.root = Some(Arc::new(window));
-        self.0.cells.insert(
+        self.robot = (robot.name.clone(), crate::touch::signature(robot));
+        self.ui.rebuild();
+        self.ui.root = Some(Arc::new(window));
+        self.ui.cells.insert(
             "control grid".into(),
             (0..12)
                 .map(|slot| Cell {
@@ -49,8 +54,11 @@ impl ControlsReminder {
                 .collect(),
         );
     }
+    fn shows(&self, robot: &RobotDefinition) -> bool {
+        self.robot.0 == robot.name && self.robot.1 == crate::touch::signature(robot)
+    }
     fn close(&mut self) {
-        self.0.rebuild();
+        self.ui.rebuild();
     }
 }
 
@@ -117,6 +125,10 @@ fn update(
             } else {
                 reminder.open(robot, &assets);
             }
+        }
+        // Test Robot loads the workshop's robot again on Reset, and it may have changed.
+        Screen::Driving(robot) if reminder.is_open() && !reminder.shows(robot) => {
+            reminder.open(robot, &assets);
         }
         Screen::Elsewhere if reminder.is_open() => reminder.close(),
         _ => {}
@@ -248,7 +260,7 @@ mod tests {
     }
     fn bot_name(app: &App) -> String {
         let reminder = app.world().resource::<ControlsReminder>();
-        shown(reminder.0.root.as_ref().unwrap(), "bot name")
+        shown(reminder.ui.root.as_ref().unwrap(), "bot name")
     }
 
     #[test]
@@ -259,7 +271,7 @@ mod tests {
         assert!(f1(&mut app));
         assert_eq!(bot_name(&app), "Mine");
         let reminder = app.world().resource::<ControlsReminder>();
-        let cells = &reminder.0.cells["control grid"];
+        let cells = &reminder.ui.cells["control grid"];
         assert_eq!(cells.len(), 12);
         let wired: Vec<_> = cells
             .iter()
@@ -327,6 +339,26 @@ mod tests {
     }
 
     #[test]
+    fn an_open_reminder_follows_the_robot_the_garage_loads() {
+        let mut app = game(Page::Workshop);
+        app.world_mut().resource_mut::<Editor>().mode = Mode::Test;
+        assert!(f1(&mut app));
+        for (name, control) in [("Prototype", "Steer"), ("Imported", "Steer")] {
+            app.world_mut().resource_mut::<Garage>().document =
+                Some(robot(name, &[(control, [0, 0], 1, &[203, 205])]));
+            app.update();
+            assert_eq!(bot_name(&app), name);
+            let ui = &app.world().resource::<ControlsReminder>().ui;
+            let cell = ui.cells["control grid"][0].template.as_ref().unwrap();
+            assert_eq!(shown(cell, "control name:0"), control);
+        }
+        let revision = app.world().resource::<ControlsReminder>().ui.revision;
+        app.update();
+        let reminder = app.world().resource::<ControlsReminder>();
+        assert_eq!(reminder.ui.revision, revision, "redrawn without a change");
+    }
+
+    #[test]
     fn clicks_reach_the_screen_below_an_open_reminder() {
         let mut app = game(Page::Match);
         assert!(f1(&mut app));
@@ -345,7 +377,7 @@ mod tests {
         layout::overlay(
             &mut frame,
             assets,
-            &app.world().resource::<ControlsReminder>().0,
+            &app.world().resource::<ControlsReminder>().ui,
         );
         assert!(frame.pixels.rgba != before, "the reminder was not drawn");
         let names: Vec<_> = frame.hits.iter().map(|h| h.name.as_str()).collect();
@@ -361,7 +393,7 @@ mod tests {
             .collect();
         let mut reminder = ControlsReminder::default();
         reminder.open(&robot("Mine", &slots), &assets);
-        let mut state = reminder.0;
+        let mut state = reminder.ui;
         let window = (*state.root.take().unwrap()).clone();
         state.root = Some(Arc::new(node(
             "Group",
