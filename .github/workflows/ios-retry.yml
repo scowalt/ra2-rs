@@ -1,0 +1,36 @@
+name: iOS retry
+
+on:
+  workflow_run:
+    workflows: [iOS]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: iOS run to retry if GitHub gave it no Mac
+        required: true
+
+permissions: {}
+
+jobs:
+  retry:
+    name: Retry jobs GitHub gave no runner
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Retry the run if every failure was a missing runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: bash tools/ci/retry-unassigned-jobs.sh "$RUN_ID"
