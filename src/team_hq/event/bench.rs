@@ -25,7 +25,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 const VIEW: &str = "repairs 3d placeholder";
 pub const LIST: &str = "repairs list";
-const LAYER: usize = 12;
+/// Layer 12 holds the prize of the results window.
+const LAYER: usize = 13;
 /// How solid the original leaves the parts around the picked one (`0x4d5e62`).
 const GHOST: f32 = 0.2;
 

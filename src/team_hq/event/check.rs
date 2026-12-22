@@ -3,6 +3,7 @@
 use super::{
     flow::Event,
     run::{Entrant, Stage, round_points},
+    showcase::{self, ShowcaseCamera, Turntable},
 };
 use crate::{
     battle::{MatchCamera, Phase, Session},
@@ -71,7 +72,8 @@ impl Plugin for CheckPlugin {
             Startup,
             setup
                 .after(crate::battle::setup)
-                .after(crate::frontend::FrontendSetup),
+                .after(crate::frontend::FrontendSetup)
+                .after(showcase::setup),
         )
         .add_systems(
             Update,
@@ -80,7 +82,7 @@ impl Plugin for CheckPlugin {
         );
     }
 }
-type Cameras = Or<(With<MatchCamera>, With<MenuCamera>)>;
+type Cameras = Or<(With<MatchCamera>, With<MenuCamera>, With<ShowcaseCamera>)>;
 fn setup(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
@@ -202,6 +204,14 @@ fn expect_scores(world: &mut World) {
     scores.best_rank = scores.best_rank.min(rank);
     assert_eq!((s.current_rank, s.best_rank), (rank, scores.best_rank));
     world.insert_resource(scores);
+}
+/// The results window stands before the arena, with `prizes` prizes in it; every other page on black.
+fn expect_showcase(world: &mut World, open: bool, prizes: usize) {
+    assert_eq!(world.resource::<crate::frontend::Backdrop>().0, open);
+    let shown = world.query::<&Turntable>().iter(world).count();
+    assert_eq!(shown, prizes);
+    let mut cameras = world.query_filtered::<&Camera, With<ShowcaseCamera>>();
+    assert_eq!(cameras.single(world).unwrap().is_active, open);
 }
 fn act(f: impl Fn(&mut World) + Send + Sync + 'static) -> Step {
     Step::Run(Arc::new(f))
@@ -507,6 +517,7 @@ fn script() -> Vec<Step> {
     }));
     s.extend(look("11-event-results"));
     s.push(act(|w| {
+        expect_showcase(w, true, 1);
         expect_scores(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
         assert_eq!(done.run.stage, Stage::Eliminated { round: 1 });
@@ -541,6 +552,7 @@ fn script() -> Vec<Step> {
     s.push(on_page(Page::TeamHQ));
     s.extend(look("12-events-after-forfeit"));
     s.push(act(|w| {
+        expect_showcase(w, false, 0);
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["events remaining"], "Events remaining: 8");
         assert_eq!(
@@ -583,6 +595,7 @@ fn script() -> Vec<Step> {
     }));
     s.extend(look("14-event-won"));
     s.push(act(|w| {
+        expect_showcase(w, true, 1);
         expect_scores(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
         assert_eq!(done.run.stage, Stage::Won);
