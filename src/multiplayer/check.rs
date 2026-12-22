@@ -17,6 +17,8 @@ struct Harness {
     client_ready_sent: bool,
     host: Node,
     client: Node,
+    /// The client's robot, until the first roster gives it a slot.
+    client_robot: Option<Request>,
     /// A second guest: the duel has no robot slot left for them.
     watcher: Node,
     heard: Vec<(String, String)>,
@@ -91,21 +93,19 @@ fn setup(world: &mut World) {
     host.add_peer(PeerId(2), SessionId(778), 0).unwrap();
     watcher.add_peer(HOST, SessionId(778), 0).unwrap();
     watcher.request(Request::Alias("Ann".into())).unwrap();
-    client
-        .request(Request::Select(
-            Player {
-                slot: 1,
-                computer: false,
-                alias: "Remote".into(),
-                team: "Варяг".into(),
-                bot_name: robot.name.clone(),
-                digest: [0; 32],
-                size: 0,
-                ready: false,
-            },
-            bytes,
-        ))
-        .unwrap();
+    let client_robot = Request::Select(
+        Player {
+            slot: 1,
+            computer: false,
+            alias: "Remote".into(),
+            team: "Варяг".into(),
+            bot_name: robot.name.clone(),
+            digest: [0; 32],
+            size: 0,
+            ready: false,
+        },
+        bytes,
+    );
     let (tx, commands) = mpsc::sync_channel(256);
     let (events, rx) = mpsc::sync_channel(512);
     {
@@ -147,6 +147,7 @@ fn setup(world: &mut World) {
         client_ready_sent: false,
         host,
         client,
+        client_robot: Some(client_robot),
         watcher,
         heard: Vec::new(),
         wire: VirtualWire::new(profile, 19),
@@ -259,6 +260,11 @@ fn tick(world: &mut World) {
     h.host.pump(now, &mut h.wire).unwrap();
     h.client.pump(now, &mut h.wire).unwrap();
     h.watcher.pump(now, &mut h.wire).unwrap();
+    if h.client.slot(PeerId(1)).is_some()
+        && let Some(robot) = h.client_robot.take()
+    {
+        h.client.request(robot).unwrap();
+    }
     for n in h.watcher.notices.drain(..).collect::<Vec<_>>() {
         match n {
             Notice::Prepare(e) => h.watcher.request(Request::Loaded(e)).unwrap(),

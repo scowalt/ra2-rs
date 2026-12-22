@@ -853,14 +853,9 @@ fn poll(
                             net.send(Request::Alias(alias));
                         }
                         net.status = "Connected".into();
-                        if let Some(index) = net.selected {
-                            if let Err(e) = net.choose(&s, index) {
-                                net.error = Some(e);
-                            }
-                        }
                     }
                     Notice::Roster(settings, players, seats, epoch) => {
-                        let watched = net.spectating();
+                        let slot = net.slot();
                         let known: Vec<_> = net.spectators().map(|(peer, _)| peer).collect();
                         let first = net.seats.is_empty();
                         net.update_roster(settings, players, seats, epoch);
@@ -871,7 +866,8 @@ fn poll(
                         {
                             sounds.play("Sounds/spectator_joined.wav");
                         }
-                        if watched && net.slot().is_some() {
+                        // A new slot is empty until this player's robot fills it.
+                        if net.slot().is_some() && net.slot() != slot {
                             let index = net.selected.unwrap_or(0);
                             if let Err(e) = net.choose(&s, index) {
                                 net.error = Some(e);

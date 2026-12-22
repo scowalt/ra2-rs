@@ -47,12 +47,23 @@ fn native_lobby_transfers_custom_bots_and_starts_only_after_all_worlds_are_loade
         .collect::<Vec<_>>();
     host.request(Request::Select(player(0), bots[0].clone()))
         .unwrap();
+    // A guest cannot pick a robot before the first roster gives them a slot.
+    assert!(
+        a.request(Request::Select(player(1), bots[1].clone()))
+            .is_err()
+    );
+    for t in 1..=240 {
+        let now = t * 1_000_000 / HZ;
+        for n in [&mut host, &mut a, &mut b] {
+            n.pump(now, &mut wire).unwrap();
+        }
+    }
     a.request(Request::Select(player(1), bots[1].clone()))
         .unwrap();
     b.request(Request::Select(player(2), bots[2].clone()))
         .unwrap();
     assert!(host.request(Request::Start).is_err());
-    for t in 1..=1800 {
+    for t in 241..=1800 {
         let now = t * 1_000_000 / HZ;
         host.pump(now, &mut wire).unwrap();
         a.pump(now, &mut wire).unwrap();
@@ -283,6 +294,10 @@ fn renamed_peers_chat_under_the_server_alias_and_computers_reach_clients() {
     client.add_peer(HOST, SessionId(1), 0).unwrap();
     host.request(Request::Select(player(0), vec![0; 100]))
         .unwrap();
+    for t in 1..20 {
+        host.pump(t * 10000, &mut wire).unwrap();
+        client.pump(t * 10000, &mut wire).unwrap();
+    }
     client
         .request(Request::Select(player(1), vec![1; 100]))
         .unwrap();
@@ -293,7 +308,7 @@ fn renamed_peers_chat_under_the_server_alias_and_computers_reach_clients() {
             .request(Request::Computer(player(3), vec![3; 100]))
             .is_err()
     );
-    for t in 1..300 {
+    for t in 20..300 {
         host.pump(t * 10000, &mut wire).unwrap();
         client.pump(t * 10000, &mut wire).unwrap();
     }
@@ -440,9 +455,11 @@ fn guests_beyond_the_robot_slots_watch_and_never_hold_up_the_start() {
     assert!(lobby.host.can_start());
     // Requests that only make sense with a robot do nothing.
     lobby.guests[2].request(Request::Ready(true)).unwrap();
-    lobby.guests[2]
-        .request(Request::Select(player(0), vec![9; 100]))
-        .unwrap();
+    assert!(
+        lobby.guests[2]
+            .request(Request::Select(player(0), vec![9; 100]))
+            .is_err()
+    );
     lobby.run();
     assert_eq!(lobby.host.players.len(), 2);
     lobby.host.request(Request::Start).unwrap();

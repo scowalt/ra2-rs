@@ -376,7 +376,8 @@ impl Node {
                 }
                 p.digest = *blake3::hash(&bytes).as_bytes();
                 p.size = bytes.len() as u32;
-                p.slot = self.slot(self.local).unwrap_or(0);
+                // A guest learns their slot from the first roster.
+                p.slot = self.slot(self.local).ok_or(Error::Phase)?;
                 p.validate()?;
                 self.bots.insert(p.digest, bytes);
                 if self.local == HOST {
