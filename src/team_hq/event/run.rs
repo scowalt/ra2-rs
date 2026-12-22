@@ -2,6 +2,7 @@
 //! Pure state with no Bevy types, so every transition is unit-tested.
 
 use arena_core::repair::{BENCH_SECONDS, Wear};
+use ra2_formats::league::mix;
 use std::collections::BTreeMap;
 
 pub const FIELD: usize = 16;
@@ -86,13 +87,6 @@ pub struct EventRun {
     /// Seconds left on the repair clock. The bench opens when a round is won and closes for good
     /// when the player finishes or the next match starts.
     pub bench: Option<u32>,
-}
-
-fn mix(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
 }
 
 impl EventRun {

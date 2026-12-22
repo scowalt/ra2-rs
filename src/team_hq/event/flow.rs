@@ -1,6 +1,7 @@
 //! Moves a competition event between Team HQ, the shared match runtime and Teams.txt.
 use super::{
     run::{Entrant, EventRun, MatchResult},
+    season_end::Ceremony,
     settle::{self, Availability},
     spec::{EventSpec, Prize},
     store,
@@ -41,6 +42,7 @@ pub struct Event {
     pub team: usize,
     pub run: Option<EventRun>,
     pub finished: Option<Finished>,
+    pub ceremony: Option<Ceremony>,
     pub forfeiting: bool,
     pub unsaved: bool,
     pub help: bool,
@@ -59,6 +61,14 @@ impl Event {
             ..Self::default()
         };
     }
+    pub fn end_season(&mut self, team: usize) {
+        *self = Self {
+            team,
+            ceremony: Some(Ceremony::Standings),
+            revision: self.revision + 1,
+            ..Self::default()
+        };
+    }
     pub fn touch(&mut self) {
         self.revision += 1;
     }
@@ -73,9 +83,8 @@ pub fn active_run(root: &Path, team: usize, record: &Team, catalogue: usize) -> 
         .ok()
         .flatten()
         .filter(|run| record.robot_in_event() == Some(run.slot))?;
-    let schedule = record.season().and_then(|s| s.schedule);
     let offered =
-        settle::calendar(schedule.as_deref(), catalogue).contains(&(run.event, Availability::Open));
+        settle::calendar(&record.season()?, catalogue).contains(&(run.event, Availability::Open));
     if !offered {
         warn!(
             "Saved event {} of team {team} is not on its calendar; ignoring it",
@@ -133,7 +142,7 @@ fn ai_bots(
         .collect()
 }
 
-fn seed() -> u64 {
+pub fn seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.as_nanos() as u64)
@@ -161,7 +170,7 @@ pub fn enter(
     let season = record
         .season()
         .ok_or("This team's season record cannot be read")?;
-    let calendar = settle::calendar(season.schedule.as_deref(), data.events.len());
+    let calendar = settle::calendar(&season, data.events.len());
     if !calendar.contains(&(id, Availability::Open)) {
         return Err("This event is not on your schedule".into());
     }
@@ -203,8 +212,10 @@ pub fn open_cell(
         nav.page = Page::Event;
         return Ok(());
     }
-    let schedule = record.season().and_then(|s| s.schedule);
-    match settle::calendar(schedule.as_deref(), data.events.len())
+    let season = record
+        .season()
+        .ok_or("This team's season record cannot be read")?;
+    match settle::calendar(&season, data.events.len())
         .into_iter()
         .find(|(event, _)| *event == id)
     {
@@ -489,7 +500,7 @@ pub fn restore(event: &mut Event, session: &mut Session, nav: &Navigation) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::team_hq::{
         event::{run::Stage, spec},
@@ -497,9 +508,9 @@ mod tests {
     };
     use ra2_formats::teams::Teams;
 
-    struct Sandbox(PathBuf);
+    pub struct Sandbox(pub PathBuf);
     impl Sandbox {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let root = std::env::temp_dir().join(format!("ra2-flow-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("Teams/Team0")).unwrap();
@@ -509,7 +520,7 @@ mod tests {
             write_atomic(&root.join("Teams/Teams.txt"), &bytes).unwrap();
             Self(root)
         }
-        fn hq(&self, catalogue: usize) -> Headquarters {
+        pub fn hq(&self, catalogue: usize) -> Headquarters {
             let bytes = std::fs::read(self.0.join("Teams/Teams.txt")).unwrap();
             Headquarters {
                 root: self.0.clone(),
@@ -525,13 +536,13 @@ mod tests {
                 catalogue,
             }
         }
-        fn block(&self, path: &str) {
+        pub fn block(&self, path: &str) {
             std::fs::create_dir_all(self.0.join(path)).unwrap();
         }
-        fn unblock(&self, path: &str) {
+        pub fn unblock(&self, path: &str) {
             std::fs::remove_dir_all(self.0.join(path)).unwrap();
         }
-        fn season(&self) -> ra2_formats::season::Season {
+        pub fn season(&self) -> ra2_formats::season::Season {
             self.hq(9).teams.records[0].season().unwrap()
         }
     }
@@ -541,7 +552,7 @@ mod tests {
         }
     }
 
-    fn data(events: usize) -> NativeData {
+    fn events_text(events: usize) -> String {
         let mut text = String::new();
         for id in 0..events {
             text += &format!(
@@ -549,10 +560,13 @@ mod tests {
                 "m.gmf\nPrize\n".repeat(5)
             );
         }
+        text
+    }
+    pub fn data(events: usize) -> NativeData {
         NativeData {
             opponents: (0..15).map(|_| Team::empty()).collect(),
             opponent_ids: (0..15).collect(),
-            events: spec::parse(text.as_bytes()).unwrap(),
+            events: spec::parse(events_text(events).as_bytes()).unwrap(),
         }
     }
     fn enter_event(hq: &mut Headquarters, id: usize) -> Event {
@@ -696,7 +710,7 @@ mod tests {
     fn a_robot_cannot_be_rebuilt_in_the_workshop_during_its_event() {
         let sandbox = Sandbox::new("workshop");
         let mut hq = sandbox.hq(9);
-        enter_event(&mut hq, 0);
+        let mut event = enter_event(&mut hq, 0);
         assert!(hq.ensure_robot_free().is_err());
         let settings = crate::settings::EngineSettings::default();
         let mut nav = nav();
@@ -711,6 +725,21 @@ mod tests {
         );
         assert!(opened.is_err_and(|e| e.contains("competition event")));
         assert_eq!(nav.page, Page::TeamHQ);
+
+        // A multiplayer room opens the same file in the workshop, so saving is refused as well.
+        std::fs::write(sandbox.0.join("Events.txt"), events_text(9)).unwrap();
+        let save = |slot| {
+            crate::editor::controls::save(
+                &mut crate::editor::Editor::default(),
+                &robot_path(&sandbox.0, 0, slot),
+            )
+            .unwrap_err()
+        };
+        assert!(save(0).contains("competition event"));
+        assert!(save(1).contains("chassis"));
+        event.run.as_mut().unwrap().forfeit();
+        save_or_settle(&mut hq, &data(9), &mut event).unwrap();
+        assert!(save(0).contains("chassis"));
     }
 
     #[test]
@@ -776,7 +805,8 @@ mod tests {
         enter_event(&mut hq, 7);
         let mut db = hq.teams.clone();
         let mut season = db.records[0].season().unwrap();
-        season.schedule = Some(vec![1, 2, 3]);
+        season.schedule = Some((0..9).collect());
+        season.completed = vec![0, 4, 5, 6, 7, 8];
         db.records[0].set_season(&season).unwrap();
         hq.persist(db).unwrap();
         assert!(store::load(&sandbox.0, 0).unwrap().is_some());

@@ -181,6 +181,28 @@ pub struct Output {
     pub visible: bool,
     pub targets: BTreeMap<String, Handle<Image>>,
 }
+impl Output {
+    pub(crate) fn new(image: Handle<Image>, root: Entity, viewport_root: Entity) -> Self {
+        Self {
+            image,
+            root,
+            viewport_root,
+            hits: vec![],
+            fields: BTreeMap::new(),
+            scroll_limits: BTreeMap::new(),
+            regions: BTreeMap::new(),
+            scale: 1.0,
+            origin: Vec2::ZERO,
+            size: UVec2::ZERO,
+            rendered: u64::MAX,
+            appearance_revision: u64::MAX,
+            overlay_revision: u64::MAX,
+            page: None,
+            visible: false,
+            targets: BTreeMap::new(),
+        }
+    }
+}
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
 pub struct Input;
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
@@ -255,24 +277,7 @@ fn setup(
             bevy::picking::Pickable::IGNORE,
         ))
         .id();
-    commands.insert_resource(Output {
-        image,
-        root,
-        viewport_root,
-        hits: vec![],
-        fields: BTreeMap::new(),
-        scroll_limits: BTreeMap::new(),
-        regions: BTreeMap::new(),
-        scale: 1.0,
-        origin: Vec2::ZERO,
-        size: UVec2::ZERO,
-        rendered: u64::MAX,
-        appearance_revision: u64::MAX,
-        overlay_revision: u64::MAX,
-        page: None,
-        visible: false,
-        targets: BTreeMap::new(),
-    });
+    commands.insert_resource(Output::new(image, root, viewport_root));
 }
 pub static PAINTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[allow(clippy::too_many_arguments, reason = "Legacy UI rendering resources")]

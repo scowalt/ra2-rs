@@ -239,6 +239,7 @@ pub(super) fn begin_connection(editor: &mut Editor, index: usize) -> Result<(), 
     Ok(())
 }
 pub fn save(editor: &mut Editor, path: &Path) -> Result<(), String> {
+    crate::team_hq::ensure_not_in_event(path)?;
     if matches!(editor.mode, Mode::Base | Mode::Top) {
         rebuild(editor)?;
     }

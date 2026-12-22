@@ -1,10 +1,10 @@
 //! Native season data as the Team HQ tabs show it. Field order verified against 1.12 reader 0x4fabf0.
 use super::event::{Availability, EventRun, EventSpec};
 use super::*;
+use ra2_formats::season::Season;
 #[derive(Default)]
 pub struct Statistics {
     pub seasons: u32,
-    pub current_rank: u32,
     pub best_rank: u32,
     pub total_events: u32,
     pub wins: u32,
@@ -12,19 +12,13 @@ pub struct Statistics {
     pub events_won: u32,
     pub highest_score: u32,
     pub fastest_win: f32,
-    pub points: u32,
-    pub opponents: Vec<u32>,
-    pub league: usize,
     pub kills: u32,
-    pub schedule: Vec<usize>,
     pub prizes: Vec<String>,
 }
 impl Statistics {
-    pub fn read(team: &Team) -> Option<Self> {
-        let season = team.season()?;
-        Some(Self {
+    pub fn read(season: &Season) -> Self {
+        Self {
             seasons: season.seasons_played.saturating_add(1),
-            current_rank: season.current_rank,
             best_rank: season.best_rank,
             total_events: season.total_events,
             wins: season.wins,
@@ -32,17 +26,13 @@ impl Statistics {
             events_won: season.events_won,
             highest_score: season.highest_score,
             fastest_win: season.fastest_win,
-            points: season.points,
-            opponents: season.opponents,
-            league: season.league,
             kills: season.kills,
-            schedule: season.schedule.unwrap_or_default(),
             prizes: season
                 .prizes
                 .iter()
                 .map(|p| String::from_utf8_lossy(p).into_owned())
                 .collect(),
-        })
+        }
     }
 }
 pub fn ui_path(path: &str) -> String {
@@ -79,6 +69,40 @@ impl NativeData {
         self.opponents.get(at)
     }
 }
+/// The player's team and the AI teams in order of points, one `blank` cell each.
+pub fn standings(team: &Team, season: &Season, data: &NativeData, blank: &Widget) -> Vec<Cell> {
+    let mut standings: Vec<_> = std::iter::once((team, season.points, true))
+        .chain(
+            data.opponents
+                .iter()
+                .zip(&season.opponents)
+                .map(|(team, &points)| (team, points, false)),
+        )
+        .collect();
+    standings.sort_by_key(|a| std::cmp::Reverse(a.1));
+    standings
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (team, points, player))| {
+            let mut cell = blank.clone();
+            for (name, value) in [
+                ("league team name", team.name()),
+                ("motto", team.motto()),
+                ("points", points.to_string()),
+                ("rank", (rank + 1).to_string()),
+            ] {
+                legacy_ui::widgets::text(&mut cell, name, &value);
+            }
+            patch_image(&mut cell, "league team logo", &team.logo());
+            Cell {
+                key: format!("standings:{rank}"),
+                selected: player,
+                template: Some(Arc::new(cell)),
+                ..default()
+            }
+        })
+        .collect()
+}
 pub fn bind(
     data: Option<&NativeData>,
     hq: &Headquarters,
@@ -87,9 +111,10 @@ pub fn bind(
     assets: &mut LegacyAssets,
     ui: &mut legacy_ui::State,
 ) {
-    let Some(stats) = Statistics::read(team) else {
+    let Some(season) = team.season() else {
         return;
     };
+    let stats = Statistics::read(&season);
     let rank = |n: u32| {
         if (1..=16).contains(&n) {
             n.to_string()
@@ -97,26 +122,16 @@ pub fn bind(
             "n/a".into()
         }
     };
-    let league = ["AMATEUR", "SEMI-PROFESSIONAL", "PROFESSIONAL"][stats.league.min(2)];
+    let league = season.league().name().to_uppercase();
     ui.values
         .insert("season".into(), format!("Season {}", stats.seasons));
     ui.values.insert(
         "competition level".into(),
         format!("{league} LEAGUE STANDINGS"),
     );
-    let rank_now = event::league_rank(stats.points, &stats.opponents);
     for (key, value) in [
         ("total seasons", stats.seasons.to_string()),
-        (
-            "current rank",
-            rank(
-                if !stats.schedule.is_empty() && (1..=16).contains(&stats.current_rank) {
-                    stats.current_rank
-                } else {
-                    rank_now
-                },
-            ),
-        ),
+        ("current rank", rank(season.place())),
         (
             "best rank",
             if stats.seasons > 1 {
@@ -143,7 +158,7 @@ pub fn bind(
         ui.values.insert(key.into(), value);
     }
     let catalogue = data.map_or(0, |d| d.events.len());
-    let calendar = event::calendar(Some(stats.schedule.as_slice()), catalogue);
+    let calendar = event::calendar(&season, catalogue);
     ui.values.insert(
         "events remaining".into(),
         format!(
@@ -191,39 +206,10 @@ pub fn bind(
     if hq.tab == 1
         && let Some(data) = data
     {
-        let mut standings: Vec<_> = std::iter::once((team, stats.points, true))
-            .chain(
-                data.opponents
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| (t, stats.opponents.get(i).copied().unwrap_or(0), false)),
-            )
-            .collect();
-        standings.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let blank = assets.widget("teamhq/league_cell.gib").ok();
         ui.cells.insert(
             "league grid".into(),
-            standings
-                .into_iter()
-                .enumerate()
-                .filter_map(|(rank, (team, points, player))| {
-                    let mut cell = (*assets.widget("teamhq/league_cell.gib").ok()?).clone();
-                    for (name, value) in [
-                        ("league team name", team.name()),
-                        ("motto", team.motto()),
-                        ("points", points.to_string()),
-                        ("rank", (rank + 1).to_string()),
-                    ] {
-                        legacy_ui::widgets::text(&mut cell, name, &value);
-                    }
-                    patch_image(&mut cell, "league team logo", &team.logo());
-                    Some(Cell {
-                        key: format!("standings:{rank}"),
-                        selected: player,
-                        template: Some(Arc::new(cell)),
-                        ..default()
-                    })
-                })
-                .collect(),
+            blank.map_or(vec![], |blank| standings(team, &season, data, &blank)),
         );
     }
     if hq.tab == 2
@@ -291,7 +277,7 @@ mod tests {
         let data = NativeData::load(&root);
         assert_eq!(data.opponents.len(), 15);
         for team in &data.opponents {
-            assert!(Statistics::read(team).is_some(), "{}", team.name());
+            assert!(team.season().is_some(), "{}", team.name());
         }
     }
     #[test]
@@ -303,11 +289,12 @@ mod tests {
         team.lines.insert(16, b"UI/teamhq/trophy1.tga".to_vec());
         team.lines[17] = b"true".to_vec();
         team.lines.insert(18, b"8 7 6 5 4 3 2 1 0".to_vec());
-        let stats = Statistics::read(&team).unwrap();
+        let season = team.season().unwrap();
+        let stats = Statistics::read(&season);
         assert_eq!(stats.seasons, 4);
         assert_eq!(stats.wins, 17);
-        assert_eq!(stats.schedule, [8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(season.schedule, Some((0..9).rev().collect()));
         assert_eq!(stats.prizes, ["UI/teamhq/trophy1.tga"]);
-        assert_eq!(stats.opponents.len(), 15);
+        assert_eq!(season.opponents.len(), 15);
     }
 }

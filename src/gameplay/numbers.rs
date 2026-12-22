@@ -63,6 +63,7 @@ pub(crate) fn project(
     mut ui: ResMut<State>,
     output: Res<Output>,
     nav: Res<Navigation>,
+    settings: Res<crate::settings::EngineSettings>,
     garage: Res<crate::garage::Garage>,
     battle: Option<Res<crate::battle::Session>>,
     editor: Res<crate::editor::Editor>,
@@ -124,7 +125,7 @@ pub(crate) fn project(
             });
         }
         // Match renders to the full window, including the 4:3 HUD's side margins.
-        for robot in &session.robots {
+        for robot in session.robots.iter().filter(|_| settings.damage_messages) {
             labels(
                 &mut ui,
                 &robot.damage.health.numbers,
@@ -202,6 +203,69 @@ mod tests {
         let moved = first.y - ui.floating_text[0].point.y;
         assert!(moved > 0. && moved < 0.001);
         assert_eq!(ui.revision, 0);
+    }
+    #[test]
+    fn damage_messages_off_hides_match_numbers_but_not_the_network_readout() {
+        use crate::gameplay::RobotInstance;
+        let mut app = App::new();
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::default(),
+                Projection::default(),
+            ))
+            .id();
+        app.world_mut().spawn(Window::default());
+        let mut victim = RobotInstance::new(2, Entity::PLACEHOLDER, default());
+        victim.damage.health.numbers.push(DamageNumber {
+            amount: 25.,
+            position: Vec3::new(0., 0., -5.),
+            age: 0.,
+            source: Some(1),
+        });
+        app.insert_resource(crate::battle::Session {
+            camera,
+            network: true,
+            robots: vec![
+                RobotInstance::new(1, Entity::PLACEHOLDER, default()),
+                victim,
+            ],
+            ..default()
+        })
+        .insert_resource(Navigation {
+            page: Page::Match,
+            back: Page::Main,
+        })
+        .insert_resource(crate::garage::Garage::simulation(RobotInstance::new(
+            1,
+            Entity::PLACEHOLDER,
+            default(),
+        )))
+        .insert_resource(Output::new(
+            default(),
+            Entity::PLACEHOLDER,
+            Entity::PLACEHOLDER,
+        ))
+        .init_resource::<crate::multiplayer::Multiplayer>()
+        .init_resource::<State>()
+        .init_resource::<crate::settings::EngineSettings>()
+        .init_resource::<crate::editor::Editor>()
+        .init_resource::<Time<Fixed>>()
+        .init_resource::<crate::multiplayer::prediction::Stats>()
+        .add_systems(Update, project);
+        app.world_mut()
+            .resource_mut::<crate::multiplayer::Multiplayer>()
+            .diagnostics = true;
+        for enabled in [true, false, true] {
+            app.world_mut()
+                .resource_mut::<crate::settings::EngineSettings>()
+                .damage_messages = enabled;
+            app.update();
+            let labels = &app.world().resource::<State>().floating_text;
+            assert_eq!(labels.iter().any(|l| l.text == "25"), enabled);
+            assert!(labels.iter().any(|l| l.diagnostics));
+        }
     }
     #[test]
     fn color_follows_real_player_and_hit_source() {

@@ -9,6 +9,7 @@ mod bot_write;
 pub mod components;
 pub mod gib;
 pub mod giff;
+pub mod league;
 pub mod mechanisms;
 pub mod pose;
 pub mod season;

@@ -23,6 +23,7 @@ struct Check {
     mode_wait: usize,
     camera_step: usize,
     intro_step: usize,
+    damage_step: usize,
     frozen: Vec<(Entity, Transform)>,
 }
 pub(crate) struct CheckPlugin;
@@ -433,6 +434,11 @@ fn run(world: &mut World, mut check: Local<Check>) {
             }
             check.received = world.resource::<Session>().robots[1].damage.health.received;
         }
+        10 if std::env::var_os("RA2_CHECK_DAMAGE_MESSAGES_ONLY").is_some() => {
+            world.resource_mut::<Navigation>().page = Page::Pause;
+            check.stage = 22;
+            return;
+        }
         10..=14 => {}
         15 => {
             let session = world.resource::<Session>();
@@ -551,6 +557,9 @@ fn run(world: &mut World, mut check: Local<Check>) {
             check.release = Some(click(world, "cancel button"));
         }
         22 => {
+            if !damage_messages(world, &mut check) {
+                return;
+            }
             assert_eq!(world.resource::<Navigation>().page, Page::Pause);
             world.resource_mut::<Navigation>().page = Page::Match;
             world.resource_mut::<Session>().phase = Phase::Playing;
@@ -596,6 +605,121 @@ fn run(world: &mut World, mut check: Local<Check>) {
         _ => unreachable!(),
     }
     check.stage += 1;
+}
+
+/// Turn Damage Messages off through the real Options screen in a match that shows all three
+/// indicators, then on again. Returns true once the match is back on the pause menu.
+fn damage_messages(world: &mut World, check: &mut Check) -> bool {
+    let store = std::env::temp_dir().join(format!(
+        "ra2-exhibition-check-{}/settings.ron",
+        std::process::id()
+    ));
+    match check.damage_step {
+        0 => {
+            // OK saves preferences. Keep the check away from the player's own file.
+            world.insert_resource(crate::settings::SettingsStore(store));
+            world.resource_mut::<Navigation>().page = Page::Match;
+            world.resource_mut::<Session>().phase = Phase::Playing;
+            let body = world.resource::<Session>().robots[0].bodies[0];
+            let y = world.get::<Transform>(body).unwrap().translation.y;
+            check.position = Vec3::new(-9., y, -9.);
+            move_robot(world, 0, check.position);
+        }
+        1 => {
+            // The player's robot is idle: wait for its real immobility warning, holding the
+            // computer opponent in the opposite corner so that it cannot push the player.
+            assert_eq!(world.resource::<Session>().phase, Phase::Playing);
+            if world.resource::<Session>().immobility_countdown[0] == 0 {
+                move_robot(world, 1, Vec3::new(9., check.position.y, 9.));
+                return false;
+            }
+            hit_both(world);
+        }
+        2 | 7 => {
+            let shown = check.damage_step == 2;
+            let session = world.resource::<Session>();
+            assert_eq!(session.phase, Phase::Playing);
+            assert!(session.immobility_countdown[0] > 0, "Count-out stopped");
+            assert!(
+                session
+                    .robots
+                    .iter()
+                    .all(|r| !r.damage.health.numbers.is_empty()),
+                "Damage stopped"
+            );
+            let output = world.resource::<legacy_ui::Output>();
+            assert!(output.regions.contains_key("time group"));
+            assert_eq!(output.regions.contains_key("status0/armor bar"), shown);
+            assert_eq!(
+                !world
+                    .resource::<legacy_ui::State>()
+                    .floating_text
+                    .is_empty(),
+                shown
+            );
+            assert_eq!(
+                world
+                    .query_filtered::<&Visibility, With<immobility_marker::Marker>>()
+                    .iter(world)
+                    .any(|v| *v == Visibility::Visible),
+                shown
+            );
+            shot(
+                world,
+                if shown {
+                    "damage-messages-on"
+                } else {
+                    "damage-messages-off"
+                },
+            );
+            world.resource_mut::<Navigation>().page = Page::Pause;
+        }
+        3 | 8 => check.release = Some(click(world, "options button")),
+        4 => check.release = Some(click(world, "settings/damage_messages/off")),
+        9 => check.release = Some(click(world, "settings/damage_messages/on")),
+        5 | 10 => {
+            let choice = if check.damage_step == 5 { "off" } else { "on" };
+            shot(world, &format!("damage-messages-options-{choice}"));
+            check.release = Some(click(world, "ok button"));
+        }
+        6 | 11 => {
+            let enabled = check.damage_step == 11;
+            assert_eq!(world.resource::<Navigation>().page, Page::Pause);
+            for settings in [
+                world.resource::<crate::settings::EngineSettings>().clone(),
+                world.resource::<crate::settings::SettingsStore>().load(),
+            ] {
+                assert_eq!(settings.damage_messages, enabled);
+            }
+            if enabled {
+                std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
+                info!(
+                    "PASS: Damage Messages off hides status bars, damage numbers and immobility warnings while damage and count-out continue"
+                );
+                if std::env::var_os("RA2_CHECK_DAMAGE_MESSAGES_ONLY").is_some() {
+                    world.write_message(AppExit::Success);
+                    return false;
+                }
+                return true;
+            }
+            world.resource_mut::<Navigation>().page = Page::Match;
+            hit_both(world);
+        }
+        _ => unreachable!(),
+    }
+    check.damage_step += 1;
+    false
+}
+
+fn hit_both(world: &mut World) {
+    for slot in 0..2 {
+        let body = world.resource::<Session>().robots[slot].bodies[0];
+        let point = world.get::<Transform>(body).unwrap().translation;
+        world.resource_mut::<Session>().robots[slot]
+            .damage
+            .pending
+            .push((0, 25., point));
+    }
 }
 
 fn watch_hazard(world: &mut World, check: &mut Check, kind: arena::Kind) {
