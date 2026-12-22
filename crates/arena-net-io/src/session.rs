@@ -1,20 +1,32 @@
 //! Stateful lobby, BOT transfer, load barrier and native match delivery over admitted links.
 //! This module has no socket or GUI dependency; the IP service only performs admission.
-use crate::LinkEndpoint;
+use crate::{LinkEndpoint, textures::TextureSync};
 use arena_net::{
     codec::Message,
     lobby::{BotUpload, Digest, MAX_BOT_BYTES},
     session::*,
+    textures::{Paint, TextureRef},
     transport::{Datagram, DatagramIo},
     *,
 };
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 #[derive(Clone, Debug)]
 pub enum Notice {
     Connected(u8),
     Roster(Settings, Vec<Player>, u64),
     StartAvailable(bool),
     Bot(Digest, Vec<u8>),
+    /// Textures of a robot from another machine. Answer with `Request::Textures`.
+    Textures(u8, Vec<TextureRef>),
+    /// Texture content that arrived from another player.
+    Texture(Digest, Arc<[u8]>),
+    /// The room needs a password. `refused` means that the one just given was wrong.
+    Password {
+        refused: bool,
+    },
     Prepare(u64),
     Begin(u64),
     Lobby,
@@ -29,8 +41,10 @@ pub enum Notice {
 }
 #[derive(Clone, Debug)]
 pub enum Request {
-    Select(Player, Vec<u8>),
-    Computer(Player, Vec<u8>),
+    Select(Player, Vec<u8>, Paint),
+    Computer(Player, Vec<u8>, Paint),
+    /// Content that this machine already has for the robot in a slot.
+    Textures(u8, Vec<(Digest, Arc<[u8]>)>),
     /// Frees a lobby slot: removes a computer opponent or kicks a player.
     Eject(u8),
     Alias(String),
@@ -70,11 +84,13 @@ pub struct Node {
     pub epoch: u64,
     pub links: BTreeMap<PeerId, LinkEndpoint>,
     pub bots: BTreeMap<Digest, Vec<u8>>,
+    pub textures: TextureSync,
     pub notices: VecDeque<Notice>,
     pub inputs: BTreeMap<u8, Wiring>,
     pub rtt_us: u64,
     pub peer_rtt_us: BTreeMap<u8, u64>,
-    uploads: BTreeMap<Digest, BotUpload>,
+    /// BOTs arriving now, and who sends each of them.
+    uploads: BTreeMap<Digest, (PeerId, BotUpload)>,
     outbound: VecDeque<(PeerId, Digest, usize)>,
     input_sequences: BTreeMap<u8, (u64, u64)>,
     input_generation: u64,
@@ -100,6 +116,19 @@ fn empty(slot: u8) -> Player {
         ready: false,
     }
 }
+/// Content bytes in one bulk message, after the digest and the offset.
+const CHUNK: usize = 988;
+fn bulk_chunk(digest: &Digest, offset: usize, data: &[u8]) -> Vec<u8> {
+    let mut chunk = digest.to_vec();
+    chunk.extend((offset as u32).to_le_bytes());
+    chunk.extend(data);
+    chunk
+}
+fn validate_paint(paint: &Paint) -> Result<Vec<TextureRef>> {
+    let textures = paint.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
+    arena_net::textures::validate(&textures)?;
+    Ok(textures)
+}
 impl Node {
     pub fn new(local: PeerId, settings: Settings) -> Result<Self> {
         settings.validate()?;
@@ -115,6 +144,7 @@ impl Node {
             epoch: 0,
             links: BTreeMap::new(),
             bots: BTreeMap::new(),
+            textures: TextureSync::new(local == HOST),
             notices: VecDeque::new(),
             inputs: BTreeMap::new(),
             rtt_us: 0,
@@ -215,6 +245,23 @@ impl Node {
         }
         Ok(())
     }
+    fn textures_control(&self, slot: u8) -> Control {
+        Control::Textures {
+            slot,
+            textures: self.textures.robots()[&slot].clone(),
+        }
+    }
+    /// The roster goes first: guests keep textures only for slots that are in it.
+    fn announce_robot(&mut self, slot: u8) -> Result<()> {
+        self.roster()?;
+        let owner = PeerId(u64::from(slot));
+        for peer in self.links.keys().copied().collect::<Vec<_>>() {
+            if peer != owner {
+                self.send(peer, self.textures_control(slot))?;
+            }
+        }
+        Ok(())
+    }
     fn selected(&mut self, peer: PeerId, mut p: Player) -> Result<()> {
         if self.stage != Stage::Lobby || !self.players.contains_key(&(peer.0 as u8)) {
             return Err(Error::Phase);
@@ -224,15 +271,14 @@ impl Node {
         p.computer = false;
         p.validate()?;
         self.players.insert(p.slot, p.clone());
+        self.update_transfers()?;
         if self.bots.contains_key(&p.digest) {
             let peers = self.links.keys().copied().collect::<Vec<_>>();
             for to in peers {
                 self.offer(to, p.digest)?;
             }
-        } else {
-            self.send(peer, Control::Need(p.digest))?;
         }
-        self.roster()
+        self.announce_robot(p.slot)
     }
     pub fn can_start(&self) -> bool {
         self.local == HOST
@@ -249,6 +295,7 @@ impl Node {
                         .is_some_and(|set| set.contains(&p.digest))
                 })
             })
+            && self.textures.settled(self.links.keys().copied())
     }
     pub fn peer_latencies(&self, now: u64) -> Vec<(u8, Option<u64>, bool)> {
         self.links
@@ -276,7 +323,7 @@ impl Node {
                     self.send(HOST, Control::Alias(alias))?;
                 }
             }
-            Request::Computer(mut p, bytes) => {
+            Request::Computer(mut p, bytes, paint) => {
                 if self.local != HOST {
                     return Err(Error::Unauthorized);
                 }
@@ -296,12 +343,15 @@ impl Node {
                 p.computer = true;
                 p.ready = true;
                 p.validate()?;
+                validate_paint(&paint)?;
                 self.bots.insert(p.digest, bytes);
+                self.textures.select(p.slot, paint);
                 self.players.insert(p.slot, p.clone());
+                self.update_transfers()?;
                 for peer in self.links.keys().copied().collect::<Vec<_>>() {
                     self.offer(peer, p.digest)?;
                 }
-                self.roster()?;
+                self.announce_robot(p.slot)?;
             }
             Request::Eject(slot) => {
                 if self.local != HOST {
@@ -313,6 +363,7 @@ impl Node {
                 match self.players.get(&slot) {
                     Some(p) if p.computer => {
                         self.players.remove(&slot);
+                        self.forget_textures();
                         self.roster()?;
                     }
                     Some(_) => {
@@ -324,7 +375,7 @@ impl Node {
                     None => {}
                 }
             }
-            Request::Select(mut p, bytes) => {
+            Request::Select(mut p, bytes, paint) => {
                 if self.stage != Stage::Lobby || bytes.is_empty() || bytes.len() > MAX_BOT_BYTES {
                     return Err(Error::Phase);
                 }
@@ -332,11 +383,20 @@ impl Node {
                 p.size = bytes.len() as u32;
                 p.slot = self.local.0 as u8;
                 p.validate()?;
+                let textures = validate_paint(&paint)?;
                 self.bots.insert(p.digest, bytes);
+                self.textures.select(p.slot, paint);
                 if self.local == HOST {
                     self.selected(HOST, p)?;
                 } else {
-                    self.send(HOST, Control::Select(p))?;
+                    self.outbound.retain(|(_, d, _)| *d == p.digest);
+                    self.send(HOST, Control::Select(p, textures))?;
+                }
+            }
+            Request::Textures(slot, found) => {
+                let held = self.textures.survey(slot, found);
+                if self.local != HOST && !held.is_empty() {
+                    self.send(HOST, Control::HaveTextures(held))?;
                 }
             }
             Request::Ready(value) => {
@@ -465,6 +525,7 @@ impl Node {
                 for slot in std::mem::take(&mut self.abandoned) {
                     self.players.remove(&slot);
                 }
+                self.forget_textures();
                 for p in self.players.values_mut() {
                     p.ready = p.computer;
                 }
@@ -548,12 +609,20 @@ impl Node {
                     for d in digests {
                         self.offer(from, d)?;
                     }
+                    for slot in self.textures.robots().keys().copied().collect::<Vec<_>>() {
+                        self.send(from, self.textures_control(slot))?;
+                    }
                 }
-                Control::Select(p) => {
+                Control::Select(p, textures) => {
                     if self.stage == Stage::Lobby {
+                        let slot = from.0 as u8;
+                        self.textures.declare(slot, textures.clone());
+                        self.notices.push_back(Notice::Textures(slot, textures));
                         self.selected(from, p)?;
                     }
                 }
+                Control::NeedTexture(digest) => self.textures.needed_by(from, digest),
+                Control::HaveTextures(digests) => self.textures.held_by(from, digests),
                 Control::Ready(v) => {
                     if self.stage == Stage::Lobby {
                         self.set_ready(from, v)?;
@@ -581,14 +650,11 @@ impl Node {
                 }
                 Control::TransferReady(d) => self.enqueue_bot(from, d)?,
                 Control::Offer { digest, size } => {
-                    if self
-                        .players
-                        .get(&(from.0 as u8))
-                        .is_none_or(|p| p.digest != digest || p.size != size)
-                    {
-                        return Err(Error::Unauthorized);
+                    let player = self.players.get(&(from.0 as u8));
+                    // The offer of a player who has since changed robots is out of date.
+                    if player.is_some_and(|p| p.digest == digest && p.size == size) {
+                        self.start_upload(from, digest, size)?;
                     }
-                    self.start_upload(digest, size)?;
                 }
                 Control::Ping(t) => self.send(from, Control::Pong(t))?,
                 Control::Pong(_) => {}
@@ -608,6 +674,8 @@ impl Node {
                     self.settings = settings.clone();
                     self.epoch = epoch;
                     self.players = players.iter().cloned().map(|p| (p.slot, p)).collect();
+                    self.forget_textures();
+                    self.update_transfers()?;
                     self.notices
                         .push_back(Notice::Roster(settings, players.clone(), epoch));
                     for p in players {
@@ -616,6 +684,13 @@ impl Node {
                         }
                     }
                 }
+                Control::Textures { slot, textures } => {
+                    if u64::from(slot) != self.local.0 {
+                        self.textures.declare(slot, textures.clone());
+                        self.notices.push_back(Notice::Textures(slot, textures));
+                    }
+                }
+                Control::NeedTexture(digest) => self.textures.needed_by(HOST, digest),
                 Control::Need(d) => {
                     self.send(
                         HOST,
@@ -642,7 +717,7 @@ impl Node {
                         return Err(Error::Malformed);
                     }
                 }
-                Control::Offer { digest, size } => self.start_upload(digest, size)?,
+                Control::Offer { digest, size } => self.start_upload(HOST, digest, size)?,
                 Control::Installed(_) => {}
                 Control::Prepare { epoch } => {
                     if epoch != self.epoch || self.stage != Stage::Lobby {
@@ -689,29 +764,49 @@ impl Node {
         }
         Ok(())
     }
-    fn start_upload(&mut self, d: Digest, size: u32) -> Result<()> {
+    fn start_upload(&mut self, from: PeerId, d: Digest, size: u32) -> Result<()> {
         if self.bots.contains_key(&d) {
             if self.local != HOST {
                 self.send(HOST, Control::Installed(d))?;
             }
             return Ok(());
         }
+        if self.uploads.contains_key(&d) {
+            return Ok(());
+        }
         if self.uploads.len() >= 8 {
             return Err(Error::Limit);
         }
         self.uploads
-            .entry(d)
-            .or_insert(BotUpload::new(d, size as usize)?);
-        if self.local == HOST {
-            let peer = self
-                .players
-                .values()
-                .find(|p| p.digest == d)
-                .ok_or(Error::Unauthorized)?
-                .slot;
-            self.send(PeerId(peer as u64), Control::TransferReady(d))?;
-        } else {
-            self.send(HOST, Control::TransferReady(d))?;
+            .insert(d, (from, BotUpload::new(d, size as usize)?));
+        self.send(from, Control::TransferReady(d))
+    }
+    /// Stops BOT transfers for robots that nobody has any more. The host then asks everyone
+    /// who can send a missing BOT; it takes the first offer and ignores the others.
+    fn update_transfers(&mut self) -> Result<()> {
+        let players = &self.players;
+        let has = |slot: u64, d: &Digest| {
+            let player = players.values().find(|p| u64::from(p.slot) == slot);
+            player.is_some_and(|p| p.digest == *d)
+        };
+        let used = |d: &Digest| players.values().any(|p| p.digest == *d);
+        if self.local != HOST {
+            self.uploads.retain(|d, _| used(d));
+            return Ok(());
+        }
+        self.uploads.retain(|d, (from, _)| has(from.0, d));
+        self.outbound.retain(|(_, d, _)| used(d));
+        let missing = |p: &&Player| {
+            p.size > 0
+                && !self.bots.contains_key(&p.digest)
+                && !self.uploads.contains_key(&p.digest)
+        };
+        let missing = players.values().filter(missing);
+        let missing = missing.map(|p| (PeerId(u64::from(p.slot)), p.digest));
+        for (peer, digest) in missing.collect::<Vec<_>>() {
+            if self.links.contains_key(&peer) {
+                self.send(peer, Control::Need(digest))?;
+            }
         }
         Ok(())
     }
@@ -719,13 +814,17 @@ impl Node {
         if !self.bots.contains_key(&d) {
             return Err(Error::Incompatible);
         }
-        if !self.outbound.iter().any(|(p, h, _)| *p == to && *h == d) {
-            if self.outbound.len() >= 32 {
-                return Err(Error::Limit);
-            }
-            self.outbound.push_back((to, d, 0));
+        // A receiver asks again only when it starts from the first byte.
+        self.outbound.retain(|(p, h, _)| *p != to || *h != d);
+        if self.outbound.len() >= 32 {
+            return Err(Error::Limit);
         }
+        self.outbound.push_back((to, d, 0));
         Ok(())
+    }
+    fn forget_textures(&mut self) {
+        self.textures
+            .retain_slots(|slot| self.players.contains_key(&slot));
     }
     /// Only the loss of the host ends a session. A player who goes missing leaves an
     /// empty lobby slot, or a robot for the host's computer once the match has started.
@@ -738,6 +837,7 @@ impl Node {
             self.closing.insert(peer, Closing { link, since: None });
         }
         let slot = peer.0 as u8;
+        self.textures.drop_peer(peer);
         self.peer_rtt_us.remove(&slot);
         self.last_seen.remove(&peer);
         self.installed.remove(&peer);
@@ -757,12 +857,9 @@ impl Node {
         match self.stage {
             Stage::Closed => return Ok(()),
             Stage::Lobby => {
-                // A later upload of the same robot has to start from its first byte.
-                if let Some(p) = self.players.remove(&slot)
-                    && self.players.values().all(|other| other.digest != p.digest)
-                {
-                    self.uploads.remove(&p.digest);
-                }
+                self.players.remove(&slot);
+                self.forget_textures();
+                self.update_transfers()?;
             }
             Stage::Loading | Stage::Playing => {
                 if let Some(p) = self.players.get_mut(&slot) {
@@ -878,11 +975,26 @@ impl Node {
                 if self.bots.contains_key(&digest) {
                     continue;
                 }
-                let upload = self.uploads.get_mut(&digest).ok_or(Error::Unauthorized)?;
-                upload.chunk(offset, &bytes[36..])?;
+                let Some((from, upload)) = self.uploads.get_mut(&digest) else {
+                    if let Some(data) = self.textures.chunk(p, digest, offset, &bytes[36..])? {
+                        self.notices.push_back(Notice::Texture(digest, data));
+                        if self.local != HOST {
+                            self.send(HOST, Control::HaveTextures(vec![digest]))?;
+                        }
+                    }
+                    continue;
+                };
+                if *from != p {
+                    continue;
+                }
+                match upload.chunk(offset, &bytes[36..]) {
+                    // The tail of an earlier attempt. The sender starts from the first byte.
+                    Err(Error::Conflict) => continue,
+                    result => result?,
+                }
                 // Transfer length is verified by BotUpload, exposed without allocating another buffer.
                 if upload.complete() {
-                    let (_, data) = self.uploads.remove(&digest).unwrap().finish()?;
+                    let (_, data) = self.uploads.remove(&digest).unwrap().1.finish()?;
                     self.notices.push_back(Notice::Bot(digest, data.clone()));
                     self.bots.insert(digest, data);
                     if self.local == HOST {
@@ -896,22 +1008,36 @@ impl Node {
                 }
             }
         }
+        if self.stage == Stage::Lobby {
+            for (to, digest) in self.textures.requests()? {
+                self.send(to, Control::NeedTexture(digest))?;
+            }
+        }
         // At most four chunks per pump; bulk cannot monopolise control/snapshot packets.
         for _ in 0..4 {
-            let Some((peer, digest, offset)) = self.outbound.pop_front() else {
-                break;
-            };
-            if let Some(data) = self.bots.get(&digest) {
-                let end = (offset + 988).min(data.len());
-                let mut chunk = digest.to_vec();
-                chunk.extend((offset as u32).to_le_bytes());
-                chunk.extend(&data[offset..end]);
-                if let Some(link) = self.links.get_mut(&peer) {
-                    link.send_bulk(chunk)?;
+            let links = &self.links;
+            let ready = |to| links.get(&to).is_some_and(LinkEndpoint::bulk_ready);
+            // Robots go first. Textures use what is left.
+            let bot = self.outbound.iter().position(|(to, ..)| ready(*to));
+            let (peer, chunk) =
+                if let Some((peer, digest, offset)) = bot.and_then(|n| self.outbound.remove(n)) {
+                    let Some(data) = self.bots.get(&digest) else {
+                        continue;
+                    };
+                    let end = (offset + CHUNK).min(data.len());
                     if end < data.len() {
                         self.outbound.push_back((peer, digest, end));
                     }
-                }
+                    (peer, bulk_chunk(&digest, offset, &data[offset..end]))
+                } else if let Some((peer, digest, offset, data)) =
+                    self.textures.next_chunk(CHUNK, ready)
+                {
+                    (peer, bulk_chunk(&digest, offset, &data))
+                } else {
+                    break;
+                };
+            if let Some(link) = self.links.get_mut(&peer) {
+                link.send_bulk(chunk)?;
             }
         }
         if now.saturating_sub(self.last_ping) >= 500_000 {

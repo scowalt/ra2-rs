@@ -11,6 +11,7 @@ use crate::{
 use arena_net::{
     Error, HOST, PeerId, Result,
     lobby::Manifest,
+    password::RoomPassword,
     session::{Departure, Settings},
     transport::{Datagram, DatagramIo},
 };
@@ -249,6 +250,9 @@ impl NativeGame {
     }
     pub fn uses_lan(&self, peer: PeerId) -> bool {
         matches!(self.session.io.route(peer), Some(Address::Lan(_)))
+    }
+    pub fn set_password(&mut self, password: Option<RoomPassword>) {
+        self.session.set_password(password);
     }
     pub fn node(&mut self) -> &mut Node {
         &mut self.session.node

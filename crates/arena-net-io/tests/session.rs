@@ -45,11 +45,11 @@ fn native_lobby_transfers_custom_bots_and_starts_only_after_all_worlds_are_loade
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    host.request(Request::Select(player(0), bots[0].clone()))
+    host.request(Request::Select(player(0), bots[0].clone(), vec![]))
         .unwrap();
-    a.request(Request::Select(player(1), bots[1].clone()))
+    a.request(Request::Select(player(1), bots[1].clone(), vec![]))
         .unwrap();
-    b.request(Request::Select(player(2), bots[2].clone()))
+    b.request(Request::Select(player(2), bots[2].clone(), vec![]))
         .unwrap();
     assert!(host.request(Request::Start).is_err());
     for t in 1..=1800 {
@@ -178,7 +178,7 @@ fn bot_selection_cannot_change_in_a_match() {
     node.add_peer(PeerId(1), SessionId(1), 0).unwrap();
     node.stage = Stage::Playing;
     assert!(
-        node.request(Request::Select(player(0), vec![1; 32]))
+        node.request(Request::Select(player(0), vec![1; 32], vec![]))
             .is_err()
     );
 }
@@ -246,22 +246,22 @@ fn input_generation_accepts_restarted_sequences_and_rejects_late_or_future_pulse
 #[test]
 fn host_computers_fill_slots_without_network_load_acknowledgements() {
     let mut host = Node::new(HOST, settings()).unwrap();
-    host.request(Request::Select(player(0), vec![1; 100]))
+    host.request(Request::Select(player(0), vec![1; 100], vec![]))
         .unwrap();
     for slot in 1..3 {
-        host.request(Request::Computer(player(slot), vec![slot; 100]))
+        host.request(Request::Computer(player(slot), vec![slot; 100], vec![]))
             .unwrap();
         assert!(host.players[&slot].computer && host.players[&slot].ready);
     }
     host.request(Request::Ready(true)).unwrap();
     assert!(host.can_start());
     assert!(
-        host.request(Request::Computer(player(0), vec![2; 100]))
+        host.request(Request::Computer(player(0), vec![2; 100], vec![]))
             .is_err()
     );
     host.request(Request::Eject(2)).unwrap();
     assert!(!host.can_start());
-    host.request(Request::Computer(player(2), vec![2; 100]))
+    host.request(Request::Computer(player(2), vec![2; 100], vec![]))
         .unwrap();
     host.request(Request::Start).unwrap();
     host.request(Request::Loaded(host.epoch)).unwrap();
@@ -278,16 +278,16 @@ fn renamed_peers_chat_under_the_server_alias_and_computers_reach_clients() {
     let mut client = Node::new(PeerId(1), settings()).unwrap();
     host.add_peer(PeerId(1), SessionId(1), 0).unwrap();
     client.add_peer(HOST, SessionId(1), 0).unwrap();
-    host.request(Request::Select(player(0), vec![0; 100]))
+    host.request(Request::Select(player(0), vec![0; 100], vec![]))
         .unwrap();
     client
-        .request(Request::Select(player(1), vec![1; 100]))
+        .request(Request::Select(player(1), vec![1; 100], vec![]))
         .unwrap();
-    host.request(Request::Computer(player(2), vec![2; 100]))
+    host.request(Request::Computer(player(2), vec![2; 100], vec![]))
         .unwrap();
     assert!(
         client
-            .request(Request::Computer(player(3), vec![3; 100]))
+            .request(Request::Computer(player(3), vec![3; 100], vec![]))
             .is_err()
     );
     for t in 1..300 {
@@ -365,7 +365,7 @@ impl Room {
             now: 0,
         };
         room.host
-            .request(Request::Select(player(0), bot(0)))
+            .request(Request::Select(player(0), bot(0), vec![]))
             .unwrap();
         room.host.request(Request::Ready(true)).unwrap();
         room.join(1, 1);
@@ -382,7 +382,7 @@ impl Room {
             .unwrap();
         guest.add_peer(HOST, SessionId(session), self.now).unwrap();
         guest
-            .request(Request::Select(player(slot), bot(slot)))
+            .request(Request::Select(player(slot), bot(slot), vec![]))
             .unwrap();
         guest.request(Request::Ready(true)).unwrap();
         self.guests[slot as usize - 1] = Some(guest);
@@ -575,7 +575,7 @@ fn the_host_kicks_a_player_from_the_lobby_with_a_notice_that_survives_packet_los
     // Requests already under way when the host clicks must not disturb the lobby.
     room.guest(1).request(Request::Ready(false)).unwrap();
     room.guest(1)
-        .request(Request::Select(player(1), bot(7)))
+        .request(Request::Select(player(1), bot(7), vec![]))
         .unwrap();
     room.host.request(Request::Eject(1)).unwrap();
     assert!(!room.host.players.contains_key(&1));
@@ -610,7 +610,7 @@ fn a_player_kicked_during_an_upload_can_return_with_the_same_robot() {
     let mut room = Room::lobby(NetworkProfile::ideal());
     let large = vec![7; 400_000];
     room.guest(1)
-        .request(Request::Select(player(1), large.clone()))
+        .request(Request::Select(player(1), large.clone(), vec![]))
         .unwrap();
     room.run(0.3);
     let digest = *blake3::hash(&large).as_bytes();
@@ -620,7 +620,7 @@ fn a_player_kicked_during_an_upload_can_return_with_the_same_robot() {
     room.run(2.5);
     room.join(1, 3);
     room.guest(1)
-        .request(Request::Select(player(1), large.clone()))
+        .request(Request::Select(player(1), large.clone(), vec![]))
         .unwrap();
     room.run(10.);
     assert_eq!(room.host.bots.get(&digest), Some(&large));

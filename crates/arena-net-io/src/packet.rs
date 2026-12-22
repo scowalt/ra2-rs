@@ -11,10 +11,40 @@ use bevy_time::{Real, Time};
 use lightyear_core::prelude::LocalTimeline;
 use lightyear_link::{Link, LinkMtu, Linked};
 use lightyear_transport::{
+    channel::ChannelKind,
     plugin::{PacketAcked, TransportPlugin},
     prelude::*,
 };
 use std::time::Duration;
+/// How long a late acknowledgement still counts. Longer than any round trip worth playing on.
+const ACK_MEMORY: Duration = Duration::from_secs(5);
+/// Round trips measured on acknowledged packets.
+#[derive(Resource)]
+struct RoundTrip {
+    last: Duration,
+    best: Duration,
+}
+/// Limits how much of a file is on its way at once. The transport sends whatever it is given,
+/// so without this a BOT fills the queue of a slow connection, looks lost, and is repeated.
+struct BulkPace {
+    in_flight: usize,
+    window: usize,
+}
+impl BulkPace {
+    /// The least still moves a BOT when the route has become slower than its best round trip.
+    const WINDOWS: std::ops::RangeInclusive<usize> = 16..=512;
+    /// Files may lengthen the round trip by this much. Anything more is a growing queue.
+    const QUEUE: Duration = Duration::from_millis(150);
+    fn acknowledged(&mut self, count: usize, trip: &RoundTrip) {
+        self.in_flight = self.in_flight.saturating_sub(count);
+        self.window = if trip.last > trip.best + Self::QUEUE {
+            self.window.saturating_sub(count.div_ceil(4))
+        } else {
+            self.window + count
+        }
+        .clamp(*Self::WINDOWS.start(), *Self::WINDOWS.end());
+    }
+}
 pub struct InputLane;
 pub struct SnapshotLane;
 pub struct EventLane;
@@ -30,6 +60,7 @@ pub struct LinkEndpoint {
     pub received_bytes: u64,
     pub bulk_received: Vec<Vec<u8>>,
     pub rejected: u64,
+    pace: BulkPace,
 }
 impl LinkEndpoint {
     pub fn new(local: PeerId, remote: PeerId, session: SessionId) -> Self {
@@ -39,18 +70,28 @@ impl LinkEndpoint {
         let mut app = App::new();
         app.init_resource::<Time<Real>>()
             .init_resource::<LocalTimeline>()
+            .insert_resource(RoundTrip {
+                last: Duration::ZERO,
+                best: Duration::MAX,
+            })
             .add_plugins(TransportPlugin);
-        app.add_observer(|ack: On<PacketAcked>, mut links: Query<&mut Link>| {
-            if let Ok(mut link) = links.get_mut(ack.entity) {
-                let sample = ack
-                    .rtt_sample
-                    .clamp(Duration::from_millis(1), Duration::from_secs(2));
-                let old = link.stats.rtt;
-                link.stats.rtt = old.mul_f32(0.875) + sample.mul_f32(0.125);
-                link.stats.jitter =
-                    link.stats.jitter.mul_f32(0.75) + old.abs_diff(sample).mul_f32(0.25);
-            }
-        });
+        app.add_observer(
+            |ack: On<PacketAcked>, mut links: Query<&mut Link>, mut trip: ResMut<RoundTrip>| {
+                trip.last = ack.rtt_sample;
+                trip.best = trip.best.min(ack.rtt_sample);
+                if let Ok(mut link) = links.get_mut(ack.entity) {
+                    let sample = ack
+                        .rtt_sample
+                        .clamp(Duration::from_millis(1), Duration::from_secs(2));
+                    let old = link.stats.rtt;
+                    // A longer round trip counts at once: packets waiting in a queue are not
+                    // lost, and repeating them makes the queue longer.
+                    link.stats.rtt = sample.max(old.mul_f32(0.875) + sample.mul_f32(0.125));
+                    link.stats.jitter =
+                        link.stats.jitter.mul_f32(0.75) + old.abs_diff(sample).mul_f32(0.25);
+                }
+            },
+        );
         app.add_channel::<InputLane>(ChannelSettings {
             mode: ChannelMode::UnorderedUnreliable,
             priority: 10.,
@@ -79,7 +120,14 @@ impl LinkEndpoint {
         });
         app.finish();
         app.cleanup();
-        let mut transport = Transport::default();
+        // By default a sent packet is forgotten after 1.5 estimated round trips. When the real
+        // one is longer, its acknowledgement then counts for nothing: the estimate never grows
+        // and reliable messages repeat forever.
+        let mut transport = Transport::default().with_packet_nack_settings(PacketNackSettings {
+            minimum_timeout: ACK_MEMORY,
+            maximum_timeout: ACK_MEMORY,
+            ..Default::default()
+        });
         let registry = app.world().resource::<ChannelRegistry>();
         for channel in 0..4 {
             match channel {
@@ -115,6 +163,10 @@ impl LinkEndpoint {
             received_bytes: 0,
             bulk_received: vec![],
             rejected: 0,
+            pace: BulkPace {
+                in_flight: 0,
+                window: *BulkPace::WINDOWS.start(),
+            },
         }
     }
     pub fn send(&mut self, message: &Message) -> Result<()> {
@@ -128,6 +180,10 @@ impl LinkEndpoint {
         }
         .map_err(|_| Error::Limit)
     }
+    /// Whether another bulk message can go out now. Senders wait for this before `send_bulk`.
+    pub fn bulk_ready(&self) -> bool {
+        self.pace.in_flight < self.pace.window
+    }
     pub fn send_bulk(&mut self, bytes: Vec<u8>) -> Result<()> {
         if bytes.len() > 1024 {
             return Err(Error::Limit);
@@ -137,7 +193,9 @@ impl LinkEndpoint {
             .get::<Transport>(self.entity)
             .unwrap()
             .send::<BulkLane>(bytes.into())
-            .map_err(|_| Error::Limit)
+            .map_err(|_| Error::Limit)?;
+        self.pace.in_flight += 1;
+        Ok(())
     }
     pub fn update(
         &mut self,
@@ -196,11 +254,18 @@ impl LinkEndpoint {
                 },
             )?;
         }
+        let bulk_kind = ChannelKind::of::<BulkLane>();
+        let transport = self.app.world().get::<Transport>(self.entity).unwrap();
+        let confirmed = transport.channel_send(bulk_kind).unwrap().message_acks();
+        if !confirmed.is_empty() {
+            let trip = self.app.world().resource::<RoundTrip>();
+            self.pace.acknowledged(confirmed.len(), trip);
+        }
         let bulk = *self
             .app
             .world()
             .resource::<ChannelRegistry>()
-            .get_net_from_kind(&lightyear_transport::channel::ChannelKind::of::<BulkLane>())
+            .get_net_from_kind(&bulk_kind)
             .unwrap();
         let mut t = self
             .app
