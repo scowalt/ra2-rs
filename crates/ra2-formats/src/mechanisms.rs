@@ -1,6 +1,6 @@
 //! RA2 body/constraint/CFZ conventions -> backend-independent articulated rig.
 use crate::{assembly::ResolvedComponent, components::ComponentDefinition};
-use arena_core::{mechanism::*, robot::*, *};
+use arena_core::{device::*, mechanism::*, robot::*, *};
 use std::collections::BTreeMap;
 fn numbers(s: &str) -> Vec<f32> {
     s.split([',', ' '])
@@ -15,6 +15,73 @@ fn key(s: &str) -> String {
 }
 fn id(a: &Attachment) -> Option<u32> {
     a.properties.get("id")?.parse().ok()
+}
+fn bounds(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
+    points.fold(None, |range, p| {
+        Some(range.map_or((p, p), |(min, max): (Vec3, Vec3)| (min.min(p), max.max(p))))
+    })
+}
+/// Flames, shots and magnetism leave along the part's own forward axis, from the
+/// middle of its front face. A hovercraft engine blows out of its underside.
+fn device(
+    component: usize,
+    kind: DeviceKind,
+    model: &Model,
+    definition: &ComponentDefinition,
+    frame: Mat4,
+    body: usize,
+) -> Option<RigDevice> {
+    let visible = || {
+        model
+            .objects
+            .iter()
+            .filter(|o| o.visible)
+            .flat_map(|o| o.positions())
+    };
+    let (min, max) = bounds(visible())?;
+    let (low, high) = bounds(visible().filter(|p| p.z > max.z - 0.02))?;
+    let mut outlet = if kind == DeviceKind::Hovercraft {
+        Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5)
+    } else {
+        (low + high) * 0.5
+    };
+    let mut ball = None;
+    if kind == DeviceKind::Cannon {
+        for body in model
+            .all_bodies()
+            .into_iter()
+            .filter(|b| b.disabled && b.mass > 0.)
+        {
+            let object = [&body.proxy, &body.name].into_iter().find_map(|name| {
+                model
+                    .objects
+                    .iter()
+                    .find(|o| o.name.eq_ignore_ascii_case(name))
+            });
+            if let Some((min, max)) = object.and_then(|o| bounds(o.positions())) {
+                outlet = (min + max) * 0.5;
+                ball = Some(Ball {
+                    radius: ((max - min).max_element() * 0.5).clamp(0.02, 0.5),
+                    mass: body.mass,
+                });
+                break;
+            }
+        }
+    }
+    let number = |key| scalar(definition, key);
+    Some(RigDevice {
+        component,
+        body,
+        kind,
+        outlet: frame.transform_point3(outlet),
+        axis: frame.transform_vector3(Vec3::Z).normalize_or(Vec3::Z),
+        up: frame.transform_vector3(Vec3::Y).normalize_or(Vec3::Y),
+        half_face: (high.y - low.y) * 0.5,
+        electricity: (-number("elecmaxinoutrate")).max(0.),
+        air: (-number("airmaxinoutrate")).max(0.),
+        power: number("power").max(0.),
+        ball,
+    })
 }
 
 pub fn build(
@@ -344,6 +411,12 @@ pub fn build(
         rig.pneumatic.capacity += scalar(d, "airtotal").max(0.0);
         rig.pneumatic.max_rate += scalar(d, "airmaxinoutrate").max(0.0);
         rig.control_board |= robot.components[i].class == "ControlBoard";
+        if let Some(kind) = DeviceKind::of(&robot.components[i].class) {
+            let body = rig.component_bodies[i];
+            let frame = rig.bodies[body].frame.inverse() * assembly.parts[i].transform;
+            rig.devices
+                .extend(device(i, kind, &models[i].model, d, frame, body));
+        }
     }
     // Split existing hub/wheel mass across the two hinge bodies. A nearly
     // massless knuckle makes an impulse solver ill-conditioned; preserve the
@@ -366,4 +439,101 @@ pub fn build(
     rig.electrical.refill();
     rig.pneumatic.refill();
     Ok(rig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn cube(name: &str, visible: bool, min: Vec3, max: Vec3) -> Object {
+        Object {
+            name: name.into(),
+            visible,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: (0..8)
+                .map(|i| {
+                    Vec3::from_array(std::array::from_fn(|a| {
+                        let corner = if i & (1 << a) == 0 { min } else { max };
+                        corner[a]
+                    }))
+                })
+                .collect(),
+            faces: vec![],
+            material: 0,
+            uv_channels: Default::default(),
+        }
+    }
+    fn body(name: &str, mass: f32, disabled: bool) -> Body {
+        Body {
+            name: name.into(),
+            transform: Mat4::IDENTITY,
+            mass,
+            geometry: CollisionGeometry::Convex,
+            proxy: String::new(),
+            display_proxy: String::new(),
+            use_display_proxy: false,
+            disabled,
+            initially_sleeping: false,
+            friction: 0.,
+            restitution: 0.,
+            children: vec![],
+        }
+    }
+    fn part(ball: bool) -> Model {
+        let mut model = Model {
+            objects: vec![
+                cube("base", true, Vec3::splat(-0.2), Vec3::splat(0.2)),
+                // A narrow barrel above the base reaches further forward.
+                cube(
+                    "tube",
+                    true,
+                    Vec3::new(-0.05, 0.2, 0.),
+                    Vec3::new(0.05, 0.3, 0.8),
+                ),
+            ],
+            bodies: vec![body("base", 10., false)],
+            ..Default::default()
+        };
+        if ball {
+            let (min, max) = (Vec3::new(-0.1, 0.15, 0.8), Vec3::new(0.1, 0.35, 1.));
+            model.objects.push(cube("ball", false, min, max));
+            model.bodies.push(body("ball", 25., true));
+        }
+        model
+    }
+    #[test]
+    fn devices_get_their_outlet_ball_and_rates_from_the_model_and_definition() {
+        let d =
+            ComponentDefinition::parse("power = 14\nairmaxinoutrate = -100\nelecmaxinoutrate = 50");
+        let turn =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(std::f32::consts::PI), Vec3::X);
+        let flame = device(3, DeviceKind::Flamethrower, &part(false), &d, turn, 2).unwrap();
+        assert!(flame.outlet.abs_diff_eq(Vec3::new(1., 0.25, -0.8), 1e-5));
+        assert!(flame.axis.abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert_eq!((flame.component, flame.body), (3, 2));
+        assert_eq!((flame.air, flame.electricity, flame.power), (100., 0., 14.));
+        assert_eq!(flame.ball, None);
+        assert!((flame.half_face - 0.05).abs() < 1e-5);
+        let cannon = |m: &Model| device(3, DeviceKind::Cannon, m, &d, Mat4::IDENTITY, 0).unwrap();
+        let armed = cannon(&part(true));
+        assert!(armed.outlet.abs_diff_eq(Vec3::new(0., 0.25, 0.9), 1e-5));
+        let ball = armed.ball.unwrap();
+        assert!((ball.radius - 0.1).abs() < 1e-5 && ball.mass == 25.);
+        assert_eq!(
+            cannon(&part(false)).ball,
+            None,
+            "a sound chip shoots nothing"
+        );
+        let engine = device(
+            3,
+            DeviceKind::Hovercraft,
+            &part(false),
+            &d,
+            Mat4::IDENTITY,
+            0,
+        );
+        assert_eq!(engine.unwrap().outlet.y, -0.2);
+        let empty = Model::default();
+        assert!(device(3, DeviceKind::Magnet, &empty, &d, Mat4::IDENTITY, 0).is_none());
+    }
 }

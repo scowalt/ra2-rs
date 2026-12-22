@@ -1,5 +1,9 @@
 //! Live robot state. Editing documents and saved BOT data never carry simulation state.
-use crate::{JointKind, Mat4, Quat, Vec3, robot::RobotDefinition};
+use crate::{
+    JointKind, Mat4, Quat, Vec3,
+    device::{DeviceKind, RigDevice},
+    robot::RobotDefinition,
+};
 
 #[derive(Clone, Debug)]
 pub struct RigBody {
@@ -59,6 +63,7 @@ pub struct Rig {
     /// For each component, the rigid body owning each model object.
     pub objects: Vec<Vec<usize>>,
     pub joints: Vec<RigJoint>,
+    pub devices: Vec<RigDevice>,
     pub electrical: Reservoir,
     pub pneumatic: Reservoir,
     pub control_board: bool,
@@ -120,6 +125,45 @@ pub struct Command {
     pub drive: f32,
     pub steer: f32,
     pub fire: bool,
+}
+impl Command {
+    /// Adds what one native wiring action asks for. `edge` marks the press itself.
+    /// Parts that work while held also get the level: a command is replicated as
+    /// three numbers, so held parts share `drive` with the motors.
+    pub fn apply(&mut self, class: &str, action: &str, value: f32, edge: bool) {
+        let held = DeviceKind::of(class).is_some_and(DeviceKind::held);
+        match action {
+            "Spin Clockwise" | "On Clockwise" | "On/Off Clockwise" | "Forward" | "Extend" => {
+                self.drive += value
+            }
+            "Spin Counter-clockwise"
+            | "On Counter-clockwise"
+            | "On/Off Counter-clockwise"
+            | "Backward"
+            | "Retract" => self.drive -= value,
+            "Left" => self.steer += value,
+            "Right" => self.steer -= value,
+            "Fire" | "Activate" if held => self.drive += value,
+            "Fire burst" if held => {
+                self.drive += value;
+                self.fire |= edge;
+            }
+            "Fire" | "Activate" => self.fire |= edge,
+            _ => (),
+        }
+    }
+    pub fn limit(&mut self) {
+        self.drive = self.drive.clamp(-1.0, 1.0);
+        self.steer = self.steer.clamp(-1.0, 1.0);
+    }
+    /// A control held by hand and one pressed by a SmartZone add up.
+    pub fn merge(mut self, other: Self) -> Self {
+        self.drive += other.drive;
+        self.steer += other.steer;
+        self.fire |= other.fire;
+        self.limit();
+        self
+    }
 }
 #[derive(Default, Clone)]
 pub struct Controls {
@@ -297,24 +341,10 @@ impl Controls {
                 }
                 value = f32::from(self.toggles[i]);
             }
-            match b.action.as_str() {
-                "Spin Clockwise" | "On Clockwise" | "On/Off Clockwise" | "Forward" | "Extend" => {
-                    command.drive += value
-                }
-                "Spin Counter-clockwise"
-                | "On Counter-clockwise"
-                | "On/Off Counter-clockwise"
-                | "Backward"
-                | "Retract" => command.drive -= value,
-                "Left" => command.steer += value,
-                "Right" => command.steer -= value,
-                "Fire" | "Activate" => command.fire |= edge,
-                _ => (),
-            }
+            command.apply(&robot.components[b.component].class, &b.action, value, edge);
         }
         for c in &mut result {
-            c.drive = c.drive.clamp(-1.0, 1.0);
-            c.steer = c.steer.clamp(-1.0, 1.0);
+            c.limit();
         }
         result
     }
@@ -491,6 +521,65 @@ mod tests {
         assert_eq!(c.evaluate(&r, &[vec![1.0, 0.0]])[0].drive, 1.0);
         c.evaluate(&r, &[vec![0.0, 0.0]]);
         assert_eq!(c.evaluate(&r, &[vec![1.0, 0.0]])[0].drive, 0.0);
+    }
+    #[test]
+    fn held_devices_follow_the_level_and_a_burst_also_gets_the_press() {
+        use crate::robot::{ControlBinding, Controller, RobotComponent};
+        let mut r = crate::editor::Workshop::new().robot;
+        r.controllers.push(Controller {
+            name: "Fire".into(),
+            position: [0, 0],
+            kind: 1,
+            keys: vec![vec![]],
+        });
+        let cases = [
+            ("Flamethrower", "Fire", 0.6, false),
+            ("Flamethrower", "Fire burst", 0.6, true),
+            ("Magnet", "Activate", 0.6, false),
+            ("Magnet", "Fire", 0.6, false),
+            // Every other class keeps the press alone.
+            ("Cannon", "Fire", 0., true),
+            ("BurstMotor", "Fire", 0., true),
+            ("BurstMotor", "Fire burst", 0., false),
+            ("SpinMotor", "Activate", 0., true),
+        ];
+        for (class, action, _, _) in cases {
+            r.bindings.push(ControlBinding {
+                component: r.components.len(),
+                action: action.into(),
+                controller: [0, 0],
+                key: 0,
+            });
+            r.components.push(RobotComponent {
+                parent: Some(0),
+                parent_mount: 0,
+                own_mount: 0,
+                mounting: Default::default(),
+                class: class.into(),
+                definition: String::new(),
+                settings: Default::default(),
+            });
+        }
+        let first = r.components.len() - cases.len();
+        let mut c = Controls::default();
+        let pressed = c.evaluate(&r, &[vec![0.6]]);
+        let kept = c.evaluate(&r, &[vec![0.6]]);
+        for (i, (class, action, drive, fire)) in cases.into_iter().enumerate() {
+            let command = pressed[first + i];
+            assert_eq!(
+                (command.drive, command.fire),
+                (drive, fire),
+                "{class} {action}"
+            );
+            assert_eq!(kept[first + i].drive, drive, "{class} {action} held");
+            assert!(!kept[first + i].fire, "{class} {action} repeats");
+        }
+        assert!(c.evaluate(&r, &[vec![0.]]).iter().all(|c| c.drive == 0.));
+        // A latched switch keeps a held device on after release.
+        r.controllers[0].kind = 2;
+        let mut c = Controls::default();
+        c.evaluate(&r, &[vec![1.]]);
+        assert_eq!(c.evaluate(&r, &[vec![0.]])[first + 2].drive, 1.);
     }
     #[test]
     fn native_on_actions_run_only_while_the_button_is_held() {
