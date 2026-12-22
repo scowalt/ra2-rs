@@ -5,6 +5,7 @@ use crate::{
     textures::{MAX_ROBOT_TEXTURES, TextureRef},
     *,
 };
+pub use arena_core::effects::{MAX_STRIKES, Strike};
 use serde::{Deserialize, Serialize};
 pub const GAME_PORT: u16 = 27666;
 pub const DISCOVERY_PORT: u16 = 27667;
@@ -156,6 +157,12 @@ pub enum Control {
         slot: u8,
         how: Departure,
     },
+    // Appended without a PROTOCOL bump: Hello and Reject keep their encoding, so an older
+    // build is refused by the manifest's build hash instead of timing out.
+    Strikes {
+        epoch: u64,
+        strikes: Vec<(u8, Strike)>,
+    },
 }
 /// How a player other than the host stopped taking part in the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +200,12 @@ impl Control {
                     || events
                         .iter()
                         .any(|(p, v)| p.len() > 256 || v.iter().any(|n| !n.is_finite())) =>
+            {
+                return Err(Error::Limit);
+            }
+            Self::Strikes { strikes, .. }
+                if strikes.len() > MAX_STRIKES
+                    || strikes.iter().any(|(slot, s)| *slot >= 4 || !s.valid()) =>
             {
                 return Err(Error::Limit);
             }
@@ -471,4 +484,44 @@ pub struct Skin {
     pub slot: u8,
     pub revision: u64,
     pub positions: Vec<[f32; 3]>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn strike() -> Strike {
+        Strike {
+            component: 3,
+            body: 1,
+            point: arena_core::Vec3::new(0.25, 0.5, -1.),
+            outward: arena_core::Vec3::X,
+            hp: 42.,
+            sparks: true,
+            debris: arena_core::effects::Debris::Rubber,
+            mark: Some(arena_core::effects::Mark::Slash),
+            broke: true,
+        }
+    }
+    #[test]
+    fn strikes_round_trip_within_their_limits() {
+        let message = Control::Strikes {
+            epoch: 7,
+            strikes: vec![(1, strike()); MAX_STRIKES],
+        };
+        message.validate().unwrap();
+        let bytes = encode(&message).unwrap();
+        assert_eq!(decode::<Control>(&bytes).unwrap(), message);
+        assert!(decode::<Control>(&bytes[..bytes.len() - 1]).is_err());
+        let unusable = Strike {
+            hp: f32::NAN,
+            ..strike()
+        };
+        for strikes in [
+            vec![(0, strike()); MAX_STRIKES + 1],
+            vec![(4, strike())],
+            vec![(0, unusable)],
+        ] {
+            assert!(Control::Strikes { epoch: 7, strikes }.validate().is_err());
+        }
+    }
 }
