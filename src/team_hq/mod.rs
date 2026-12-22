@@ -753,7 +753,9 @@ fn sync(
         ui.images
             .insert("hq logo img".into(), normalize(&team.logo()));
         let panel = ["hq_robots", "hq_league", "hq_events", "hq_history"][hq.tab];
-        if let Ok(w) = assets.widget(&format!("teamhq/{panel}.gib")) {
+        if let Ok(mut w) = assets.widget(&format!("teamhq/{panel}.gib")) {
+            // The original leaves this title no room for "SEMI-PROFESSIONAL LEAGUE STANDINGS".
+            legacy_ui::widgets::patch(Arc::make_mut(&mut w), "title group", "Size", "320 0 0.34 1");
             ui.slots.insert("hq content group".into(), w);
         }
         for (i, name) in [
