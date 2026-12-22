@@ -711,9 +711,77 @@ pub(crate) fn angular_dashpots(report: &ImportReport) -> Result<Vec<crate::scene
     Ok(out)
 }
 
+pub(crate) fn omni_lights(report: &ImportReport) -> Result<Vec<crate::scene::OmniLight>> {
+    let mut out = vec![];
+    for extension in report.extensions.iter().filter(|e| e.node_type == 5) {
+        let mut reader = Reader {
+            bytes: &extension.bytes,
+            pos: 0,
+            context: "light".into(),
+            report: ImportReport::default(),
+        };
+        reader.chunk(5)?;
+        reader.string()?;
+        let position = reader.tm()?.w_axis.truncate();
+        if !reader.string()?.is_empty() {
+            continue; // Only spot and directional lights have a target.
+        }
+        let (kind, _shadows, lit) = (reader.u32()?, reader.u32()?, reader.u32()? != 0);
+        let rgb = reader.take(4)?;
+        let color = [rgb[0], rgb[1], rgb[2]].map(|c| c as f32 / 255.);
+        let intensity = reader.f32()?;
+        if kind == 0 && lit {
+            out.push(crate::scene::OmniLight {
+                position,
+                color,
+                intensity,
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn light(kind: u32, lit: u32) -> SourceExtension {
+        let mut bytes = vec![];
+        let mut words = |values: &[u32]| {
+            for v in values {
+                bytes.extend(v.to_le_bytes());
+            }
+        };
+        let name = [4, u32::from_le_bytes(*b"Key\0")];
+        words(&[5, 2, 0]);
+        words(&name);
+        words(&[17, 2, 0]);
+        words(&name);
+        words(&[1., 0., 0., 0., 1., 0., 0., 0., 1., 3., 7., -9.].map(f32::to_bits));
+        words(&[0, kind, 0, lit]);
+        words(&[u32::from_le_bytes([255, 51, 0, 0]), 0.8f32.to_bits()]);
+        SourceExtension {
+            node_type: 5,
+            offset: 0,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn only_lit_omni_lights_are_read_in_right_handed_space() {
+        let report = ImportReport {
+            extensions: vec![light(0, 1), light(0, 0), light(1, 1)],
+            ..Default::default()
+        };
+        assert_eq!(
+            omni_lights(&report).unwrap(),
+            [crate::scene::OmniLight {
+                position: Vec3::new(3., 7., 9.),
+                color: [1., 0.2, 0.],
+                intensity: 0.8,
+            }]
+        );
+    }
 
     #[test]
     fn winding_repair_keeps_normals_and_both_uv_sets_on_their_vertices() {

@@ -205,7 +205,7 @@ impl Introduction {
         result
     }
 }
-fn rotation(text: &str) -> Result<Quat, String> {
+pub(super) fn rotation(text: &str) -> Result<Quat, String> {
     let v = arguments(text.trim().trim_start_matches('(').trim_end_matches(')'));
     if v.len() != 2 {
         return Err("Invalid native camera rotation".into());
