@@ -14,6 +14,7 @@
 
 use arena_core::{
     Vec3,
+    device::DeviceKind,
     mechanism::{ActuatorKind, Command, Controls, Rig},
     robot::RobotDefinition,
 };
@@ -41,10 +42,14 @@ pub struct WiringAnalysis {
     robot: RobotDefinition,
     wheels: Vec<Wheel>,
     steering: Vec<(usize, f32)>,
+    /// Hovercraft engines: forward and turn are direct commands.
+    hovers: Vec<usize>,
     weapons: Vec<usize>,
     slots: Vec<(usize, usize)>,
     reload_ticks: Vec<u32>,
     continuous: Vec<bool>,
+    /// Weapons that work while their control is held (flamethrower, magnet).
+    held: Vec<bool>,
     side_scale: f32,
 }
 
@@ -128,13 +133,31 @@ impl WiringAnalysis {
         // Cannon and other directly controlled components need not have a joint.
         for binding in &robot.bindings {
             if let Some(part) = robot.components.get(binding.component)
-                && matches!(binding.action.as_str(), "Fire" | "Activate")
+                && matches!(binding.action.as_str(), "Fire" | "Fire burst" | "Activate")
                 && !part.class.eq_ignore_ascii_case("Wheel")
+                // Wiring on a zone is an output of the zone, not a weapon to fire.
+                && !part.class.eq_ignore_ascii_case("SmartZone")
                 && !weapons.contains(&binding.component)
             {
                 weapons.push(binding.component);
             }
         }
+        for cannon in rig.devices.iter().filter(|d| d.kind == DeviceKind::Cannon) {
+            // A press before the chamber is full is lost, so leave a margin.
+            reload_ticks[cannon.component] =
+                (arena_core::device::CANNON_RECHARGE * CONTROL_HZ * 1.25) as u32;
+        }
+        let hovers = rig
+            .devices
+            .iter()
+            .filter(|d| d.kind == DeviceKind::Hovercraft)
+            .map(|d| d.component)
+            .collect();
+        let held = robot
+            .components
+            .iter()
+            .map(|c| DeviceKind::of(&c.class).is_some_and(DeviceKind::held))
+            .collect();
         let mut slots = Vec::new();
         for b in &robot.bindings {
             if b.component >= robot.components.len() {
@@ -155,10 +178,12 @@ impl WiringAnalysis {
             robot: robot.clone(),
             wheels,
             steering,
+            hovers,
             weapons,
             slots,
             reload_ticks,
             continuous,
+            held,
             side_scale,
         }
     }
@@ -305,7 +330,17 @@ impl AiControls {
             desired[i].steer = turn * sign;
             weights[i] = 1.0;
         }
+        for &i in &self.analysis.hovers {
+            desired[i].drive = forward;
+            desired[i].steer = turn;
+            weights[i] = 1.0;
+        }
         for &i in &self.analysis.weapons {
+            if self.analysis.held[i] {
+                desired[i].drive = f32::from(intent.fire);
+                weights[i] = 0.6;
+                continue;
+            }
             let active = if self.analysis.continuous[i] {
                 spin_up
             } else {
@@ -350,7 +385,7 @@ impl AiControls {
             for &(ci, key) in &self.analysis.slots {
                 let original = samples[ci][key];
                 let mut best = original;
-                let mut best_score = score(&self.controls, robot, &samples, &desired, &weights);
+                let mut best_score = self.score(&samples, &desired, &weights);
                 let analog = robot.controllers[ci].kind != 2;
                 let levels = [
                     0.0,
@@ -365,7 +400,7 @@ impl AiControls {
                         continue;
                     }
                     samples[ci][key] = level;
-                    let s = score(&self.controls, robot, &samples, &desired, &weights);
+                    let s = self.score(&samples, &desired, &weights);
                     if s + 1e-5 < best_score {
                         best_score = s;
                         best = level;
@@ -400,6 +435,27 @@ impl AiControls {
         };
         samples
     }
+
+    fn score(&self, samples: &[Vec<f32>], desired: &[Command], weights: &[f32]) -> f32 {
+        let actual = self
+            .controls
+            .clone()
+            .evaluate(&self.analysis.robot, samples);
+        actual
+            .iter()
+            .zip(desired)
+            .zip(weights)
+            .zip(&self.analysis.held)
+            .map(|(((a, d), w), held)| {
+                let drive = a.drive - d.drive;
+                let steer = a.steer - d.steer;
+                // A held weapon follows the level; the press itself means nothing.
+                let fire = f32::from(a.fire != d.fire && !held);
+                w * (drive * drive + steer * steer + fire * 2.0)
+            })
+            .sum::<f32>()
+            + samples.iter().flatten().sum::<f32>() * 0.0001
+    }
 }
 
 fn finite_unit(value: f32) -> f32 {
@@ -408,28 +464,6 @@ fn finite_unit(value: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-fn score(
-    controls: &Controls,
-    robot: &RobotDefinition,
-    samples: &[Vec<f32>],
-    desired: &[Command],
-    weights: &[f32],
-) -> f32 {
-    let actual = controls.clone().evaluate(robot, samples);
-    actual
-        .iter()
-        .zip(desired)
-        .zip(weights)
-        .map(|((a, d), w)| {
-            let drive = a.drive - d.drive;
-            let steer = a.steer - d.steer;
-            let fire = f32::from(a.fire != d.fire);
-            w * (drive * drive + steer * steer + fire * 2.0)
-        })
-        .sum::<f32>()
-        + samples.iter().flatten().sum::<f32>() * 0.0001
 }
 
 #[cfg(test)]
@@ -802,6 +836,88 @@ mod tests {
         assert_eq!(commands[i].steer, -1.0);
     }
 
+    #[test]
+    fn hovercraft_moves_and_a_held_weapon_is_not_blipped() {
+        use arena_core::device::RigDevice;
+        for (kind, action) in [(1, "Fire"), (4, "Fire burst"), (2, "Fire burst")] {
+            let mut r = arena_core::editor::Workshop::new().robot;
+            let first = r.components.len();
+            r.components.extend([
+                component("Hovercraft"),
+                component("Flamethrower"),
+                component("SmartZone"),
+            ]);
+            r.controllers = [(1, 2), (1, 2), (kind, 1)]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (kind, keys))| Controller {
+                    name: String::new(),
+                    position: [i as i32, 0],
+                    kind,
+                    keys: vec![vec![]; keys],
+                })
+                .collect();
+            for (part, c, key, action) in [
+                (first, 0, 0, "Forward"),
+                (first, 0, 1, "Backward"),
+                (first, 1, 0, "Left"),
+                (first, 1, 1, "Right"),
+                (first + 1, 2, 0, action),
+                (first + 2, 2, 0, "Activate"),
+            ] {
+                r.bindings.push(ControlBinding {
+                    component: part,
+                    controller: [c, 0],
+                    key,
+                    action: action.into(),
+                });
+            }
+            let rig = Rig {
+                devices: vec![RigDevice {
+                    component: first,
+                    body: 0,
+                    kind: DeviceKind::Hovercraft,
+                    outlet: Vec3::ZERO,
+                    axis: Vec3::Z,
+                    up: Vec3::Y,
+                    half_face: 0.,
+                    electricity: 0.,
+                    air: 20.,
+                    power: 14.,
+                    ball: None,
+                }],
+                ..Default::default()
+            };
+            let analysis = WiringAnalysis::new(&r, &rig);
+            assert_eq!(analysis.weapons(), &[first + 1], "a zone is not a weapon");
+            let mut ai = AiControls::new(analysis);
+            let mut native = Controls::default();
+            for (forward, turn) in [(1., 0.), (-0.5, 0.), (0., 1.), (0.5, -1.)] {
+                let out = native.evaluate(
+                    &r,
+                    &ai.samples(Intent {
+                        forward,
+                        turn,
+                        fire: false,
+                    }),
+                );
+                assert_eq!((out[first].drive, out[first].steer), (forward, turn));
+                assert_eq!(out[first + 1].drive, 0.);
+            }
+            for _ in 0..400 {
+                let out = native.evaluate(
+                    &r,
+                    &ai.samples(Intent {
+                        fire: true,
+                        ..Default::default()
+                    }),
+                );
+                assert_eq!(out[first + 1].drive, 1., "{action} on control {kind}");
+            }
+            let out = native.evaluate(&r, &ai.samples(Intent::default()));
+            assert_eq!(out[first + 1].drive, 0.);
+        }
+    }
     #[test]
     fn steady_inputs_use_cache_and_still_allow_switch_changes() {
         let (mut r, rig) = fixture();
