@@ -301,7 +301,7 @@ fn knock_out_opponents() -> Action {
     Arc::new(|w| {
         let mut s = w.resource_mut::<Session>();
         for robot in s.robots.iter_mut().skip(1) {
-            robot.damage.pending.push((0, 100_000., Vec3::ZERO));
+            robot.damage.pending.push((0, 100_000., Vec3::ZERO, None));
         }
     })
 }
@@ -717,7 +717,10 @@ fn script() -> Vec<Step> {
         None,
         Arc::new(|w| {
             let mut s = w.resource_mut::<Session>();
-            s.robots[0].damage.pending.push((0, 100_000., Vec3::ZERO));
+            s.robots[0]
+                .damage
+                .pending
+                .push((0, 100_000., Vec3::ZERO, None));
         }),
     ));
     s.extend(look("19-match-lost"));

@@ -1,6 +1,6 @@
 //! Native PCM cues and bounded spatial voices. Files are decoded only when used.
 use super::*;
-use arena_core::mechanism::ActuatorKind;
+use arena_core::{device::DeviceKind, mechanism::ActuatorKind};
 use bevy::audio::{SpatialScale, Volume};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) const VOICE_VOLUME: f32 = 0.7;
@@ -199,11 +199,7 @@ fn play(
                 .map_or(Vec3::ZERO, |p| p.translation);
             let key = (robot.id, joint.component);
             let state = &robot.states[j];
-            let command = robot
-                .commands
-                .get(joint.component)
-                .copied()
-                .unwrap_or_default();
+            let command = robot.command(joint.component);
             let burst = matches!(joint.kind, ActuatorKind::Burst | ActuatorKind::BurstPiston);
             let active = if burst {
                 state.burst_time > 0.
@@ -227,6 +223,44 @@ fn play(
                         events.push((asset.definition.value("firesound").into(), position));
                     }
                 }
+            }
+        }
+    }
+    let host = !session.network || session.authority;
+    for robot in session.robots.iter_mut().filter(|r| running && r.running) {
+        let (Some(rig), Some(document)) = (&robot.rig, &robot.document) else {
+            continue;
+        };
+        for (spec, device) in rig.devices.iter().zip(&mut robot.devices) {
+            let thuds = std::mem::take(&mut device.thuds);
+            let shots = std::mem::take(&mut device.shots);
+            let sound = document
+                .components
+                .get(spec.component)
+                .and_then(|c| {
+                    catalog
+                        .components
+                        .get(&ra2_formats::components::normalize(&c.definition))
+                })
+                .map_or("", |a| a.definition.value("firesound"));
+            let position = robot
+                .bodies
+                .get(spec.body)
+                .and_then(|e| poses.get(*e).ok())
+                .map_or(Vec3::ZERO, |p| p.transform_point(spec.outlet));
+            if spec.kind != DeviceKind::Cannon {
+                if device.shown > 0.01 && !sound.is_empty() {
+                    desired.insert((robot.id, spec.component), (sound.into(), position));
+                }
+            } else if host {
+                if !sound.is_empty() {
+                    events.extend((0..shots).map(|_| (sound.to_string(), position)));
+                }
+                events.extend(
+                    thuds
+                        .into_iter()
+                        .map(|p| ("Sounds/cannon_ball.wav".into(), p)),
+                );
             }
         }
     }

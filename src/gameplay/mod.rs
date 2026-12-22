@@ -1,11 +1,14 @@
 //! Shared articulated robot runtime used by the workshop and Exhibition.
 pub(crate) mod camera;
 pub(crate) mod damage;
+pub(crate) mod device_effects;
+pub(crate) mod devices;
 pub(crate) mod drive;
 #[cfg(test)]
 mod internal_tests;
 pub(crate) mod mass;
 pub(crate) mod numbers;
+pub(crate) mod smart_zones;
 pub(crate) mod spawn;
 pub(crate) mod surface;
 pub(crate) mod tyres;
@@ -25,8 +28,14 @@ pub(crate) struct RobotInstance {
     pub document: Option<RobotDefinition>,
     pub bodies: Vec<Entity>,
     pub controls: Controls,
+    /// From the player, the network or the computer driver.
     pub commands: Vec<Command>,
+    /// From occupied SmartZones; rebuilt every fixed step.
+    pub automatic: Vec<Command>,
     pub states: Vec<ActuatorState>,
+    /// In the order of `rig.devices`.
+    pub devices: Vec<devices::Device>,
+    pub zones: Vec<smart_zones::Zone>,
     pub active: bool,
     pub running: bool,
     pub damage: damage::State,
@@ -50,7 +59,10 @@ impl RobotInstance {
             bodies: vec![],
             controls: Controls::default(),
             commands: vec![],
+            automatic: vec![],
             states: vec![],
+            devices: vec![],
+            zones: vec![],
             active: false,
             running: false,
             damage: damage::State::default(),
@@ -77,6 +89,45 @@ impl RobotInstance {
         self.document = None;
         self.active = false;
         self.running = false;
+        self.devices.clear();
+        self.zones.clear();
+        self.automatic.clear();
+    }
+    /// What a component is told to do, by its driver and by SmartZones together.
+    pub fn command(&self, component: usize) -> Command {
+        let of = |list: &[Command]| list.get(component).copied().unwrap_or_default();
+        of(&self.commands).merge(of(&self.automatic))
+    }
+    /// On a client, prediction replaces the local robot's commands and knows nothing
+    /// of its zones. Keep what the host says about the parts that zones control.
+    pub fn show_zones(&mut self, local: bool) {
+        self.automatic.clear();
+        if !local || self.zones.is_empty() {
+            return;
+        }
+        self.automatic = self.commands.clone();
+        for (i, command) in self.automatic.iter_mut().enumerate() {
+            let pressed = self.zones.iter().any(|z| {
+                z.presses
+                    .get(i)
+                    .is_some_and(|c| c.fire || c.drive != 0. || c.steer != 0.)
+            });
+            if !pressed {
+                *command = Command::default();
+            }
+        }
+    }
+    /// A working control board in a living chassis.
+    pub fn controllable(&self) -> bool {
+        self.damage.health.operational(0)
+            && self.rig.as_ref().is_some_and(|r| r.control_board)
+            && self.document.as_ref().is_some_and(|robot| {
+                robot
+                    .components
+                    .iter()
+                    .enumerate()
+                    .any(|(i, c)| c.class == "ControlBoard" && self.damage.health.operational(i))
+            })
     }
 }
 /// Composition adapter; math and robot state do not depend on a workshop page.
@@ -104,9 +155,22 @@ impl Plugin for GameplayPlugin {
             .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
             .add_systems(
                 FixedUpdate,
-                (drive::motors, damage::capture, tyres::contacts)
+                (
+                    smart_zones::update.after(crate::multiplayer::world::controls),
+                    drive::motors,
+                    devices::fire,
+                    damage::capture,
+                    tyres::contacts,
+                    devices::forces,
+                )
                     .chain()
                     .before(PhysicsSet::SyncBackend),
+            )
+            .add_systems(
+                Update,
+                (device_effects::present, device_effects::animate)
+                    .chain()
+                    .after(crate::battle::Presentation),
             )
             .add_systems(FixedUpdate, damage::contacts.after(PhysicsSet::Writeback))
             .add_systems(

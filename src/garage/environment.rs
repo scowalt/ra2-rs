@@ -150,6 +150,12 @@ pub(crate) fn obstacles(
                 RapierContextEntityLink(garage.context),
             ))
             .id();
+        if path.eq_ignore_ascii_case(super::METAL_OBSTACLES) {
+            commands.entity(entity).insert((
+                crate::gameplay::devices::Magnetic,
+                ExternalImpulse::default(),
+            ));
+        }
         let visual = render::prepare_model(
             &display,
             &source,
