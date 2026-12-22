@@ -1,6 +1,7 @@
 mod battle;
 mod config;
 mod content;
+mod controls_reminder;
 mod damage;
 mod desktop;
 mod destruction;
@@ -160,6 +161,7 @@ pub fn run(options: Options) {
         garage::GaragePlugin,
         gameplay::GameplayPlugin,
         battle::BattlePlugin,
+        controls_reminder::ControlsReminderPlugin,
         multiplayer::MultiplayerPlugin,
         exhibition::ExhibitionPlugin,
         gamepad::GamepadPlugin,

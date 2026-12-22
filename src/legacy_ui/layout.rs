@@ -999,6 +999,27 @@ pub fn compose(assets: &LegacyAssets, state: &State, width: usize, height: usize
     }
     layout.frame
 }
+/// Draw a display-only window over a composed frame. It has its own names, and adds no
+/// hit regions, so the screen below keeps every click.
+pub fn overlay(frame: &mut Frame, assets: &LegacyAssets, state: &State) {
+    let Some(root) = &state.root else {
+        return;
+    };
+    let bounds = frame.pixels.bounds();
+    let mut layout = Layout {
+        assets,
+        state,
+        frame: Frame {
+            pixels: std::mem::replace(&mut frame.pixels, Pixels::blank(0, 0)),
+            hits: vec![],
+            fields: Default::default(),
+            scroll_limits: Default::default(),
+            regions: Default::default(),
+        },
+    };
+    layout.walk(root, bounds, None, bounds, "", None, 0);
+    frame.pixels = layout.frame.pixels;
+}
 
 #[cfg(test)]
 mod visibility_tests {

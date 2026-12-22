@@ -177,6 +177,7 @@ pub struct Output {
     pub rendered: u64,
     appearance_revision: u64,
     overlay_revision: u64,
+    reminder_revision: u64,
     page: Option<crate::frontend::Page>,
     pub visible: bool,
     pub targets: BTreeMap<String, Handle<Image>>,
@@ -197,6 +198,7 @@ impl Output {
             rendered: u64::MAX,
             appearance_revision: u64::MAX,
             overlay_revision: u64::MAX,
+            reminder_revision: u64::MAX,
             page: None,
             visible: false,
             targets: BTreeMap::new(),
@@ -292,6 +294,7 @@ fn paint(
     mut nodes: Query<&mut Node>,
     overlay: Res<crate::frontend::options::OptionsUi>,
     pause: Res<crate::frontend::pause::PauseUi>,
+    reminder: Res<crate::controls_reminder::ControlsReminder>,
 ) {
     let visible = nav.legacy_visible();
     if visible != output.visible {
@@ -328,6 +331,7 @@ fn paint(
         && output.page == Some(nav.page)
         && output.appearance_revision == assets.appearance_revision()
         && output.overlay_revision == modal.revision
+        && output.reminder_revision == reminder.0.revision
         && output.size == size
         && output.scale == scale
         && output.origin == origin
@@ -370,6 +374,9 @@ fn paint(
                 }
             }
         }
+    }
+    if state.dialogs.is_empty() {
+        layout::overlay(&mut frame, &assets, &reminder.0);
     }
     if matches!(
         nav.page,
@@ -445,5 +452,6 @@ fn paint(
     output.rendered = state.revision;
     output.appearance_revision = assets.appearance_revision();
     output.overlay_revision = modal.revision;
+    output.reminder_revision = reminder.0.revision;
     output.page = Some(nav.page);
 }

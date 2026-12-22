@@ -109,6 +109,7 @@ fn native_key(world: &mut World, key_code: KeyCode, state: ButtonState) {
         key_code,
         logical_key: match key_code {
             KeyCode::Space => bevy::input::keyboard::Key::Space,
+            KeyCode::F1 => bevy::input::keyboard::Key::F1,
             KeyCode::KeyW => bevy::input::keyboard::Key::Character("w".into()),
             _ => bevy::input::keyboard::Key::Character("k".into()),
         },
@@ -164,6 +165,11 @@ fn screenshot(world: &mut World, name: &str) {
             "logs/hq-{name}.png"
         )));
 }
+fn reminder_open(world: &World) -> bool {
+    world
+        .resource::<crate::controls_reminder::ControlsReminder>()
+        .is_open()
+}
 fn run(world: &mut World, mut check: Local<Check>) {
     check.frames += 1;
     let interval = if matches!(check.stage, 2 | 8) { 2 } else { 12 };
@@ -171,6 +177,16 @@ fn run(world: &mut World, mut check: Local<Check>) {
         return;
     }
     check.frames = 0;
+    if check.stage == 0 && std::env::var_os("RA2_CHECK_TEST_ROBOT_ONLY").is_some() {
+        let path = world
+            .resource::<crate::Options>()
+            .game_dir
+            .join("Teams/Team0/Bot0.bot");
+        crate::editor::controls::load(&mut world.resource_mut::<Editor>(), &path).unwrap();
+        world.resource_mut::<Navigation>().page = Page::Workshop;
+        check.stage = 95;
+        return;
+    }
     if let Some(window) = check.release.take() {
         world.write_message(MouseButtonInput {
             button: MouseButton::Left,
@@ -786,8 +802,28 @@ fn run(world: &mut World, mut check: Local<Check>) {
             crate::editor::controls::load(&mut world.resource_mut::<Editor>(), &path).unwrap();
             check.release = Some(click(world, "test robot button"));
         }
-        96 | 97 | 101 | 102 => (),
+        101 | 102 => (),
+        96 => native_key(world, KeyCode::F1, ButtonState::Pressed),
+        97 => {
+            assert!(reminder_open(world), "F1 did not open the reminder");
+            screenshot(world, "test-robot-controls-reminder");
+            let centre = world
+                .resource::<Output>()
+                .hits
+                .iter()
+                .rev()
+                .find(|h| h.rect.contains(Vec2::new(400., 300.)));
+            assert_eq!(
+                centre.map(|h| h.name.as_str()),
+                Some("test arena placeholder"),
+                "The reminder took the garage's mouse input"
+            );
+            native_key(world, KeyCode::F1, ButtonState::Released);
+            native_key(world, KeyCode::F1, ButtonState::Pressed);
+        }
         98 => {
+            assert!(!reminder_open(world), "F1 did not close the reminder");
+            native_key(world, KeyCode::F1, ButtonState::Released);
             screenshot(world, "crush-visible-wheel-contact");
             check.release = Some(click(world, "components button"));
         }
@@ -801,9 +837,15 @@ fn run(world: &mut World, mut check: Local<Check>) {
         100 => check.release = Some(click(world, "test robot button")),
         103 => {
             screenshot(world, "scout-visible-wheel-contact");
+            native_key(world, KeyCode::F1, ButtonState::Pressed);
+            native_key(world, KeyCode::F1, ButtonState::Released);
         }
-        104 => check.release = Some(click(world, "wiring button")),
+        104 => {
+            assert!(reminder_open(world), "F1 did not reopen the reminder");
+            check.release = Some(click(world, "wiring button"));
+        }
         105 => {
+            assert!(!reminder_open(world), "The reminder outlived Test Robot");
             let objects = world
                 .resource::<crate::editor::viewport::View>()
                 .preview_entities();
