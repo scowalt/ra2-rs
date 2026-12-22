@@ -45,10 +45,12 @@ Two choices are ours:
   distance and Bevy does, so each light is scaled to reach the prize at its full strength.
   `UI/teamhq/winner_temp.bmp`, the game's own picture of this scene, is the reference.
 
-Where `Events.txt` names no `.gmf` (the second prize of Robo-Depot is only
-`Arenas\event_results\prizes\`), the arena is shown without a prize. A prize file that is missing or
-unreadable does the same and logs a warning. If the arena itself cannot be read, that is logged too
-and the window stands on black.
+The second prize of Robo-Depot is an autographed photo of an astronaut, but `Events.txt` names only
+the folder `Arenas\event_results\prizes\` for it. The game ships that photo, so `Prize::new` in
+`team_hq/event/spec.rs` fills in `Astronaut_Photo\astronaut_photo.gmf`. Any other prize that names no
+`.gmf` shows the arena without a prize. A prize file that is missing or unreadable does the same and
+logs a warning. If the arena itself cannot be read, that is logged too and the window stands on
+black.
 
 `tools/event-check.sh` asserts the scene in the running game. The ignored tests of `showcase.rs`
 show and remove every prize of `Events.txt`, and render each one off-screen from the declared

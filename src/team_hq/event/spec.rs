@@ -30,20 +30,26 @@ impl MatchType {
     }
 }
 
+/// The original files give Robo-Depot's astronaut photo no model, though the game ships one.
+const ASTRONAUT_PHOTO: &str = "Arenas\\event_results\\prizes\\Astronaut_Photo\\astronaut_photo.gmf";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prize {
-    /// The prize's `.gmf`; `None` where Events.txt names only the prizes folder.
+    /// The prize's `.gmf`; `None` where Events.txt names only a folder and the text tells no more.
     pub model: Option<String>,
     pub text: String,
 }
 impl Prize {
     fn new(model: &str, text: &str) -> Self {
         let model = model.trim();
+        let model = if model.to_ascii_lowercase().ends_with(".gmf") {
+            Some(model)
+        } else {
+            text.contains("photo of the famous astronaut")
+                .then_some(ASTRONAUT_PHOTO)
+        };
         Self {
-            model: model
-                .to_ascii_lowercase()
-                .ends_with(".gmf")
-                .then(|| model.into()),
+            model: model.map(str::to_owned),
             text: text.into(),
         }
     }
@@ -180,6 +186,15 @@ mod tests {
     }
 
     #[test]
+    fn the_astronaut_photo_is_filled_in_only_where_no_model_is_named() {
+        let text = "You get an autographed photo of the famous astronaut, William Fogelberger.";
+        let blank = Prize::new("Arenas\\event_results\\prizes\\", text);
+        assert_eq!(blank.model.as_deref(), Some(ASTRONAUT_PHOTO));
+        let named = Prize::new("Arenas\\prizes\\punch.gmf", text);
+        assert_eq!(named.model.as_deref(), Some("Arenas\\prizes\\punch.gmf"));
+    }
+
+    #[test]
     fn match_types_map_onto_the_shared_rules() {
         assert_eq!(MatchType::native(0), Some(MatchType::BattleRoyal));
         assert_eq!(MatchType::native(4), None);
@@ -224,7 +239,11 @@ mod tests {
         assert_eq!(events[3].match_type, MatchType::KingOfHill);
         assert_eq!(events[8].match_type, MatchType::BattleRoyal);
         assert_eq!(events[8].mode(), Mode::Deathmatch);
-        assert_eq!(events[3].prize(1).model, None);
+        assert_eq!(events[3].prize(1).model.as_deref(), Some(ASTRONAUT_PHOTO));
+        for prize in events.iter().flat_map(|event| &event.prizes) {
+            let model = prize.model.as_deref().expect("every prize has a model");
+            assert!(root.join(model.replace('\\', "/")).is_file(), "{model}");
+        }
         for event in &events {
             assert_eq!(event.prizes.len(), event.rounds + 1, "{}", event.name);
             assert_eq!(event.bots.pow(event.rounds as u32), 16, "{}", event.name);

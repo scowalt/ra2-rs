@@ -416,9 +416,8 @@ mod tests {
         let models: BTreeSet<_> = events
             .iter()
             .flat_map(|event| (0..=event.rounds).map(|won| event.prize(won).model.clone()))
-            .chain([Some("Arenas\\event_results\\prizes\\gone.gmf".into())])
+            .chain([None, Some("Arenas\\event_results\\prizes\\gone.gmf".into())])
             .collect();
-        assert!(models.contains(&None));
         let mut app = headless(&root);
         let (entities, loaded) = (app.world().entities().count_spawned(), assets(&app));
         for (at, model) in models.iter().enumerate() {
