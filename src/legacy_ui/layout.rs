@@ -423,6 +423,11 @@ impl Layout<'_> {
             } else {
                 None
             };
+            // A Background or Border can stand between a Scroller and its list.
+            let list = std::iter::successors(Some(&**inner), |w| w.wrapped.as_deref())
+                .map(Widget::name)
+                .find(|name| self.state.cells.contains_key(*name))
+                .unwrap_or(inner.name());
             if w.kind == "DisplayBox" {
                 let value = self
                     .state
@@ -457,7 +462,7 @@ impl Layout<'_> {
                     r,
                     scroll.map(|(_, rect, _)| rect),
                     clip,
-                    inner.name(),
+                    list,
                     text_override,
                     depth + 1,
                 );
@@ -490,11 +495,7 @@ impl Layout<'_> {
                         r,
                         bar_rect,
                         clip,
-                        if w.kind == "Scroller" {
-                            inner.name()
-                        } else {
-                            owner
-                        },
+                        if w.kind == "Scroller" { list } else { owner },
                         None,
                         depth + 1,
                     );
@@ -1186,6 +1187,20 @@ mod visibility_tests {
                 .any(|h| h.name == "item:5" && h.rect.max.y == 60.)
         );
         assert_eq!(frame.regions["thumb"].min.y, 50.);
+
+        let mut decorated = (**state.root.as_ref().unwrap()).clone();
+        let mut background = widget("Background", &[], vec![]);
+        background.wrapped = decorated.wrapped.take();
+        decorated.wrapped = Some(Box::new(background));
+        let behind_background = State {
+            root: Some(std::sync::Arc::new(decorated)),
+            cells: state.cells.clone(),
+            ..Default::default()
+        };
+        let frame = compose(&assets, &behind_background, 100, 60);
+        let thumb = frame.hits.iter().find(|h| h.name == "scroll:items");
+        assert_eq!(thumb.map(|h| h.owner.as_str()), Some("items"));
+
         state.cells.get_mut("items").unwrap().truncate(2);
         let frame = compose(&assets, &state, 100, 60);
         assert_eq!(frame.scroll_limits["items"], 0);

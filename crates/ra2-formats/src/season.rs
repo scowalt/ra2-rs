@@ -1,6 +1,6 @@
 //! Typed view of the season fields in a native team record. Fields without a known meaning stay in
 //! `Team::lines` and are never rewritten, so an unedited record encodes to the same bytes.
-use crate::teams::Team;
+use crate::{league::SEASON_EVENTS, teams::Team};
 
 const IN_EVENT: usize = 4;
 const STATS: usize = 5;
@@ -20,12 +20,15 @@ pub struct Season {
     pub highest_score: u32,
     pub fastest_win: f32,
     pub prizes: Vec<Vec<u8>>,
-    /// Event IDs remaining this season. `None` when the record has no schedule yet.
+    /// Every event of the season, played or not. `None` when the record has no schedule yet.
     pub schedule: Option<Vec<usize>>,
+    /// The events of the schedule already played, in the order they were played.
+    pub completed: Vec<usize>,
     pub opponents: Vec<u32>,
-    pub kills: u32,
+    /// Team points of the latest event only. `points` holds the season's total.
+    pub event_points: u32,
     pub points: u32,
-    pub league: usize,
+    pub kills: u32,
 }
 
 fn text(team: &Team, at: usize) -> Option<&str> {
@@ -41,6 +44,26 @@ fn join<T: ToString>(values: &[T]) -> Vec<u8> {
         .collect::<Vec<_>>()
         .join(" ")
         .into_bytes()
+}
+
+/// Earlier builds of this port saved only the events still to play, cleared that list after the
+/// ninth, and counted kills on the line of the event points. The original always saves all nine
+/// events, and never has a played event without a schedule in a first season.
+fn upgrade(stored: &Season) -> Option<Season> {
+    let remaining: &[usize] = match &stored.schedule {
+        Some(ids) if ids.len() < SEASON_EVENTS && ids.iter().all(|&id| id < SEASON_EVENTS) => ids,
+        None if stored.seasons_played == 0 && stored.total_events > 0 => &[],
+        _ => return None,
+    };
+    stored.completed.is_empty().then(|| Season {
+        schedule: Some((0..SEASON_EVENTS).collect()),
+        completed: (0..SEASON_EVENTS)
+            .filter(|id| !remaining.contains(id))
+            .collect(),
+        event_points: 0,
+        kills: stored.event_points,
+        ..stored.clone()
+    })
 }
 
 impl Team {
@@ -64,6 +87,16 @@ impl Team {
         Ok(())
     }
     pub fn season(&self) -> Option<Season> {
+        let season = self.stored_season()?;
+        Some(upgrade(&season).unwrap_or(season))
+    }
+    /// The first line after the completed events.
+    fn schedule_end(&self) -> Option<usize> {
+        let flag = FIRST_PRIZE.checked_add(number(self, PRIZE_COUNT)? as usize)?;
+        let count = flag + 1 + usize::from(text(self, flag)? == "true");
+        (count + 1).checked_add(number(self, count)? as usize)
+    }
+    fn stored_season(&self) -> Option<Season> {
         let prizes = number(self, PRIZE_COUNT)? as usize;
         let flag = FIRST_PRIZE.checked_add(prizes)?;
         let schedule = if text(self, flag)? == "true" {
@@ -77,11 +110,15 @@ impl Team {
         } else {
             None
         };
-        let end = flag + 1 + usize::from(schedule.is_some());
+        let count = flag + 1 + usize::from(schedule.is_some());
+        let end = self.schedule_end()?;
         let tail = self.lines.len().checked_sub(4)?;
         if tail < end {
             return None;
         }
+        let completed = (count + 1..end)
+            .map(|at| number(self, at).map(|id| id as usize))
+            .collect::<Option<_>>()?;
         let opponents: Vec<u32> = text(self, tail)?
             .split_whitespace()
             .map(str::parse)
@@ -102,10 +139,11 @@ impl Team {
             fastest_win: text(self, STATS + 8)?.parse().ok()?,
             prizes: self.lines[FIRST_PRIZE..flag].to_vec(),
             schedule,
+            completed,
             opponents,
-            kills: number(self, tail + 1)?,
+            event_points: number(self, tail + 1)?,
             points: number(self, tail + 2)?,
-            league: text(self, tail + 3)?
+            kills: text(self, tail + 3)?
                 .split_whitespace()
                 .next()?
                 .parse()
@@ -114,7 +152,10 @@ impl Team {
     }
     /// Rewrites only the fields that differ from the stored record.
     pub fn set_season(&mut self, season: &Season) -> Result<(), String> {
-        let current = self.season().ok_or("Unreadable season record")?;
+        if self.season().as_ref() == Some(season) {
+            return Ok(());
+        }
+        let current = self.stored_season().ok_or("Unreadable season record")?;
         if season.opponents.len() != OPPONENTS {
             return Err("A season lists fifteen opponent scores".into());
         }
@@ -135,7 +176,7 @@ impl Team {
             (STATS + 5, current.losses, season.losses),
             (STATS + 6, current.events_won, season.events_won),
             (STATS + 7, current.highest_score, season.highest_score),
-            (tail + 1, current.kills, season.kills),
+            (tail + 1, current.event_points, season.event_points),
             (tail + 2, current.points, season.points),
         ] {
             if old != new {
@@ -155,12 +196,18 @@ impl Team {
                 self.lines[tail].push(b' ');
             }
         }
-        if current.league != season.league {
-            self.lines[tail + 3] = season.league.to_string().into_bytes();
+        if current.kills != season.kills {
+            // The original can store two more numbers after the kills.
+            let line = &self.lines[tail + 3];
+            let rest = line.iter().position(|&b| b == b' ').unwrap_or(line.len());
+            let mut kills = season.kills.to_string().into_bytes();
+            kills.extend(&line[rest..]);
+            self.lines[tail + 3] = kills;
         }
-        if current.prizes != season.prizes || current.schedule != season.schedule {
-            let flag = FIRST_PRIZE + current.prizes.len();
-            let end = flag + 1 + usize::from(current.schedule.is_some());
+        if (&current.prizes, &current.schedule, &current.completed)
+            != (&season.prizes, &season.schedule, &season.completed)
+        {
+            let end = self.schedule_end().ok_or("Unreadable season record")?;
             let mut segment = vec![season.prizes.len().to_string().into_bytes()];
             segment.extend(season.prizes.iter().cloned());
             segment.push(if season.schedule.is_some() {
@@ -169,8 +216,17 @@ impl Team {
                 b"false".to_vec()
             });
             if let Some(schedule) = &season.schedule {
-                segment.push(join(schedule));
+                let mut line = join(schedule);
+                line.push(b' ');
+                segment.push(line);
             }
+            segment.push(season.completed.len().to_string().into_bytes());
+            segment.extend(
+                season
+                    .completed
+                    .iter()
+                    .map(|id| id.to_string().into_bytes()),
+            );
             self.lines.splice(PRIZE_COUNT..end, segment);
         }
         Ok(())
@@ -214,7 +270,7 @@ mod tests {
         season
             .prizes
             .push(b"UI\\teamhq\\events\\trophies\\Gold Cup Trophy.tga".to_vec());
-        season.schedule = Some(vec![1, 2, 3]);
+        season.completed = vec![4, 0];
         let mut edited = team.clone();
         edited.set_season(&season).unwrap();
         assert_eq!(edited.season().unwrap(), season);
@@ -228,6 +284,8 @@ mod tests {
         assert_eq!(unknown_tail(&edited), unknown_tail(&team));
         let mut cleared = edited.clone();
         season.schedule = None;
+        season.completed.clear();
+        season.seasons_played = 1;
         season.prizes.clear();
         cleared.set_season(&season).unwrap();
         assert_eq!(cleared.season().unwrap(), season);
@@ -252,6 +310,121 @@ mod tests {
         bare.set_season(&season).unwrap();
         assert_eq!(bare.lines[end], b"10 0 0 0 0 0 0 0 0 0 0 0 0 0 30");
         assert_eq!(bare.season().unwrap(), season);
+    }
+
+    /// Reads the fields after the kill flag in the order of the original's reader (0x4fabf0), which
+    /// takes numbers one by one and always expects nine scheduled events.
+    fn original_reads(team: &Team) -> (Vec<u32>, Vec<u32>, Vec<u32>, [u32; 3]) {
+        let mut lines = team.lines[PRIZE_COUNT..].iter();
+        let prizes = std::str::from_utf8(lines.next().unwrap()).unwrap();
+        for _ in 0..prizes.parse::<usize>().unwrap() {
+            lines.next().unwrap();
+        }
+        let text: Vec<_> = lines
+            .map(|l| String::from_utf8(l.clone()).unwrap())
+            .collect();
+        let mut words = text.iter().flat_map(|l| l.split_whitespace());
+        let scheduled = words.next().unwrap() == "true";
+        let mut numbers = words.map(|w| w.parse::<i64>().unwrap());
+        let mut take =
+            |n: usize| -> Vec<u32> { (0..n).map(|_| numbers.next().unwrap() as u32).collect() };
+        let schedule = take(if scheduled { 9 } else { 0 });
+        let count = take(1)[0] as usize;
+        let completed = take(count);
+        assert_eq!(take(1), [u32::MAX], "no event in progress");
+        let opponents = take(15);
+        let tail = take(3);
+        assert!(numbers.next().is_none(), "nothing is left over");
+        (schedule, completed, opponents, [tail[0], tail[1], tail[2]])
+    }
+
+    #[test]
+    fn the_original_reads_back_every_stage_of_a_season() {
+        let mut team = Team::empty();
+        let mut season = team.season().unwrap();
+        let schedule = vec![24, 3, 17, 8, 0, 11, 20, 5, 14];
+        season.schedule = Some(schedule.clone());
+        season.opponents = (100..115).collect();
+        for (played, &event) in schedule.iter().enumerate() {
+            season.completed.push(event);
+            season.event_points = 30;
+            season.points += 30;
+            season.kills += 2;
+            season.prizes.push(b"UI\\teamhq\\cup.tga".to_vec());
+            team.set_season(&season).unwrap();
+            assert_eq!(team.season().unwrap(), season);
+            let (nine, done, opponents, tail) = original_reads(&team);
+            assert_eq!(nine, [24, 3, 17, 8, 0, 11, 20, 5, 14]);
+            assert_eq!(done, nine[..=played]);
+            assert_eq!(opponents, season.opponents);
+            assert_eq!(tail, [30, season.points, season.kills]);
+        }
+        season.close(crate::league::draw_schedule(25, 9));
+        team.set_season(&season).unwrap();
+        let (nine, done, opponents, tail) = original_reads(&team);
+        assert_eq!(nine.len(), 9);
+        assert!(done.is_empty() && opponents.iter().all(|&p| p == 0));
+        assert_eq!(tail, [30, 0, 18]);
+    }
+
+    #[test]
+    fn a_new_schedule_uses_the_line_layout_of_the_original_writer() {
+        let mut team = Team::empty();
+        let mut season = team.season().unwrap();
+        season.schedule = Some(vec![9, 8, 7, 6, 5, 4, 3, 2, 1]);
+        season.completed = vec![7, 9];
+        team.set_season(&season).unwrap();
+        assert_eq!(
+            team.lines[PRIZE_COUNT..].join(&b"\n"[..]),
+            b"0\ntrue\n9 8 7 6 5 4 3 2 1 \n2\n7\n9\n-1\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 \n0\n0\n0"
+        );
+    }
+
+    #[test]
+    fn kills_keep_the_numbers_that_can_follow_them() {
+        let mut team = Team::empty();
+        let end = team.lines.len() - 1;
+        team.lines[end] = b"2 4 -1".to_vec();
+        let mut season = team.season().unwrap();
+        assert_eq!(season.kills, 2);
+        season.kills = 13;
+        team.set_season(&season).unwrap();
+        assert_eq!(team.lines[end], b"13 4 -1");
+    }
+
+    #[test]
+    fn a_season_saved_by_an_earlier_build_is_read_as_the_nine_events_it_offered() {
+        let mut old = Team::empty();
+        old.lines[8] = b"2".to_vec();
+        old.lines[FIRST_PRIZE] = b"true".to_vec();
+        old.lines.insert(FIRST_PRIZE + 1, b"1 2 4 5 6 7 8".to_vec());
+        let tail = old.lines.len() - 4;
+        old.lines[tail + 1] = b"5".to_vec();
+        let mut season = old.season().unwrap();
+        assert_eq!(season.schedule, Some((0..9).collect()));
+        assert_eq!(season.completed, [0, 3]);
+        assert_eq!((season.kills, season.event_points), (5, 0));
+
+        let mut unedited = old.clone();
+        unedited.set_season(&season).unwrap();
+        assert_eq!(unedited.lines, old.lines);
+
+        season.completed.push(1);
+        season.total_events += 1;
+        old.set_season(&season).unwrap();
+        assert_eq!(old.season().unwrap(), season);
+        assert_eq!(original_reads(&old).1, [0, 3, 1]);
+        assert_eq!(original_reads(&old).3, [0, 0, 5]);
+    }
+
+    #[test]
+    fn a_ninth_event_saved_by_an_earlier_build_leaves_a_season_to_close() {
+        let mut old = Team::empty();
+        old.lines[8] = b"9".to_vec();
+        let season = old.season().unwrap();
+        assert_eq!(season.completed.len(), 9);
+        old.lines[5] = b"1".to_vec();
+        assert_eq!(old.season().unwrap().schedule, None);
     }
 
     #[test]

@@ -3,9 +3,7 @@ use super::{
     run::{EventRun, Stage},
     spec::EventSpec,
 };
-use ra2_formats::season::Season;
-
-pub const DEFAULT_SEASON: usize = 9;
+use ra2_formats::{league::SEASON_EVENTS, season::Season};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Availability {
@@ -13,37 +11,38 @@ pub enum Availability {
     Completed,
 }
 
-/// A season without a saved schedule offers the first nine catalogue events. A schedule made of
-/// events from that set shows the rest of the nine as completed; any other saved schedule is shown
-/// as it is, because the events already played are not recorded.
-pub fn calendar(schedule: Option<&[usize]>, catalog: usize) -> Vec<(usize, Availability)> {
-    let nine = DEFAULT_SEASON.min(catalog);
-    match schedule {
-        Some(remaining) if !remaining.is_empty() && remaining.iter().all(|&id| id < nine) => (0
-            ..nine)
-            .map(|id| {
-                (
-                    id,
-                    if remaining.contains(&id) {
-                        Availability::Open
-                    } else {
-                        Availability::Completed
-                    },
-                )
-            })
-            .collect(),
-        Some(remaining) if !remaining.is_empty() => remaining
-            .iter()
-            .filter(|&&id| id < catalog)
-            .map(|&id| (id, Availability::Open))
-            .collect(),
-        _ => (0..nine).map(|id| (id, Availability::Open)).collect(),
-    }
+/// The schedule of a season, or the first nine catalogue events when none is saved yet.
+fn schedule(season: &Season) -> Vec<usize> {
+    season
+        .schedule
+        .clone()
+        .filter(|ids| !ids.is_empty())
+        .unwrap_or_else(|| (0..SEASON_EVENTS).collect())
 }
 
-/// Place in the league: one more than the number of opponents with more points.
-pub fn league_rank(points: u32, opponents: &[u32]) -> u32 {
-    opponents.iter().filter(|&&score| score > points).count() as u32 + 1
+/// The season's events that the catalogue holds, in schedule order.
+pub fn calendar(season: &Season, catalog: usize) -> Vec<(usize, Availability)> {
+    schedule(season)
+        .into_iter()
+        .filter(|&id| id < catalog)
+        .map(|id| {
+            let state = if season.completed.contains(&id) {
+                Availability::Completed
+            } else {
+                Availability::Open
+            };
+            (id, state)
+        })
+        .collect()
+}
+
+/// Every event of the season is played, and the season is still to be closed.
+pub fn season_over(season: &Season, catalog: usize) -> bool {
+    let calendar = calendar(season, catalog);
+    !calendar.is_empty()
+        && calendar
+            .iter()
+            .all(|(_, state)| *state == Availability::Completed)
 }
 
 /// `opponent_ids` lists the AI team of each place in the season's opponent scores.
@@ -53,6 +52,7 @@ pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun, opponent_id
     season.wins = season.wins.saturating_add(tally.wins);
     season.losses = season.losses.saturating_add(tally.losses);
     season.kills = season.kills.saturating_add(tally.kills);
+    season.event_points = tally.points;
     season.points = season.points.saturating_add(tally.points);
     season.highest_score = season.highest_score.max(tally.best_match);
     for (team, earned) in run.ai_points() {
@@ -64,12 +64,7 @@ pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun, opponent_id
             *score = score.saturating_add(earned);
         }
     }
-    season.current_rank = league_rank(season.points, &season.opponents);
-    season.best_rank = if (1..=16).contains(&season.best_rank) {
-        season.best_rank.min(season.current_rank)
-    } else {
-        season.current_rank
-    };
+    season.current_rank = season.place();
     if let Some(seconds) = tally.fastest_win {
         season.fastest_win = season.fastest_win.min(seconds);
     }
@@ -77,13 +72,10 @@ pub fn settle(season: &mut Season, spec: &EventSpec, run: &EventRun, opponent_id
         season.events_won = season.events_won.saturating_add(1);
         season.prizes.push(spec.trophy.clone().into_bytes());
     }
-    let mut remaining = season
-        .schedule
-        .take()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| (0..DEFAULT_SEASON).collect());
-    remaining.retain(|&id| id != spec.id);
-    season.schedule = (!remaining.is_empty()).then_some(remaining);
+    season.schedule = Some(schedule(season));
+    if !season.completed.contains(&spec.id) {
+        season.completed.push(spec.id);
+    }
 }
 
 #[cfg(test)]
@@ -132,26 +124,38 @@ mod tests {
     #[test]
     fn a_new_season_offers_the_first_nine_events() {
         let all_open: Vec<_> = (0..9).map(|id| (id, Availability::Open)).collect();
-        assert_eq!(calendar(None, 25), all_open);
-        assert_eq!(calendar(Some(&[]), 25), all_open);
-        assert_eq!(calendar(None, 4).len(), 4);
+        let mut season = Team::empty().season().unwrap();
+        assert_eq!(calendar(&season, 25), all_open);
+        assert_eq!(calendar(&season, 4).len(), 4);
+        season.schedule = Some(vec![]);
+        assert_eq!(calendar(&season, 25), all_open);
     }
 
     #[test]
-    fn a_partly_played_season_marks_the_other_events_completed() {
-        let calendar = calendar(Some(&[1, 2, 4, 5, 6, 7, 8]), 25);
-        assert_eq!(calendar.len(), 9);
-        assert_eq!(calendar[0], (0, Availability::Completed));
-        assert_eq!(calendar[3], (3, Availability::Completed));
-        assert_eq!(calendar[1], (1, Availability::Open));
+    fn the_calendar_keeps_the_schedule_order_and_marks_the_played_events() {
+        let mut season = Team::empty().season().unwrap();
+        season.schedule = Some(vec![20, 3, 17]);
+        season.completed = vec![3];
         assert_eq!(
-            super::calendar(Some(&[20, 3, 17]), 25),
+            calendar(&season, 25),
             [
                 (20, Availability::Open),
-                (3, Availability::Open),
+                (3, Availability::Completed),
                 (17, Availability::Open)
             ]
         );
+        assert!(!season_over(&season, 25));
+        season.completed.extend([17, 20]);
+        assert!(season_over(&season, 25));
+    }
+
+    #[test]
+    fn an_event_missing_from_the_catalogue_does_not_keep_a_season_open() {
+        let mut season = Team::empty().season().unwrap();
+        season.schedule = Some(vec![20, 3]);
+        season.completed = vec![3];
+        assert!(season_over(&season, 10));
+        assert!(!season_over(&season, 0), "no catalogue, no season");
     }
 
     #[test]
@@ -169,7 +173,9 @@ mod tests {
             season.prizes,
             [b"UI\\teamhq\\events\\trophies\\Cup.tga".to_vec()]
         );
-        assert_eq!(season.schedule, Some(vec![0, 1, 2, 4, 5, 6, 7, 8]));
+        assert_eq!(season.event_points, 100);
+        assert_eq!(season.schedule, Some((0..9).collect()));
+        assert_eq!(season.completed, [3]);
     }
 
     #[test]
@@ -217,32 +223,31 @@ mod tests {
     }
 
     #[test]
-    fn finishing_the_last_scheduled_event_starts_the_next_schedule() {
+    fn nine_settled_events_end_the_season_and_keep_its_points_until_it_is_closed() {
         let mut season = Team::empty().season().unwrap();
-        season.schedule = Some(vec![5]);
-        settle(&mut season, &spec(5), &run(1), &ids());
-        assert_eq!(season.schedule, None);
+        for id in 0..9 {
+            assert!(!season_over(&season, 25));
+            settle(&mut season, &spec(id), &run(1), &ids());
+        }
+        assert!(season_over(&season, 25));
+        assert_eq!((season.points, season.event_points), (90, 10));
+        assert_eq!(season.seasons_played, 0);
+        settle(&mut season, &spec(8), &run(1), &ids());
+        assert_eq!(season.completed.len(), 9);
     }
 
     #[test]
-    fn settling_writes_the_current_rank_from_the_new_points_and_keeps_the_best() {
-        assert_eq!(league_rank(50, &[0, 50, 60, 70]), 3);
-        assert_eq!(league_rank(0, &[0; 15]), 1);
+    fn settling_writes_the_current_rank_and_leaves_the_best_final_rank_alone() {
         let mut season = Team::empty().season().unwrap();
         assert_eq!((season.current_rank, season.best_rank), (16, 16));
         let run = run(4);
         settle(&mut season, &spec(3), &run, &ids());
-        let rank = league_rank(season.points, &season.opponents);
-        assert_eq!(season.current_rank, rank);
-        assert!(rank < 16);
-        assert_eq!(season.best_rank, rank);
+        assert_eq!(season.current_rank, season.place());
+        assert!(season.current_rank < 16);
+        assert_eq!(season.best_rank, 16);
         season.points = 0;
         season.opponents = vec![1000; 15];
         settle(&mut season, &spec(4), &run, &ids());
         assert_eq!(season.current_rank, 16);
-        assert_eq!(season.best_rank, rank);
-        season.best_rank = 0;
-        settle(&mut season, &spec(5), &run, &ids());
-        assert_eq!(season.best_rank, season.current_rank);
     }
 }

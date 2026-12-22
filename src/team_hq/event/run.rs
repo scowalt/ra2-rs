@@ -1,6 +1,7 @@
 //! A competition event in progress: a seeded single-elimination field of sixteen entrants.
 //! Pure state with no Bevy types, so every transition is unit-tested.
 
+use ra2_formats::league::mix;
 use std::collections::BTreeMap;
 
 pub const FIELD: usize = 16;
@@ -80,13 +81,6 @@ pub struct EventRun {
     pub stage: Stage,
     pub in_match: bool,
     pub tally: Tally,
-}
-
-fn mix(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
 }
 
 impl EventRun {
