@@ -141,7 +141,7 @@ mod tests {
         }
     }
 
-    fn name<'a>(selector: &'a Selector) -> &'a str {
+    fn name(selector: &Selector) -> &str {
         match selector.view() {
             View::Player => "Player",
             View::Static(c) => &c.name,
