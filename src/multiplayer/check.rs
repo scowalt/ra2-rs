@@ -439,6 +439,12 @@ fn resize_check_window(world: &mut World, image: &Handle<Image>, width: u32, hei
     );
 }
 
+fn settings_file() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "ra2-multiplayer-check-{}/settings.ron",
+        std::process::id()
+    ))
+}
 fn shown(world: &World, region: &str) -> bool {
     world
         .resource::<legacy_ui::Output>()
@@ -1112,11 +1118,25 @@ fn inspect(world: &mut World) {
         }
         183 => {
             assert_eq!(watched_by_camera(world), 1);
+            assert!(shown(world, "status0/armor bar"));
+            // Changing a preference saves it. Keep the check away from the player's own file.
+            world.insert_resource(crate::settings::SettingsStore(settings_file()));
+            world
+                .resource_mut::<crate::settings::EngineSettings>()
+                .damage_messages = false;
+            h.stage = 187;
+        }
+        187 => {
+            // Without Damage Messages a card shrinks to the name, which still picks the robot.
+            assert!(shown(world, "status0/name"));
+            assert!(!shown(world, "status0/armor bar"));
+            shot(world, &h, "spectator-names");
             click(world, &mut h, "player1 status");
             h.stage = 184;
         }
         184 => {
             assert_eq!(watched_by_camera(world), 0);
+            std::fs::remove_dir_all(settings_file().parent().unwrap()).unwrap();
             // Robots that are out of the match are skipped.
             show_frame(world, &h, 3000, |frame| {
                 frame.paused = false;

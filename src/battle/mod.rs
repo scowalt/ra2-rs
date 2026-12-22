@@ -10,7 +10,7 @@ mod audio;
 mod camera;
 mod hazards;
 mod immobility;
-mod immobility_marker;
+pub(crate) mod immobility_marker;
 pub(crate) mod ui;
 use crate::content::{arenas::Arena, robots::Entry};
 use crate::{

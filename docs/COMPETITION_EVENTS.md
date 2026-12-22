@@ -22,6 +22,38 @@ choosing End Match in the pause menu, or closing the game during a match counts 
 
 Rounds won pick the prize: `Events.txt` lists `rounds + 1` prizes, the last for winning the event.
 
+## Results window
+
+The results window (`event_winner.gib`) stands in front of the original `event_results` arena with
+the prize in it (`team_hq/event/showcase.rs`). The scene is read from the installed game each time
+the window opens, and removed with its meshes, materials and textures when the player leaves the
+Event page. It stays while Options is open over the window.
+
+| Part | Source |
+| --- | --- |
+| arena model, camera position, angle and field of view | `Arenas/event_results.py` (`content/event_results.rs` reads the declarations; no Python runs) |
+| prize | the `.gmf` that `Events.txt` names for the rounds won; it carries its own place in the arena |
+| light on the prize | the two omni lights of `event_results.gmf` (`ra2_formats::scene::omni_lights`) |
+| light on the walls and floor | painted into their texture, so they are drawn unlit |
+| banner | the player's team logo, as in the original; the arena's sample logo if that file is missing |
+
+Two choices are ours:
+
+* The prize turns once every 16 seconds, and its pedestal stands still. In the original EXE the
+  results window adds the prize to the arena, and we found no code there that turns it.
+* The brightness of the two lights is set by eye. The original does not fade its lights with
+  distance and Bevy does, so each light is scaled to reach the prize at its full strength.
+  `UI/teamhq/winner_temp.bmp`, the game's own picture of this scene, is the reference.
+
+Where `Events.txt` names no `.gmf` (the second prize of Robo-Depot is only
+`Arenas\event_results\prizes\`), the arena is shown without a prize. A prize file that is missing or
+unreadable does the same and logs a warning. If the arena itself cannot be read, that is logged too
+and the window stands on black.
+
+`tools/event-check.sh` asserts the scene in the running game. The ignored tests of `showcase.rs`
+show and remove every prize of `Events.txt`, and render each one off-screen from the declared
+camera. Set `RA2_EVENT_SHOTS` to a folder to keep the pictures.
+
 ## Team points
 
 The game's help (`help_eventbracket.gib`) and manual say team points are scored for each round a
@@ -71,8 +103,8 @@ was; the original Teams.txt and AI/Teams.txt round-trip byte for byte.
 
 ## Not done
 
-* Prizes are not shown in 3D. The original results window stands in front of the
-  `event_results` arena with the prize model; ours shows the window and the prize text on black.
+* The original also puts the player's robot in the marked square of the results arena. Ours leaves
+  the square empty.
 * The end of a season is not implemented. After the last event of the schedule the schedule is
   cleared, so the next nine events are offered again and the season counter stays put.
 * Team points and their per-round numbers are a guess (see above).

@@ -90,6 +90,10 @@ pub struct Draft(pub EngineSettings);
 #[derive(Component)]
 pub struct MenuCamera;
 
+/// Set while a menu page draws its own 3D scene, so the interface is laid over it.
+#[derive(Resource, Default)]
+pub struct Backdrop(pub bool);
+
 pub struct FrontendPlugin;
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
 pub struct FrontendSetup;
@@ -106,6 +110,7 @@ impl Plugin for FrontendPlugin {
         })
         .insert_resource(AudioLevels::from(&settings))
         .insert_resource(Draft(settings))
+        .init_resource::<Backdrop>()
         .init_resource::<options::OptionsUi>()
         .init_resource::<options::Tab>()
         .init_resource::<pause::PauseUi>()
@@ -219,6 +224,7 @@ fn synchronize(
     mut time: ResMut<Time<Virtual>>,
     mut physics: Query<(&mut RapierConfiguration, Has<crate::garage::GarageContext>)>,
     editor: Res<crate::editor::Editor>,
+    backdrop: Res<Backdrop>,
     mut menu_cameras: Query<&mut Camera, (With<MenuCamera>, Without<Camera3d>)>,
 ) {
     let testing = nav.page == Page::Workshop
@@ -244,7 +250,7 @@ fn synchronize(
     }
     for mut camera in &mut menu_cameras {
         camera.is_active = true;
-        camera.clear_color = if nav.covers_scene() {
+        camera.clear_color = if nav.covers_scene() && !backdrop.0 {
             ClearColorConfig::Custom(Color::BLACK)
         } else {
             ClearColorConfig::None
@@ -273,6 +279,7 @@ mod physics_start_tests {
             .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
             .init_resource::<Session>()
             .init_resource::<crate::editor::Editor>()
+            .init_resource::<Backdrop>()
             .insert_resource(Navigation {
                 page: Page::Match,
                 back: Page::Main,
