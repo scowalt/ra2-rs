@@ -44,6 +44,16 @@ impl Mode {
         if self == Self::Teams { slot / 2 } else { slot }
     }
 }
+/// The robot a spectator watches after `current`, going forwards or backwards through the
+/// slots. Robots still fighting come first; with none left, any robot in the match will do.
+pub fn next_watched(current: usize, active: [bool; 4], dead: [bool; 4], back: bool) -> usize {
+    let step = if back { 3 } else { 1 };
+    let order = || (1..=4).map(|i| (current + i * step) % 4);
+    order()
+        .find(|&slot| active[slot] && !dead[slot])
+        .or_else(|| order().find(|&slot| active[slot]))
+        .unwrap_or(current)
+}
 /// A team victory includes both partners, including an already eliminated partner.
 /// Empty slots never participate. Equal timeout scores and simultaneous KOs draw.
 pub fn resolve(
@@ -120,6 +130,19 @@ pub fn damage_points(applied_hp: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spectators_cycle_living_robots_both_ways_then_any_robot_left() {
+        let active = [true, true, false, true];
+        let none = [false; 4];
+        assert_eq!(next_watched(0, active, none, false), 1);
+        assert_eq!(next_watched(1, active, none, false), 3);
+        assert_eq!(next_watched(3, active, none, false), 0);
+        assert_eq!(next_watched(0, active, none, true), 3);
+        let dead = [false, true, false, false];
+        assert_eq!(next_watched(0, active, dead, false), 3);
+        assert_eq!(next_watched(0, active, [true; 4], false), 1);
+        assert_eq!(next_watched(2, none, none, false), 2);
+    }
     #[test]
     fn four_way_and_team_resolution_respects_survivors_and_partner_points() {
         let active = [true; 4];

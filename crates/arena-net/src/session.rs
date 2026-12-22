@@ -69,6 +69,43 @@ impl Player {
         Ok(())
     }
 }
+/// What a connected person does in the lobby. Computers have a [`Player`] but no seat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Seat {
+    /// Drives the robot in this slot.
+    Robot(u8),
+    /// Watches. The alias of a driver lives in their [`Player`].
+    Spectator { alias: String },
+}
+pub type Seats = std::collections::BTreeMap<PeerId, Seat>;
+/// Every person drives exactly one slot or watches, and computers belong to nobody.
+fn validate_seats(seats: &Seats, players: &[Player]) -> Result<()> {
+    if seats.len() > MAX_PEERS || seats.keys().any(|peer| peer.0 >= MAX_PEERS as u64) {
+        return Err(Error::Limit);
+    }
+    let mut driven = std::collections::BTreeSet::new();
+    for seat in seats.values() {
+        match seat {
+            Seat::Robot(slot) => {
+                if !driven.insert(*slot) {
+                    return Err(Error::Conflict);
+                }
+            }
+            Seat::Spectator { alias } if alias.len() > 64 => return Err(Error::Limit),
+            Seat::Spectator { .. } => {}
+        }
+    }
+    let people = players
+        .iter()
+        .filter(|p| !p.computer)
+        .map(|p| p.slot)
+        .collect();
+    if driven == people {
+        Ok(())
+    } else {
+        Err(Error::Conflict)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Control {
     Hello {
@@ -77,7 +114,7 @@ pub enum Control {
     },
     Welcome {
         nonce: u64,
-        slot: u8,
+        peer: u8,
         session: u128,
     },
     Reject {
@@ -99,9 +136,12 @@ pub enum Control {
         events: Vec<(String, [f32; 3])>,
     },
     Ready(bool),
+    /// Take this robot slot, or give up the robot and watch.
+    Sit(Option<u8>),
     Roster {
         settings: Settings,
         players: Vec<Player>,
+        seats: Seats,
         epoch: u64,
     },
     Prepare {
@@ -167,7 +207,10 @@ impl Control {
             }
             Self::Select(p) => p.validate()?,
             Self::Roster {
-                settings, players, ..
+                settings,
+                players,
+                seats,
+                ..
             } => {
                 settings.validate()?;
                 if players.len() > settings.capacity() {
@@ -180,11 +223,15 @@ impl Control {
                         return Err(Error::Conflict);
                     }
                 }
+                validate_seats(seats, players)?;
+            }
+            Self::Sit(Some(slot)) if *slot as usize >= MAX_PLAYERS => {
+                return Err(Error::Limit);
             }
             Self::Offer { size, .. } if *size == 0 || *size as usize > MAX_BOT_BYTES => {
                 return Err(Error::Limit);
             }
-            Self::Welcome { slot, .. } if !(1..=3).contains(slot) => {
+            Self::Welcome { peer, .. } if !(1..MAX_PEERS as u8).contains(peer) => {
                 return Err(Error::Unauthorized);
             }
             Self::Chat { alias, text } if alias.len() > 64 || text.len() > 256 => {

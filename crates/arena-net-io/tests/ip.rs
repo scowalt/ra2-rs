@@ -124,6 +124,44 @@ fn settings() -> Settings {
     }
 }
 #[test]
+fn a_lobby_admits_spectators_up_to_the_limit_and_then_rejects() {
+    let bus = Rc::new(RefCell::new(Bus {
+        wire: VirtualWire::new(NetworkProfile::ideal(), 3),
+        now: 0,
+    }));
+    let mut host =
+        Connection::host_with_io(settings(), manifest(), MemorySocket::new(bus.clone(), 0))
+            .unwrap();
+    let mut guests = (1..=MAX_PEERS as u16)
+        .map(|socket| {
+            let io = MemorySocket::new(bus.clone(), socket);
+            Connection::client_with_io(settings(), manifest(), io, addr(0)).unwrap()
+        })
+        .collect::<Vec<_>>();
+    for t in 1..=120 {
+        let now = t * 10_000;
+        bus.borrow_mut().now = now;
+        host.poll(now).unwrap();
+        for guest in &mut guests {
+            guest.poll(now).unwrap();
+        }
+    }
+    assert!(host.node.full());
+    assert_eq!(host.node.players.len(), 2);
+    let rejected = guests.pop().unwrap();
+    assert!(
+        rejected
+            .node
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::Disconnected(reason) if reason == "The lobby is full"))
+    );
+    for guest in &guests {
+        assert_eq!(guest.node.stage, Stage::Lobby);
+        assert_eq!(guest.node.seats, host.node.seats);
+    }
+}
+#[test]
 fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slot() {
     let mut p = NetworkProfile::ideal();
     p.upstream_ms = 100;
@@ -158,10 +196,10 @@ fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slo
             .node
             .notices
             .iter()
-            .any(|n| matches!(n, Notice::Connected(1)))
+            .any(|n| matches!(n, Notice::Connected(PeerId(1))))
     );
     assert_eq!(client.node.players.len(), 2);
-    // A third user is rejected as full, without mutating either admitted endpoint.
+    // Both robot slots are taken: the third user watches.
     let mut extra = Connection::client_with_io(
         settings(),
         manifest(),
@@ -176,8 +214,12 @@ fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slo
         client.poll(now).unwrap();
         extra.poll(now).unwrap();
     }
-    assert_eq!(extra.node.stage, Stage::Closed);
+    assert_eq!(extra.node.stage, Stage::Lobby);
+    assert_eq!(extra.node.local, PeerId(2));
+    assert_eq!(extra.node.slot(PeerId(2)), None);
+    assert_eq!(extra.node.seats, host.node.seats);
     assert_eq!(host.node.players.len(), 2);
+    host.node.drop_peer(PeerId(2), "Test leave").unwrap();
     client.node.request(Request::Leave).unwrap();
     for t in 1441..=1560 {
         let now = t * 1_000_000 / HZ;

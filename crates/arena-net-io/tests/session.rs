@@ -338,3 +338,236 @@ fn renamed_peers_chat_under_the_server_alias_and_computers_reach_clients() {
     assert!(host.peer_latencies(12_000_000)[0].2);
     assert!(client.peer_rtt_us.contains_key(&0));
 }
+
+/// Runs host and guests on one ideal wire. Notices stay queued for the assertions.
+struct Lobby {
+    host: Node,
+    guests: Vec<Node>,
+    wire: VirtualWire,
+    now: u64,
+}
+impl Lobby {
+    fn new(settings: Settings, guests: u64) -> Self {
+        let mut host = Node::new(HOST, settings.clone()).unwrap();
+        let guests = (1..=guests)
+            .map(|id| {
+                let mut guest = Node::new(PeerId(id), settings.clone()).unwrap();
+                host.add_peer(PeerId(id), SessionId(id as u128), 0).unwrap();
+                guest.add_peer(HOST, SessionId(id as u128), 0).unwrap();
+                guest
+            })
+            .collect();
+        let mut lobby = Self {
+            host,
+            guests,
+            wire: VirtualWire::new(NetworkProfile::ideal(), 5),
+            now: 0,
+        };
+        lobby.run();
+        lobby
+    }
+    fn run(&mut self) {
+        for _ in 0..60 {
+            self.now += 10_000;
+            self.host.pump(self.now, &mut self.wire).unwrap();
+            for guest in &mut self.guests {
+                guest.pump(self.now, &mut self.wire).unwrap();
+            }
+        }
+    }
+    fn all(&self) -> impl Iterator<Item = &Node> {
+        std::iter::once(&self.host).chain(&self.guests)
+    }
+    /// Everybody with a robot slot picks a robot and is ready.
+    fn ready(&mut self) {
+        for node in std::iter::once(&mut self.host).chain(&mut self.guests) {
+            if let Some(slot) = node.slot(node.local) {
+                node.request(Request::Select(player(slot), vec![slot; 100]))
+                    .unwrap();
+            }
+        }
+        self.run();
+        for node in std::iter::once(&mut self.host).chain(&mut self.guests) {
+            if node.slot(node.local).is_some() {
+                node.request(Request::Ready(true)).unwrap();
+            }
+        }
+        self.run();
+    }
+    fn load(&mut self, guest: usize) {
+        let epoch = self.host.epoch;
+        self.guests[guest].request(Request::Loaded(epoch)).unwrap();
+        self.run();
+    }
+}
+fn duel() -> Settings {
+    Settings {
+        mode: 0,
+        ..settings()
+    }
+}
+fn watching(node: &Node) -> Vec<(u64, &str)> {
+    node.seats
+        .iter()
+        .filter_map(|(peer, seat)| match seat {
+            Seat::Spectator { alias } => Some((peer.0, alias.as_str())),
+            Seat::Robot(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn guests_beyond_the_robot_slots_watch_and_never_hold_up_the_start() {
+    let mut lobby = Lobby::new(duel(), 3);
+    lobby.guests[2]
+        .request(Request::Alias("Ann".into()))
+        .unwrap();
+    lobby.run();
+    for node in lobby.all() {
+        assert_eq!(node.players.len(), 2);
+        assert_eq!(watching(node), [(2, "Player 3"), (3, "Ann")]);
+    }
+    lobby.ready();
+    // Spectators received both robots, so the start does not wait for anything else.
+    for guest in &lobby.guests {
+        assert!(
+            guest
+                .players
+                .values()
+                .all(|p| guest.bots.contains_key(&p.digest))
+        );
+    }
+    assert!(lobby.host.can_start());
+    // Requests that only make sense with a robot do nothing.
+    lobby.guests[2].request(Request::Ready(true)).unwrap();
+    lobby.guests[2]
+        .request(Request::Select(player(0), vec![9; 100]))
+        .unwrap();
+    lobby.run();
+    assert_eq!(lobby.host.players.len(), 2);
+    lobby.host.request(Request::Start).unwrap();
+    lobby.host.request(Request::Loaded(1)).unwrap();
+    lobby.run();
+    lobby.load(0);
+    lobby.load(1);
+    assert_eq!(lobby.host.stage, Stage::Loading, "a spectator still loads");
+    lobby.load(2);
+    assert!(lobby.all().all(|n| n.stage == Stage::Playing));
+
+    // A spectator's input never reaches a robot.
+    let input = Wiring {
+        epoch: 1,
+        generation: 0,
+        sequence: 1,
+        levels: vec![255],
+        edges: vec![1],
+        redundant: vec![],
+    };
+    lobby.guests[1]
+        .request(Request::Wiring(input.clone()))
+        .unwrap();
+    lobby.run();
+    assert!(lobby.host.inputs.is_empty());
+    lobby.guests[0].request(Request::Wiring(input)).unwrap();
+    lobby.run();
+    assert_eq!(lobby.host.inputs.keys().collect::<Vec<_>>(), [&1]);
+}
+
+#[test]
+fn match_chat_reaches_everybody_and_a_leaving_spectator_does_not_end_the_match() {
+    let mut lobby = Lobby::new(duel(), 3);
+    lobby.ready();
+    lobby.host.request(Request::Start).unwrap();
+    lobby.host.request(Request::Loaded(1)).unwrap();
+    lobby.run();
+    lobby.load(0);
+    lobby.load(1);
+    // The last one everybody waits for gives up while loading.
+    let mut gone = lobby.guests.pop().unwrap();
+    gone.request(Request::Leave).unwrap();
+    gone.pump(lobby.now, &mut lobby.wire).unwrap();
+    lobby.run();
+    assert!(lobby.all().all(|n| n.stage == Stage::Playing));
+
+    lobby.guests[1]
+        .request(Request::Alias("Bob".into()))
+        .unwrap();
+    lobby.guests[1]
+        .request(Request::Chat("ж".repeat(200)))
+        .unwrap();
+    lobby.run();
+    for node in lobby.all() {
+        assert!(node.notices.iter().any(|n| {
+            matches!(n, Notice::Chat(alias, text) if alias == "Bob" && *text == "ж".repeat(128))
+        }));
+    }
+    let mut gone = lobby.guests.pop().unwrap();
+    gone.request(Request::Leave).unwrap();
+    gone.pump(lobby.now, &mut lobby.wire).unwrap();
+    lobby.run();
+    assert!(lobby.all().all(|n| n.stage == Stage::Playing));
+    assert!(lobby.all().all(|n| watching(n).is_empty()));
+    // A driver leaving still does.
+    let mut gone = lobby.guests.pop().unwrap();
+    gone.request(Request::Leave).unwrap();
+    gone.pump(lobby.now, &mut lobby.wire).unwrap();
+    lobby.run();
+    assert_eq!(lobby.host.stage, Stage::Closed);
+}
+
+#[test]
+fn people_change_between_driving_and_watching_only_in_the_lobby() {
+    let mut lobby = Lobby::new(duel(), 2);
+    lobby.ready();
+    let digest = lobby.host.players[&1].digest;
+    // Slot 1 is taken: guest 2 keeps watching.
+    lobby.guests[1].request(Request::Sit(Some(1))).unwrap();
+    lobby.run();
+    assert_eq!(watching(&lobby.host), [(2, "Player 3")]);
+    lobby.guests[0].request(Request::Sit(None)).unwrap();
+    lobby.run();
+    assert_eq!(watching(&lobby.host), [(1, "P1"), (2, "Player 3")]);
+    assert!(!lobby.host.players.contains_key(&1) && !lobby.host.can_start());
+    lobby.guests[1].request(Request::Sit(Some(1))).unwrap();
+    lobby.run();
+    for node in lobby.all() {
+        assert_eq!(node.slot(PeerId(2)), Some(1));
+        assert_eq!(watching(node), [(1, "P1")]);
+        let p = &node.players[&1];
+        assert_eq!(p.alias, "Player 3");
+        // The newcomer does not inherit the previous robot.
+        assert!(!p.ready && p.size == 0 && p.digest != digest);
+    }
+    // The host can watch two guests, or a computer, fight.
+    lobby.host.request(Request::Sit(None)).unwrap();
+    lobby.guests[0].request(Request::Sit(Some(0))).unwrap();
+    lobby.run();
+    assert_eq!(watching(&lobby.guests[0]), [(0, "P0")]);
+    assert_eq!(lobby.guests[0].slot(PeerId(1)), Some(0));
+    lobby.ready();
+    assert!(lobby.host.can_start());
+    lobby.host.request(Request::Start).unwrap();
+    lobby.guests[1].request(Request::Sit(None)).unwrap();
+    lobby.run();
+    assert_eq!(lobby.host.players.len(), 2);
+    assert_eq!(lobby.host.stage, Stage::Loading);
+}
+
+#[test]
+fn an_offer_for_a_robot_given_up_meanwhile_does_not_break_the_session() {
+    let mut lobby = Lobby::new(duel(), 1);
+    // The host's request for the first robot crosses the guest's change of mind.
+    lobby.guests[0]
+        .request(Request::Select(player(1), vec![1; 5000]))
+        .unwrap();
+    lobby.guests[0]
+        .request(Request::Select(player(1), vec![2; 5000]))
+        .unwrap();
+    lobby.guests[0].request(Request::Sit(None)).unwrap();
+    lobby.run();
+    assert_eq!(watching(&lobby.host).len(), 1);
+    lobby.guests[0].request(Request::Sit(Some(1))).unwrap();
+    lobby.run();
+    lobby.ready();
+    assert!(lobby.host.can_start());
+}

@@ -92,6 +92,106 @@ fn native_state_codec_bounds_truncation_role_checks_and_non_finite_values() {
         .is_err()
     );
 }
+fn driver(slot: u8, computer: bool) -> Player {
+    Player {
+        slot,
+        alias: format!("P{slot}"),
+        computer,
+        team: String::new(),
+        bot_name: String::new(),
+        digest: [0; 32],
+        size: 0,
+        ready: false,
+    }
+}
+#[test]
+fn roster_seats_match_the_robots_people_drive_and_survive_the_codec() {
+    let watch = |alias: &str| Seat::Spectator {
+        alias: alias.into(),
+    };
+    let roster = |seats: &[(u64, Seat)]| Control::Roster {
+        settings: Settings {
+            name: "Lobby".into(),
+            arena: "box".into(),
+            mode: 0,
+            minutes: 5,
+            hazards: false,
+            weight: None,
+        },
+        players: vec![driver(0, false), driver(1, true)],
+        seats: seats.iter().cloned().map(|(p, s)| (PeerId(p), s)).collect(),
+        epoch: 3,
+    };
+    // The host watches a guest drive slot 0 against a computer.
+    let valid = roster(&[(0, watch("Хост")), (1, Seat::Robot(0)), (7, watch("Ann"))]);
+    valid.validate().unwrap();
+    let bytes = encode(&valid).unwrap();
+    assert_eq!(decode::<Control>(&bytes).unwrap(), valid);
+    for n in 0..bytes.len() {
+        assert!(decode::<Control>(&bytes[..n]).is_err());
+    }
+    for (seats, error) in [
+        // Nobody drives the human robot.
+        (vec![(0, watch("A"))], Error::Conflict),
+        // A computer, or an empty slot, has a driver.
+        (
+            vec![(0, Seat::Robot(0)), (1, Seat::Robot(1))],
+            Error::Conflict,
+        ),
+        (
+            vec![(0, Seat::Robot(0)), (1, Seat::Robot(3))],
+            Error::Conflict,
+        ),
+        // Two people share one robot.
+        (
+            vec![(0, Seat::Robot(0)), (1, Seat::Robot(0))],
+            Error::Conflict,
+        ),
+        (
+            vec![(0, Seat::Robot(0)), (MAX_PEERS as u64, watch("A"))],
+            Error::Limit,
+        ),
+        (
+            vec![(0, Seat::Robot(0)), (1, watch(&"x".repeat(65)))],
+            Error::Limit,
+        ),
+    ] {
+        assert_eq!(roster(&seats).validate(), Err(error), "{seats:?}");
+    }
+}
+#[test]
+fn seat_requests_and_admission_are_bounded() {
+    for (control, valid) in [
+        (Control::Sit(None), true),
+        (Control::Sit(Some(3)), true),
+        (Control::Sit(Some(4)), false),
+        (welcome(0), false),
+        (welcome(1), true),
+        (welcome(MAX_PEERS as u8 - 1), true),
+        (welcome(MAX_PEERS as u8), false),
+        (chat(256), true),
+        (chat(257), false),
+    ] {
+        assert_eq!(control.validate().is_ok(), valid, "{control:?}");
+        assert_eq!(
+            decode::<Control>(&encode(&control).unwrap()).unwrap(),
+            control
+        );
+    }
+    fn welcome(peer: u8) -> Control {
+        Control::Welcome {
+            nonce: 1,
+            peer,
+            session: 2,
+        }
+    }
+    fn chat(bytes: usize) -> Control {
+        Control::Chat {
+            alias: "A".into(),
+            text: "x".repeat(bytes),
+        }
+    }
+}
 #[test]
 fn native_commands_recover_redundant_steps_but_never_replay_a_consumed_edge() {
     use arena_net::native_input::CommandBuffer;
