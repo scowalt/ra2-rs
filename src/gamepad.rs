@@ -16,7 +16,10 @@ use bevy::{
     prelude::*,
 };
 use ra2_formats::bot_input::{BotInput, JOYSTICK_INPUTS, JoystickInput};
-use std::sync::Mutex;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 /// How a pad produces the level of one native joystick input.
 enum Reading {
@@ -127,9 +130,12 @@ struct State {
     /// Native joystick codes used by the robot's own wiring.
     claimed: Vec<usize>,
     seen: bool,
+    /// When a frame last found the robot driven.
+    driven: Option<Instant>,
     levels: Vec<(i32, f32)>,
-    /// Connected pads in connection order; the position is the native joystick index.
-    pads: Vec<(Entity, Levels)>,
+    /// Pads by native joystick index. A pad keeps its place while it is disconnected, unless
+    /// another one connects in the meantime.
+    pads: Vec<(Entity, Option<Levels>)>,
     pressed: Option<JoystickInput>,
 }
 
@@ -140,6 +146,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     bindings: Vec::new(),
     claimed: Vec::new(),
     seen: false,
+    driven: None,
     levels: Vec::new(),
     pads: Vec::new(),
     pressed: None,
@@ -158,7 +165,11 @@ fn claimed(robot: &RobotDefinition) -> Vec<usize> {
         .collect()
 }
 
-/// Called every frame by code that feeds the robot's controls from keys.
+/// The network samples controls in fixed steps, and a fast display draws several frames between
+/// two of them. The automatic mapping stays alive that long after the last [`demand`].
+const DEMAND_LASTS: Duration = Duration::from_millis(100);
+
+/// Called by code that feeds the robot's controls from keys, whenever it does.
 pub fn demand(robot: &RobotDefinition, rig: Option<&Rig>) {
     let hash = crate::touch::signature(robot) ^ u64::from(rig.is_some());
     let Ok(mut s) = STATE.lock() else { return };
@@ -205,13 +216,15 @@ pub fn analog(code: i32) -> f32 {
 pub fn joystick(input: JoystickInput) -> f32 {
     let Ok(s) = STATE.lock() else { return 0.0 };
     match s.pads.get(input.device) {
-        Some((_, levels)) => levels[input.code()],
-        None => s
-            .pads
-            .iter()
-            .map(|(_, levels)| levels[input.code()])
+        Some((_, Some(levels))) => levels[input.code()],
+        _ => connected(&s.pads)
+            .map(|levels| levels[input.code()])
             .fold(0.0, f32::max),
     }
+}
+
+fn connected(pads: &[(Entity, Option<Levels>)]) -> impl Iterator<Item = &Levels> {
+    pads.iter().filter_map(|(_, levels)| levels.as_ref())
 }
 
 /// The pad input that went down this frame. One held since before does not count, so a stick
@@ -243,32 +256,55 @@ impl Plugin for GamepadPlugin {
 fn update(pads: Query<(Entity, &Gamepad)>) {
     let Ok(mut guard) = STATE.lock() else { return };
     let s = &mut *guard;
-    // Bevy keeps the entity of a pad that reconnects, so its place in the order survives.
-    let mut now: Vec<_> = pads.iter().map(|(e, pad)| (e, read(pad))).collect();
-    now.sort_by_key(|(e, _)| e.index_u32());
-    s.pressed = now
+    let before = s.pads.clone();
+    for (_, levels) in &mut s.pads {
+        *levels = None;
+    }
+    // Bevy keeps the entity of a pad that reconnects. Known pads go first, so that a new one
+    // never takes the place of a pad that is still connected.
+    let (known, new): (Vec<_>, Vec<_>) = pads
         .iter()
+        .partition(|(entity, _)| before.iter().any(|(e, _)| e == entity));
+    for (entity, pad) in known.into_iter().chain(new) {
+        let place = s
+            .pads
+            .iter()
+            .position(|(e, _)| *e == entity)
+            .or_else(|| s.pads.iter().position(|(_, levels)| levels.is_none()));
+        let slot = (entity, Some(read(pad)));
+        match place {
+            Some(place) => s.pads[place] = slot,
+            None => s.pads.push(slot),
+        }
+    }
+    s.pressed = s
+        .pads
+        .iter()
+        .zip(&before)
         .enumerate()
-        .filter_map(|(device, (entity, levels))| {
-            let (_, before) = s.pads.iter().find(|(e, _)| e == entity)?;
-            Some((0..JOYSTICK_INPUTS).filter_map(move |code| {
-                (levels[code] > 0.5 && before[code] <= 0.5)
-                    .then(|| Some((levels[code], JoystickInput::new(device, code)?)))?
+        .filter_map(|(device, ((entity, now), (old, before)))| {
+            let (now, before) = (now.as_ref()?, before.as_ref()?);
+            (entity == old).then_some((0..JOYSTICK_INPUTS).filter_map(move |code| {
+                (now[code] > 0.5 && before[code] <= 0.5)
+                    .then(|| Some((now[code], JoystickInput::new(device, code)?)))?
             }))
         })
         .flatten()
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, input)| input);
-    s.pads = now;
 
     s.levels.clear();
-    if !std::mem::take(&mut s.seen) {
+    let now = Instant::now();
+    if std::mem::take(&mut s.seen) {
+        s.driven = Some(now);
+    }
+    if s.driven.is_none_or(|at| now - at > DEMAND_LASTS) {
         return;
     }
     // A stick axis bound in the Workshop no longer drives the robot automatically.
     let free = |axis: [usize; 2]| f32::from(!axis.iter().any(|code| s.claimed.contains(code)));
     let (free_x, free_y) = (free([0, 1]), free([2, 3]));
-    for (_, levels) in &s.pads {
+    for levels in connected(&s.pads) {
         let forward = (levels[3] - levels[2]) * free_y;
         let turn = (levels[1] - levels[0]) * free_x;
         if let Some(drive) = s.drive.as_mut()
@@ -300,6 +336,7 @@ pub(crate) mod tests {
     pub(crate) static PADS: Mutex<()> = Mutex::new(());
 
     pub(crate) fn pads<const N: usize>() -> (App, [Entity; N]) {
+        STATE.lock().unwrap().pads.clear();
         let mut app = App::new();
         app.add_systems(PreUpdate, update);
         let pads = [(); N].map(|()| app.world_mut().spawn(Gamepad::default()).id());
@@ -435,6 +472,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pad_keeps_its_number_when_others_come_and_go() {
+        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
+        let [one, two] = [0, 1].map(|device| JoystickInput::new(device, 16).unwrap());
+        let mut app = App::new();
+        app.add_systems(PreUpdate, update);
+        // Bevy reuses freed entities, so a pad that connects later can have a lower index.
+        let mut entities = [(); 3].map(|()| app.world_mut().spawn_empty().id());
+        entities.sort_by_key(|e| std::cmp::Reverse(e.index_u32()));
+        let [first, second, third] = entities;
+        let connect = |app: &mut App, pad: Entity| {
+            app.world_mut().entity_mut(pad).insert(Gamepad::default());
+            app.update();
+        };
+        STATE.lock().unwrap().pads.clear();
+        connect(&mut app, first);
+        set(&mut app, first, GamepadButton::South, 1.);
+        connect(&mut app, second);
+        assert_eq!([one, two].map(joystick), [1., 0.]);
+
+        // The first pad drops out and returns: the second stays the second.
+        app.world_mut().entity_mut(first).remove::<Gamepad>();
+        app.update();
+        set(&mut app, second, GamepadButton::South, 1.);
+        assert_eq!(just_pressed(), Some(two));
+        assert_eq!([one, two].map(joystick), [1., 1.], "no fallback");
+        connect(&mut app, first);
+        assert_eq!([one, two].map(joystick), [0., 1.]);
+
+        // A different pad replaces the first for good.
+        app.world_mut().entity_mut(first).remove::<Gamepad>();
+        app.update();
+        connect(&mut app, third);
+        set(&mut app, third, GamepadButton::South, 1.);
+        assert_eq!(just_pressed(), Some(one));
+    }
+
+    #[test]
+    fn automatic_mapping_survives_frames_between_fixed_steps_and_then_stops() {
+        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
+        let robot = wired(&[(4, &[BotInput::Key(57).record()], &["Fire"])]);
+        let (mut app, [pad]) = pads();
+        demand(&robot, None);
+        set(&mut app, pad, GamepadButton::RightTrigger2, 1.);
+        app.update();
+        app.update();
+        assert_eq!(analog(57), 1.);
+        std::thread::sleep(DEMAND_LASTS * 2);
+        app.update();
+        assert_eq!(analog(57), 0.);
+    }
+
+    #[test]
     fn capture_reports_a_new_press_once_and_ignores_a_resting_or_held_pad() {
         let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
         let (mut app, [pad]) = pads();
@@ -505,6 +594,7 @@ pub(crate) mod tests {
     fn drive(mut app: App, robot: &RobotDefinition, stick: Vec2) -> (Vec3, f32) {
         let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
         app.add_systems(PreUpdate, update);
+        STATE.lock().unwrap().pads.clear();
         let pad = app.world_mut().spawn(Gamepad::default()).id();
         for _ in 0..240 {
             app.update();
