@@ -9,6 +9,12 @@ RA2_IOS_BUNDLE_ID=com.example.ra2rs tools/ios/package.sh device /tmp/BobotArena2
 
 ## TestFlight
 
+Every push to `main` that changes more than docs runs the tests, builds the app and uploads it to TestFlight (`.github/workflows/ios.yml`). A pull request runs the tests and the build only.
+
+The upload job takes its secrets from the GitHub environment `testflight`, which only `main` can use: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`, `SIGNING_P12_PASSWORD`, and base64 copies of the p12 and the profile in `SIGNING_P12` and `PROFILE_BOBOTARENA2`. The compile runs in a separate job without them. After you renew the signing files, set those secrets again.
+
+To set up signing or upload by hand:
+
 With an App Store Connect API key in `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_PATH`, and `RA2_IOS_BUNDLE_ID` set:
 
 1. `tools/ios/appstore ids` registers the App ID.
