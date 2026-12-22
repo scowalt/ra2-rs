@@ -49,6 +49,8 @@ pub(crate) struct Session {
     pub counted_out: [bool; 4],
     pub winners: [bool; 4],
     pub selected: [Option<usize>; 4],
+    /// Damage the player's robot brings into the next match from an earlier event round.
+    pub wear: arena_core::repair::Wear,
     pub minutes: u32,
     pub weight: Option<u32>,
     pub hazards: bool,
@@ -95,6 +97,7 @@ impl Default for Session {
             counted_out: [false; 4],
             winners: [false; 4],
             selected: [None; 4],
+            wear: default(),
             minutes: 5,
             weight: None,
             hazards: true,
@@ -412,6 +415,7 @@ pub(crate) fn lifecycle(
     }
     if s.start {
         s.start = false;
+        let mut wear = std::mem::take(&mut s.wear);
         clear(&mut s, &mut commands);
         let result = (|| -> Result<(), String> {
             if !s.ready() {
@@ -460,6 +464,9 @@ pub(crate) fn lifecycle(
                     i
                 };
                 robot.placement = Some(loaded.starts[start]);
+                if i == 0 {
+                    robot.wear = std::mem::take(&mut wear);
+                }
                 let spawned = crate::gameplay::spawn::robot(
                     &mut commands,
                     &mut robot,

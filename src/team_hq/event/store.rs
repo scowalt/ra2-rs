@@ -1,5 +1,9 @@
 //! Plain-text sidecar that lets an event be finished later: Teams/Team{id}/Event.txt.
 use super::run::{Entrant, EventRun, FIELD, Round, Stage, Tally};
+use arena_core::{
+    Vec3,
+    repair::{BENCH_SECONDS, Wear},
+};
 use std::path::{Path, PathBuf};
 
 const HEADER: &str = "RA2-RS-EVENT 1";
@@ -57,6 +61,15 @@ pub fn encode(run: &EventRun) -> String {
             .fastest_win
             .map_or("none".into(), |seconds| seconds.to_string()),
     );
+    if let Some(seconds) = run.bench {
+        text += &format!("bench {seconds}\n");
+    }
+    for (component, left) in &run.wear.parts {
+        text += &format!("part {component} {left}\n");
+    }
+    for (vertex, p) in &run.wear.dents {
+        text += &format!("dent {vertex} {} {} {}\n", p.x, p.y, p.z);
+    }
     for round in &run.rounds {
         text += "round\n";
         for (group, winner) in round.groups.iter().zip(&round.winners) {
@@ -72,6 +85,18 @@ pub fn encode(run: &EventRun) -> String {
         }
     }
     text
+}
+
+/// The numbers of an optional damage line, such as `part 3 0.25`.
+fn damage_line<const N: usize>(line: &str) -> Result<(usize, [f32; N]), String> {
+    let invalid = "Invalid damage in the saved event";
+    let mut numbers = line.split(' ').skip(1);
+    let index = numbers.next().and_then(|n| n.parse().ok()).ok_or(invalid)?;
+    let values: Vec<f32> = numbers
+        .map(|n| n.parse().ok().filter(|v: &f32| v.is_finite()))
+        .collect::<Option<_>>()
+        .ok_or(invalid)?;
+    Ok((index, values.try_into().map_err(|_| invalid)?))
 }
 
 pub fn decode(text: &str) -> Result<EventRun, String> {
@@ -121,7 +146,27 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
         _ => return Err("Invalid stage in the saved event".into()),
     };
     let mut rounds: Vec<Round> = vec![];
+    let mut wear = Wear::default();
+    let mut bench = None;
     for line in lines {
+        match line.split(' ').next() {
+            Some("bench") => {
+                let (seconds, []) = damage_line(line)?;
+                bench = Some(u32::try_from(seconds).map_err(|_| "Invalid repair time")?);
+                continue;
+            }
+            Some("part") => {
+                let (component, [left]) = damage_line(line)?;
+                wear.parts.insert(component, left);
+                continue;
+            }
+            Some("dent") => {
+                let (vertex, position) = damage_line(line)?;
+                wear.dents.insert(vertex, Vec3::from_array(position));
+                continue;
+            }
+            _ => {}
+        }
         if line == "round" {
             rounds.push(Round {
                 groups: vec![],
@@ -153,6 +198,8 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
         stage,
         in_match,
         tally,
+        wear,
+        bench,
     };
     validate(&run)?;
     Ok(run)
@@ -187,6 +234,18 @@ fn validate(run: &EventRun) -> Result<(), String> {
     };
     if run.rounds.len() != rounds || !run.rounds.iter().enumerate().all(fits) {
         return invalid();
+    }
+    let between_rounds = matches!(run.stage, Stage::Round { round: 1.. }) && !run.in_match;
+    if run
+        .bench
+        .is_some_and(|seconds| !between_rounds || seconds > BENCH_SECONDS)
+        || run
+            .wear
+            .parts
+            .values()
+            .any(|left| !(0. ..1.).contains(left))
+    {
+        return Err("The saved event does not describe a valid repair bench".into());
     }
     Ok(())
 }
@@ -259,6 +318,63 @@ mod tests {
         assert!(decode(&text.replace("bots 2", "bots 3")).is_err());
         assert!(decode(&text.replace("fastest none", "fastest soon")).is_err());
         assert!(decode(&text[..text.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn damage_and_the_repair_clock_round_trip_exactly() {
+        let mut run = started();
+        run.finish_match(MatchResult::Won {
+            points: 31,
+            kills: 1,
+            seconds: 87.25,
+        });
+        run.wear = Wear {
+            parts: [(0, 1. / 3.), (2, 0.), (11, 0.999_999_9)].into(),
+            dents: [
+                (0, Vec3::new(-0.1, 1e-7, 0.333_333_34)),
+                (941, Vec3::new(2.5, -0., 7.)),
+            ]
+            .into(),
+        };
+        run.bench = Some(1234);
+        assert_eq!(decode(&encode(&run)).unwrap(), run);
+        run.bench = None;
+        assert_eq!(decode(&encode(&run)).unwrap(), run);
+        run.begin_match().unwrap();
+        assert_eq!(decode(&encode(&run)).unwrap(), run);
+    }
+
+    #[test]
+    fn invalid_damage_and_impossible_benches_are_refused() {
+        let mut run = started();
+        let first = encode(&run);
+        run.finish_match(MatchResult::Won {
+            points: 0,
+            kills: 0,
+            seconds: 1.,
+        });
+        run.wear.parts.insert(3, 0.5);
+        run.wear.dents.insert(4, Vec3::ONE);
+        let text = encode(&run);
+        assert!(decode(&text).is_ok());
+        for (good, bad) in [
+            ("bench 1800", "bench 1801"),
+            ("bench 1800", "bench -1"),
+            ("bench 1800", "bench 1800 1"),
+            ("bench 1800", "bench"),
+            ("in_match 0", "in_match 1"),
+            ("part 3 0.5", "part 3 1"),
+            ("part 3 0.5", "part 3 -0.5"),
+            ("part 3 0.5", "part 3 NaN"),
+            ("part 3 0.5", "part 3"),
+            ("part 3 0.5", "part x 0.5"),
+            ("dent 4 1 1 1", "dent 4 1 1"),
+            ("dent 4 1 1 1", "dent 4 1 inf 1"),
+        ] {
+            assert!(text.contains(good));
+            assert!(decode(&text.replace(good, bad)).is_err(), "{bad}");
+        }
+        assert!(decode(&first.replace("round\n", "bench 60\nround\n")).is_err());
     }
 
     #[test]

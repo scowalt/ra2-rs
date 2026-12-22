@@ -10,7 +10,7 @@ use ra2_formats::{
     assembly::{self, ResolvedComponent},
     components::{ComponentDefinition, normalize},
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 struct Paint<'a>(&'a [u8]);
 impl TextureSource for Paint<'_> {
     fn read(&self, _: &str) -> Result<TextureBytes, String> {
@@ -65,6 +65,7 @@ pub(crate) fn robot(
         .ok_or("Robot ground placement was not set")?;
     placement.translation.y += -assembly.bounds.0.y + 0.12;
     let placement = placement.to_matrix();
+    garage.origin = placement * Mat4::from_rotation_y(robot.heading);
     let rest = ra2_formats::pose::body_frames(&rig)?;
     for joint in &mut rig.joints {
         if joint.kind == ActuatorKind::Burst {
@@ -78,6 +79,11 @@ pub(crate) fn robot(
 
     garage.damage = damage::State::default();
     garage.damage.health = ra2_formats::health::build(robot, &definitions)?;
+    garage.damage.detached_roots = garage.wear.apply(&mut garage.damage.health, robot);
+    let missing: BTreeSet<usize> = (0..robot.components.len())
+        .filter(|&i| !garage.damage.health.parts[i].attached)
+        .collect();
+    let mut empty_bodies = BTreeSet::new();
     garage.damage.shell = Some(super::surface::Shell::new(&models[0].model)?);
     garage.damage.supplies = definitions
         .iter()
@@ -95,7 +101,6 @@ pub(crate) fn robot(
         .collect();
     let mut cache = TextureCache::default();
     for (body_index, body) in rig.bodies.iter().enumerate() {
-        let mut shapes = vec![];
         let mut parts = damage::BodyParts::default();
         let inverse = body.frame.inverse();
         let mut visual_models = vec![];
@@ -250,12 +255,11 @@ pub(crate) fn robot(
                         ),
                         position: translation,
                         rotation,
-                        collider: collider.clone(),
+                        collider,
                     });
-                    shapes.push((translation, rotation, collider));
                 }
             }
-            if model.objects.iter().any(|o| o.visible) {
+            if model.objects.iter().any(|o| o.visible) && !missing.contains(&i) {
                 visual_models.push((i, model));
             }
         }
@@ -274,15 +278,25 @@ pub(crate) fn robot(
                 .map_or(0, |j| j.component);
             parts.masses.push((owner, body.mass.max(0.01)));
         }
+        parts.shed(&missing);
+        // A body that lost everything stays in place to keep the rig's indices, as after a break.
+        let empty = body_index > 0
+            && parts.solids.is_empty()
+            && parts.masses.is_empty()
+            && visual_models.is_empty();
         // Zero-volume axle bodies are valid; attached wheels add geometry to the same group.
-        let collider = if shapes.is_empty() {
+        let collider = if parts.solids.is_empty() {
             Collider::ball(0.005)
         } else {
-            Collider::compound(shapes)
+            Collider::compound(
+                parts
+                    .solids
+                    .iter()
+                    .map(|s| (s.position, s.rotation, s.collider.clone()))
+                    .collect(),
+            )
         };
-        let transform = Transform::from_matrix(
-            placement * Mat4::from_rotation_y(robot.heading) * rest[body_index],
-        );
+        let transform = Transform::from_matrix(garage.origin * rest[body_index]);
         let mass_properties = if let Some(hub) = rig
             .joints
             .iter()
@@ -354,6 +368,13 @@ pub(crate) fn robot(
             treads,
             RobotOwner(garage.id),
         ));
+        if empty {
+            empty_bodies.insert(body_index);
+            commands
+                .entity(entity)
+                .insert(RigidBody::Fixed)
+                .remove::<Collider>();
+        }
         for (i, model) in visual_models {
             let model = if i == 0 {
                 garage
@@ -388,6 +409,9 @@ pub(crate) fn robot(
                 && let Some(shell) = &mut garage.damage.shell
             {
                 shell.meshes = prepared.mesh_handles().cloned().collect();
+                if let Err(error) = shell.restore_dents(&garage.wear.dents, meshes) {
+                    warn!("{}: {error}", robot.name);
+                }
             }
             let visual = prepared.spawn_on_layer(
                 commands,
@@ -401,6 +425,9 @@ pub(crate) fn robot(
         garage.damage.bodies.push(parts);
     }
     for (i, j) in rig.joints.iter().enumerate() {
+        if missing.contains(&j.component) || empty_bodies.contains(&j.child) {
+            continue;
+        }
         let parent = rig.bodies[j.parent]
             .frame
             .inverse()

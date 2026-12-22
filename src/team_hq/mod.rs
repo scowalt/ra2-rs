@@ -423,6 +423,7 @@ impl Headquarters {
             "events button" => self.tab = 2,
             "history button" => self.tab = 3,
             "workshop button" => {
+                self.ensure_robot_free()?;
                 let id = self.team()?;
                 let path = robot_path(&self.root, id, self.slot);
                 if self.teams.records[id].robots().contains(&self.slot) {
@@ -778,8 +779,11 @@ fn sync(
                     .extend(["export button".into(), "scrap button".into()]);
             }
             if hq.slot_selected && active.as_ref().is_some_and(|run| run.slot == hq.slot) {
-                ui.disabled
-                    .extend(["import button".into(), "scrap button".into()]);
+                ui.disabled.extend([
+                    "workshop button".into(),
+                    "import button".into(),
+                    "scrap button".into(),
+                ]);
             }
         }
         data::bind(

@@ -1,6 +1,7 @@
 //! A competition event in progress: a seeded single-elimination field of sixteen entrants.
 //! Pure state with no Bevy types, so every transition is unit-tested.
 
+use arena_core::repair::{BENCH_SECONDS, Wear};
 use std::collections::BTreeMap;
 
 pub const FIELD: usize = 16;
@@ -80,6 +81,11 @@ pub struct EventRun {
     pub stage: Stage,
     pub in_match: bool,
     pub tally: Tally,
+    /// Damage the player's robot starts its next match with.
+    pub wear: Wear,
+    /// Seconds left on the repair clock. The bench opens when a round is won and closes for good
+    /// when the player finishes or the next match starts.
+    pub bench: Option<u32>,
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -118,6 +124,8 @@ impl EventRun {
             stage: Stage::Round { round: 0 },
             in_match: false,
             tally: Tally::default(),
+            wear: Wear::default(),
+            bench: None,
         })
     }
     pub fn rounds_won(&self) -> usize {
@@ -159,6 +167,22 @@ impl EventRun {
             return Err("This event is over".into());
         }
         self.in_match = true;
+        self.bench = None;
+        Ok(())
+    }
+    /// A repair is all or nothing: one that needs more time than the clock shows is refused.
+    pub fn repair(&mut self, component: usize) -> Result<(), String> {
+        let remaining = self.bench.as_mut().ok_or("The repair bench is closed")?;
+        let repair = self
+            .wear
+            .repairs()
+            .into_iter()
+            .find(|repair| repair.component == component)
+            .ok_or("Select a part to repair")?;
+        *remaining = remaining
+            .checked_sub(repair.seconds)
+            .ok_or("There is not enough time left for this repair")?;
+        self.wear.repair(component);
         Ok(())
     }
     /// A match left unfinished, or interrupted by quitting the game, counts as a loss.
@@ -173,6 +197,7 @@ impl EventRun {
     }
     pub fn finish_match(&mut self, result: MatchResult) {
         self.in_match = false;
+        self.bench = None;
         let Stage::Round { round } = self.stage else {
             return;
         };
@@ -203,6 +228,7 @@ impl EventRun {
                         .copied()
                         .collect::<Vec<_>>();
                     self.rounds.push(Round::new(next, self.bots));
+                    self.bench = Some(BENCH_SECONDS);
                     Stage::Round { round: round + 1 }
                 };
             }
@@ -222,6 +248,7 @@ impl EventRun {
     }
     pub fn forfeit(&mut self) {
         self.in_match = false;
+        self.bench = None;
         if let Stage::Round { round } = self.stage {
             self.resolve_round(round, Fate::Beaten(None));
             self.stage = Stage::Eliminated { round };
@@ -464,6 +491,42 @@ mod tests {
         started.abandon_match();
         assert_eq!(started.stage, Stage::Eliminated { round: 0 });
         assert_eq!(started.tally.losses, 1);
+    }
+
+    #[test]
+    fn every_round_won_but_the_last_opens_the_bench_until_the_next_match() {
+        let mut run = run(2, 4, 5);
+        for _ in 0..3 {
+            assert_eq!(run.bench, None);
+            run.begin_match().unwrap();
+            run.finish_match(win());
+            assert_eq!(run.bench, Some(1800));
+            run.begin_match().unwrap();
+        }
+        run.finish_match(win());
+        assert_eq!((run.stage, run.bench), (Stage::Won, None));
+    }
+
+    #[test]
+    fn repairs_spend_the_clock_and_one_that_does_not_fit_changes_nothing() {
+        let mut run = run(2, 4, 5);
+        assert!(run.repair(1).is_err());
+        run.finish_match(win());
+        run.wear.parts = [(0, 0.75), (1, 0.), (4, 0.25)].into();
+        run.repair(1).unwrap();
+        assert_eq!(run.bench, Some(600));
+        let before = run.clone();
+        assert_eq!(
+            run.repair(4),
+            Err("There is not enough time left for this repair".into())
+        );
+        assert!(run.repair(1).is_err() && run.repair(9).is_err());
+        assert_eq!(run, before);
+        run.repair(0).unwrap();
+        assert_eq!(run.bench, Some(300));
+        assert_eq!(run.wear.parts, [(4, 0.25)].into());
+        run.forfeit();
+        assert_eq!(run.bench, None);
     }
 
     #[test]

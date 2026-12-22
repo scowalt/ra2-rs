@@ -28,6 +28,10 @@ struct Scores {
     best_rank: u32,
 }
 
+/// The component the player lost in the first match.
+#[derive(Resource)]
+struct Lost(usize);
+
 #[derive(Resource)]
 struct Baseline {
     arena: usize,
@@ -125,6 +129,18 @@ fn press(world: &mut World, name: &str) -> Option<Entity> {
         window,
     });
     Some(window)
+}
+
+fn release(world: &mut World) {
+    let window = world
+        .query_filtered::<Entity, With<Window>>()
+        .single(world)
+        .unwrap();
+    world.write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state: ButtonState::Released,
+        window,
+    });
 }
 
 fn teams(world: &World) -> Teams {
@@ -235,6 +251,47 @@ fn knock_out_opponents() -> Action {
     })
 }
 
+/// Wins the round, but the player loses a wheel, half of another and a quarter of the chassis.
+fn win_damaged() -> Action {
+    Arc::new(|w| {
+        knock_out_opponents()(w);
+        let [lost, worn] = wheels(w);
+        let root = w.resource::<Session>().robots[0].bodies[0];
+        let hull = w.get::<Transform>(root).unwrap().translation;
+        let mut s = w.resource_mut::<Session>();
+        let damage = &mut s.robots[0].damage;
+        for (part, share) in [(lost, 2.), (worn, 0.5), (0, 0.25)] {
+            let amount = damage.health.parts[part].maximum * share;
+            damage.pending.push((part, amount, hull + Vec3::Y));
+        }
+    })
+}
+fn wheels(world: &World) -> [usize; 2] {
+    let robot = &world.resource::<Session>().robots[0];
+    let parts = &robot.document.as_ref().unwrap().components;
+    let mut wheels = (0..parts.len()).filter(|&i| parts[i].class == "Wheel");
+    std::array::from_fn(|_| wheels.next().unwrap())
+}
+/// Without repairs the wheel stays off and the rest starts with the HP it had left.
+fn win_with_carried_damage() -> Action {
+    Arc::new(|w| {
+        let [lost, worn] = wheels(w);
+        let robot = &w.resource::<Session>().robots[0];
+        let parts = &robot.damage.health.parts;
+        assert_eq!(robot.damage.detached_roots, [lost]);
+        assert!(!parts[lost].attached && parts[worn].attached);
+        assert!(parts[worn].fraction() <= 0.5 && parts[0].fraction() <= 0.75);
+        assert!(!robot.wear.dents.is_empty());
+        knock_out_opponents()(w);
+    })
+}
+fn repairs(world: &World) -> Vec<(String, String)> {
+    world.resource::<legacy_ui::State>().cells["repairs list"]
+        .chunks(2)
+        .map(|row| (row[0].label.clone(), row[1].label.clone()))
+        .collect()
+}
+
 fn script() -> Vec<Step> {
     let mut s = vec![];
     s.push(act(|w| {
@@ -289,7 +346,7 @@ fn script() -> Vec<Step> {
         assert!(regions.contains_key("bracket group"));
     }));
 
-    s.extend(fight(Some("4-match"), knock_out_opponents()));
+    s.extend(fight(Some("4-match"), win_damaged()));
     s.extend(look("5-results"));
     s.push(act(|w| {
         assert_eq!(w.resource::<Session>().winners, [true, false, false, false]);
@@ -301,6 +358,78 @@ fn script() -> Vec<Step> {
     }));
     s.extend(click("continue button"));
     s.push(on_page(Page::Event));
+    s.extend(look("5b-repairs"));
+    s.push(act(|w| {
+        assert_eq!(shown(w, "repair time"), "30:00");
+        assert_eq!(shown(w, "repairs title"), "Round 1 Repairs");
+        let rows = repairs(w);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[0].1, "20:00", "the knocked-off wheel comes first");
+        assert_eq!(rows[1], ("Chassis".into(), "5:00".into()));
+        assert_eq!(rows[2].1, "10:00");
+        let ui = w.resource::<legacy_ui::State>();
+        assert!(ui.disabled.contains("repair button"));
+    }));
+    s.extend(click("Help button"));
+    s.extend(look("5c-repairs-help"));
+    s.push(act(|w| assert!(w.resource::<Event>().help)));
+    s.extend(click("close button"));
+
+    // Leaving for the main menu and coming back does not give the clock back.
+    s.push(act(|w| {
+        let lost = *run_of(w)
+            .wear
+            .parts
+            .iter()
+            .find(|(_, left)| **left == 0.)
+            .unwrap()
+            .0;
+        w.insert_resource(Lost(lost));
+    }));
+    s.push(Step::Run(Arc::new(|w| {
+        let name = format!("repair:{}", w.resource::<Lost>().0);
+        press(w, &name).expect("the lost wheel is listed");
+    })));
+    s.push(Step::Run(Arc::new(release)));
+    s.push(Step::Wait(14));
+    s.extend(look("5d-repair-selected"));
+    s.extend(click("repair button"));
+    s.extend(look("5e-wheel-repaired"));
+    s.push(act(|w| {
+        assert_eq!(shown(w, "repair time"), "10:00");
+        assert_eq!(repairs(w).len(), 2);
+    }));
+    s.extend(click("MainMenu button"));
+    s.push(on_page(Page::Main));
+    s.push(act(|w| {
+        w.resource_mut::<Navigation>().page = Page::TeamHQ;
+    }));
+    s.push(Step::Wait(8));
+    s.extend(click("event:0"));
+    s.push(on_page(Page::Event));
+    s.push(Step::Wait(8));
+    s.extend(click("repair:0"));
+    s.extend(click("repair button"));
+    s.push(act(|w| {
+        assert_eq!(shown(w, "repair time"), "5:00");
+        let rows = repairs(w);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, "10:00");
+    }));
+    s.push(Step::Run(Arc::new(|w| {
+        let last = *run_of(w).wear.parts.keys().next().unwrap();
+        press(w, &format!("repair:{last}")).expect("the worn wheel is listed");
+    })));
+    s.push(Step::Run(Arc::new(release)));
+    s.push(Step::Wait(14));
+    s.extend(click("repair button"));
+    s.extend(look("5f-not-enough-time"));
+    s.push(act(|w| {
+        assert!(w.resource::<Event>().message.is_some());
+        assert_eq!(run_of(w).bench, Some(300));
+    }));
+    s.extend(click("ok button"));
+    s.extend(click("finished button"));
     s.extend(look("6-bracket-round-2"));
     s.push(act(|w| {
         let run = run_of(w);
@@ -345,6 +474,10 @@ fn script() -> Vec<Step> {
             "The robot in the event can be scrapped"
         );
         assert!(
+            ui.disabled.contains("workshop button"),
+            "The robot in the event can be rebuilt"
+        );
+        assert!(
             ui.disabled.contains("import button"),
             "The robot in the event can be replaced"
         );
@@ -361,7 +494,9 @@ fn script() -> Vec<Step> {
     s.push(on_page(Page::Event));
     s.extend(look("9-resumed-bracket"));
     s.push(act(|w| {
-        assert_eq!(run_of(w).stage, Stage::Round { round: 1 })
+        assert_eq!(run_of(w).stage, Stage::Round { round: 1 });
+        assert_eq!(run_of(w).bench, None);
+        assert_eq!(run_of(w).wear.parts.len(), 1);
     }));
 
     s.extend(click("forfeit button"));
@@ -421,12 +556,27 @@ fn script() -> Vec<Step> {
     s.push(on_page(Page::Event));
     for round in 0..4 {
         s.extend(fight(
-            (round == 3).then_some("13-final-match"),
-            knock_out_opponents(),
+            [
+                None,
+                Some("12b-round-2-damaged"),
+                None,
+                Some("13-final-match"),
+            ][round],
+            match round {
+                0 => win_damaged(),
+                1 => win_with_carried_damage(),
+                _ => knock_out_opponents(),
+            },
         ));
         s.extend(click("continue button"));
         s.push(on_page(Page::Event));
         s.push(Step::Wait(8));
+        if round == 0 {
+            s.extend(look("12a-repairs-skipped"));
+        }
+        if round < 3 {
+            s.extend(click("finished button"));
+        }
     }
     s.push(until("the results window", |w| {
         w.resource::<Event>().finished.is_some()
@@ -478,6 +628,9 @@ fn script() -> Vec<Step> {
         s.extend(click("continue button"));
         s.push(on_page(Page::Event));
         s.push(Step::Wait(8));
+        if round == 0 {
+            s.extend(click("finished button"));
+        }
     }
     s.push(until("the results window", |w| {
         w.resource::<Event>().finished.is_some()
