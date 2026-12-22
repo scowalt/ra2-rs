@@ -442,6 +442,12 @@ fn run(world: &mut World, mut check: Local<Check>) {
             world
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(KeyCode::KeyW);
+            // The opponent is computer driven. Without power it can neither drive nor fire,
+            // so any points it gets come from being rammed.
+            let mut session = world.resource_mut::<Session>();
+            let rig = session.robots[1].rig.as_mut().unwrap();
+            rig.electrical.remaining = 0.;
+            rig.pneumatic.remaining = 0.;
             // Arrange a collision between native robots; do not inject HP or points.
             let assemblies = world
                 .resource::<Session>()
