@@ -7,7 +7,7 @@ use super::{
     spec::EventSpec,
 };
 use crate::{
-    battle::Session,
+    battle::{Announcer, Scene, Session},
     frontend::{Navigation, Page},
     legacy_ui::{
         self, State, UiEvent,
@@ -52,6 +52,7 @@ pub fn input(
     mut nav: ResMut<Navigation>,
     mut session: ResMut<Session>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
+    mut announcer: ResMut<Announcer>,
     options: Res<crate::Options>,
     catalog: Res<crate::editor::catalog::Catalog>,
     mut assets: ResMut<LegacyAssets>,
@@ -78,10 +79,14 @@ pub fn input(
     let Some(data) = data else {
         return;
     };
-    if arrived && let Err(error) = flow::arrive(&mut hq, &data, &mut event, session.error.is_some())
-    {
-        event.message = Some(error);
-        event.touch();
+    if arrived {
+        if let Err(error) = flow::arrive(&mut hq, &data, &mut event, session.error.is_some()) {
+            event.message = Some(error);
+            event.touch();
+        }
+        for line in event.announce() {
+            announcer.say(Scene::Bracket, format!("Sounds/announcers/{line}.wav"));
+        }
     }
     for ui_event in std::mem::take(&mut events.0) {
         let UiEvent::Activate { name, owner, .. } = ui_event else {

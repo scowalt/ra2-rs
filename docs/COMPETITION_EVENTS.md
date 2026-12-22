@@ -41,6 +41,10 @@ King of the Hill and Tabletop keep their rules. Matches between AI teams have no
 draw picks each winner. A match that ends with no winner is replayed. Leaving a started match,
 choosing End Match in the pause menu, or closing the game during a match counts as a loss.
 
+When the bracket opens on a round, the announcer says "We begin round one of the event. The winner
+of this match will head to round two!" with the original `Event_*` recordings
+(`EventRun::announcement`). A round is announced once per visit; the last round has no second line.
+
 Rounds won pick the prize: the event lists `rounds + 1` prizes, the last for winning the event.
 
 ## Results window
