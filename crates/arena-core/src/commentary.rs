@@ -133,9 +133,8 @@ impl Commentator {
         }
     }
     pub fn notice(&mut self, moment: Moment) {
-        if !self.noticed.iter().any(|(m, _)| *m == moment) {
-            self.noticed.push((moment, self.clock));
-        }
+        self.noticed.retain(|(m, _)| *m != moment);
+        self.noticed.push((moment, self.clock));
     }
     /// Call once per step of play, after its moments. Returns the recording to start now.
     pub fn advance(&mut self, dt: f32) -> Option<&'static str> {
@@ -360,6 +359,12 @@ mod tests {
             [at(6., Moment::PartLost)(t), at(8., Moment::KnockedOut)(t)].concat()
         });
         assert_eq!(earlier.last_word(), None);
+
+        // The first knockout still waits for the opening to pass when the second ends the match.
+        let mut pending = Commentator::new(1);
+        assert!(play(&mut pending, 5., at(3., Moment::KnockedOut)).is_empty());
+        pending.notice(Moment::KnockedOut);
+        assert!(pending.last_word().is_some());
     }
 
     #[test]
