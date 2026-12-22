@@ -7,6 +7,7 @@ mod desktop;
 mod destruction;
 mod device_check;
 mod editor;
+mod effects;
 mod exhibition;
 mod frontend;
 mod gamepad;
