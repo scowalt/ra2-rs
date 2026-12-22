@@ -5,6 +5,7 @@ pub(crate) mod check;
 mod flow;
 mod run;
 mod settle;
+mod showcase;
 pub(super) mod spec;
 mod store;
 mod ui;
@@ -21,6 +22,7 @@ pub(super) struct EventPlugin;
 impl Plugin for EventPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Event>()
+            .add_systems(Startup, showcase::setup)
             .add_systems(
                 Update,
                 ui::capture
@@ -29,7 +31,7 @@ impl Plugin for EventPlugin {
             )
             .add_systems(
                 Update,
-                (ui::input, ui::bind)
+                (ui::input, ui::bind, showcase::update)
                     .chain()
                     .after(legacy_ui::Input)
                     .after(crate::battle::lifecycle)
