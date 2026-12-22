@@ -42,6 +42,7 @@ pub struct Headquarters {
     pub selected: Option<usize>,
     pub slot: usize,
     slot_selected: bool,
+    slot_auto: bool,
     tab: usize,
     dialog: Option<Dialog>,
     logo: String,
@@ -131,6 +132,7 @@ fn setup(mut commands: Commands, options: Res<Options>, mut assets: ResMut<Legac
         selected,
         slot: 0,
         slot_selected: false,
+        slot_auto: false,
         tab: 0,
         dialog,
         logo: String::new(),
@@ -206,14 +208,16 @@ impl Headquarters {
         event::active_run(&self.root, team, &self.teams.records[team], self.catalogue)
     }
     fn pick_import_slot(&mut self) -> Result<(), String> {
-        if self.slot_selected {
+        if self.slot_selected && !self.slot_auto {
             return Ok(());
         }
+        self.slot_selected = false;
         let robots = self.teams.records[self.team()?].robots();
         self.slot = (0..6).find(|slot| !robots.contains(slot)).ok_or(
             "All six robot slots are full. Select the robot you want to replace, then choose Import Bot again.",
         )?;
         self.slot_selected = true;
+        self.slot_auto = true;
         Ok(())
     }
     fn ensure_robot_free(&self) -> Result<(), String> {
@@ -352,6 +356,7 @@ impl Headquarters {
             {
                 self.slot = slot.min(5);
                 self.slot_selected = true;
+                self.slot_auto = false;
             }
             if let Some(logo) = name.strip_prefix("logo:") {
                 self.logo = logo.into();
@@ -376,6 +381,7 @@ impl Headquarters {
         {
             self.slot = slot.min(5);
             self.slot_selected = true;
+            self.slot_auto = false;
             return Ok(());
         }
         match name {
@@ -972,6 +978,7 @@ mod tests {
             selected: Some(0),
             slot: 2,
             slot_selected: true,
+            slot_auto: false,
             tab: 0,
             dialog: Some(Dialog::Import),
             logo: String::new(),
@@ -1014,44 +1021,12 @@ mod tests {
     fn import_works_before_a_robot_slot_is_picked() {
         let root = std::env::temp_dir().join(format!("ra2-hq-import-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let press_import = |robots: &[usize]| {
-            let mut teams = Teams::default();
-            teams.active.push(0);
-            for &slot in robots {
-                teams.records[0].set_robot(slot, true).unwrap();
-            }
-            write_atomic(&root.join("Teams/Teams.txt"), &teams.encode()).unwrap();
-            let mut app = App::new();
-            app.insert_resource(Headquarters {
-                root: root.clone(),
-                teams,
-                selected: Some(0),
-                slot: 0,
-                slot_selected: false,
-                tab: 0,
-                dialog: None,
-                logo: String::new(),
-                revision: 0,
-                catalogue: 0,
-            })
-            .insert_resource(Navigation {
-                page: Page::TeamHQ,
-                back: Page::Main,
-            })
-            .init_resource::<legacy_ui::State>()
-            .init_resource::<LegacyAssets>()
-            .add_systems(Update, sync);
-            app.update();
-            let world = app.world_mut();
-            let mut ui = world.remove_resource::<legacy_ui::State>().unwrap();
-            assert!(!ui.disabled.contains("import button"));
-            assert!(ui.disabled.contains("scrap button"));
-            let mut hq = world.remove_resource::<Headquarters>().unwrap();
+        let press = |hq: &mut Headquarters, name: &str| {
             let settings = EngineSettings::default();
-            let result = hq.activate(
-                "import button",
+            hq.activate(
+                name,
                 "",
-                &mut ui,
+                &mut legacy_ui::State::default(),
                 &mut Editor::default(),
                 &mut Navigation {
                     page: Page::TeamHQ,
@@ -1059,21 +1034,57 @@ mod tests {
                 },
                 &mut Draft(settings.clone()),
                 &settings,
-            );
-            (hq, result)
+            )
         };
+        let mut teams = Teams::default();
+        teams.active.push(0);
+        for slot in [0, 1, 2, 3] {
+            teams.records[0].set_robot(slot, true).unwrap();
+        }
+        write_atomic(&root.join("Teams/Teams.txt"), &teams.encode()).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Headquarters {
+            root: root.clone(),
+            teams,
+            selected: Some(0),
+            slot: 0,
+            slot_selected: false,
+            slot_auto: false,
+            tab: 0,
+            dialog: None,
+            logo: String::new(),
+            revision: 0,
+            catalogue: 0,
+        })
+        .insert_resource(Navigation {
+            page: Page::TeamHQ,
+            back: Page::Main,
+        })
+        .init_resource::<legacy_ui::State>()
+        .init_resource::<LegacyAssets>()
+        .add_systems(Update, sync);
+        app.update();
+        let disabled = &app.world().resource::<legacy_ui::State>().disabled;
+        assert!(!disabled.contains("import button"));
+        assert!(disabled.contains("scrap button"));
 
-        let (mut hq, result) = press_import(&[0, 1]);
-        assert_eq!(result, Ok(()));
-        assert!(matches!(hq.dialog, Some(Dialog::Import)));
-        assert!(hq.slot_selected);
+        let mut hq = app.world_mut().remove_resource::<Headquarters>().unwrap();
         let bot = pack::tests::sample_bot();
-        hq.import_robot(&bot).unwrap();
-        assert_eq!(std::fs::read(robot_path(&root, 0, 2)).unwrap(), bot);
+        for slot in [4, 5] {
+            assert_eq!(press(&mut hq, "import button"), Ok(()));
+            assert!(matches!(hq.dialog, Some(Dialog::Import)));
+            assert_eq!((hq.slot, hq.slot_selected), (slot, true));
+            hq.import_robot(&bot).unwrap();
+            assert_eq!(std::fs::read(robot_path(&root, 0, slot)).unwrap(), bot);
+            hq.dialog = None;
+        }
 
-        let (hq, result) = press_import(&[0, 1, 2, 3, 4, 5]);
-        assert!(result.is_err_and(|e| e.contains("replace")));
+        assert!(press(&mut hq, "import button").is_err_and(|e| e.contains("replace")));
         assert!(hq.dialog.is_none() && !hq.slot_selected);
+        press(&mut hq, "robot:5").unwrap();
+        assert_eq!(press(&mut hq, "import button"), Ok(()));
+        assert!(matches!(hq.dialog, Some(Dialog::Import)));
+        assert_eq!(hq.slot, 5);
         let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
@@ -1111,6 +1122,7 @@ mod tests {
             selected: Some(0),
             slot: 0,
             slot_selected: false,
+            slot_auto: false,
             tab: 0,
             dialog: None,
             logo: String::new(),
