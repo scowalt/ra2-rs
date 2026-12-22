@@ -2,6 +2,8 @@
 pub(crate) mod camera;
 pub(crate) mod damage;
 pub(crate) mod device_effects;
+#[cfg(test)]
+mod device_tests;
 pub(crate) mod devices;
 pub(crate) mod drive;
 #[cfg(test)]

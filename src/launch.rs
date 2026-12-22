@@ -16,8 +16,8 @@ Game files are found beside this executable or in the current directory.
 --config FILE overrides embedded game settings; --settings-file FILE overrides preferences.
 --editor-file BOT opens a robot in the workshop.
 --help, --version and --font-license require no assets.
-Developer checks: --workshop-check, --exhibition-check, --event-check, --multiplayer-check, --editor-smoke-test,
---damage-check, --destruction-check, --smoke-test.
+Developer checks: --workshop-check, --exhibition-check, --event-check, --device-check, --multiplayer-check,
+--editor-smoke-test, --damage-check, --destruction-check, --smoke-test.
 "
 );
 
@@ -133,6 +133,7 @@ impl Options {
             workshop_check: false,
             exhibition_check: false,
             event_check: false,
+            device_check: false,
             multiplayer_check: false,
             destruction: false,
             destruction_check: false,
@@ -164,6 +165,7 @@ impl Options {
                 "--multiplayer-check" => o.multiplayer_check = true,
                 "--exhibition-check" => o.exhibition_check = true,
                 "--event-check" => o.event_check = true,
+                "--device-check" => o.device_check = true,
                 "--editor-smoke-test" => {
                     o.editor = true;
                     o.editor_smoke_test = true;

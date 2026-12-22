@@ -250,6 +250,7 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
         workshop_check: false,
         exhibition_check: false,
         event_check: false,
+        device_check: false,
         multiplayer_check: false,
         destruction: false,
         destruction_check: false,

@@ -5,6 +5,7 @@ mod controls_reminder;
 mod damage;
 mod desktop;
 mod destruction;
+mod device_check;
 mod editor;
 mod exhibition;
 mod frontend;
@@ -53,6 +54,7 @@ pub struct Options {
     pub workshop_check: bool,
     pub exhibition_check: bool,
     pub event_check: bool,
+    pub device_check: bool,
     pub multiplayer_check: bool,
     pub destruction: bool,
     pub destruction_check: bool,
@@ -113,6 +115,7 @@ pub fn run(options: Options) {
     let offscreen_check = options.workshop_check
         || options.exhibition_check
         || options.event_check
+        || options.device_check
         || options.multiplayer_check;
     let preferences = if offscreen_check {
         // These checks render to an 800x600 texture and inject logical window coordinates.
@@ -185,6 +188,9 @@ pub fn run(options: Options) {
     }
     if app.world().resource::<Options>().event_check {
         app.add_plugins(team_hq::event::check::CheckPlugin);
+    }
+    if app.world().resource::<Options>().device_check {
+        app.add_plugins(device_check::DeviceCheckPlugin);
     }
     if app.world().resource::<Options>().multiplayer_check {
         app.add_plugins(multiplayer::check::CheckPlugin);
