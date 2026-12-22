@@ -10,6 +10,7 @@ use crate::{
 
 const SCOUT: &str = "AI/Team0/Bot0.bot";
 const CRUSH: &str = "Teams/Team0/Bot0.bot";
+const WALRUS: &str = "Teams/Team0/Bot5.bot";
 
 fn settled(path: &str) -> (App, RobotDefinition) {
     let (mut app, robot) = native_garage(path);
@@ -217,4 +218,60 @@ fn worn_out_internals_slow_a_robot_down_but_never_stop_it() {
     println!("C.R.U.S.H. hammer: intact {intact:.2} rad/s, worn out {worn:.2} rad/s");
     assert!(worn < intact * 0.9, "a worn out hammer hits like a new one");
     assert!(worn > intact * 0.25, "a worn out hammer no longer fires");
+}
+
+/// Total motor force and air used over one second of driving and firing, with the parts
+/// `worn` picks at zero HP.
+fn effort(path: &str, keys: &[i32], worn: impl Fn(&str) -> bool) -> (f32, f32) {
+    let (mut app, document) = settled(path);
+    let health = &mut robot_mut(&mut app).damage.health;
+    for (part, component) in health.parts.iter_mut().zip(&document.components) {
+        if worn(&component.class) {
+            part.internal = part.maximum;
+        }
+    }
+    let air = |app: &App| robot(app).rig.as_ref().unwrap().pneumatic.remaining;
+    let before = air(&app);
+    press_native_keys(&mut app, &document, keys);
+    let mut force = 0.;
+    for _ in 0..120 {
+        app.update();
+        let r = robot(&app);
+        for joint in &r.rig.as_ref().unwrap().joints {
+            let data = &app
+                .world()
+                .get::<ImpulseJoint>(r.bodies[joint.child])
+                .unwrap()
+                .data;
+            for axis in [JointAxis::AngX, JointAxis::LinX] {
+                force += data.as_ref().motor(axis).map_or(0., |m| m.max_force);
+            }
+        }
+    }
+    (force, before - air(&app))
+}
+
+#[test]
+#[ignore = "requires original C.R.U.S.H., Walrus and garage assets (RA2_GAME_DIR)"]
+fn worn_batteries_weaken_intact_motors_and_worn_pistons_waste_no_air() {
+    let intact = effort(CRUSH, &[31, 57], |_| false).0;
+    let worn = effort(CRUSH, &[31, 57], |class| class == "Battery").0;
+    println!(
+        "C.R.U.S.H. motor force with worn batteries: {:.2}",
+        worn / intact
+    );
+    assert!(
+        worn < intact * 0.95,
+        "worn batteries still power everything"
+    );
+    assert!(
+        worn > intact * 0.45,
+        "worn batteries deliver less than half"
+    );
+
+    let intact = effort(WALRUS, &[57], |_| false).1;
+    let worn = effort(WALRUS, &[57], |class| class == "BurstPiston").1;
+    println!("Walrus air per stroke: intact {intact:.3}, worn {worn:.3}");
+    assert!(intact > 0. && worn > 0.);
+    assert!(worn < intact * 1.1, "a worn piston wastes air");
 }

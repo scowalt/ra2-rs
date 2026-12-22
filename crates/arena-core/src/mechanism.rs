@@ -89,6 +89,10 @@ impl Reservoir {
         };
         self.remaining = self.remaining.min(self.capacity);
     }
+    /// Output of the same sources undamaged.
+    pub fn rated(&self) -> f32 {
+        self.max_rate * (1.0 + self.waste)
+    }
     pub fn fraction(&self) -> f32 {
         if self.capacity > 0.0 {
             (self.remaining / self.capacity).clamp(0.0, 1.0)
@@ -447,7 +451,7 @@ mod tests {
         assert_eq!(intact.remaining, 180.);
         let mut damaged = pool(0.5);
         assert_eq!(damaged.capacity, 200.);
-        assert_eq!(damaged.max_rate, 15.);
+        assert_eq!((damaged.max_rate, damaged.rated()), (15., 20.));
         assert_eq!(damaged.consume(20., 1.), 0.75);
         assert_eq!(damaged.remaining, 180.);
         damaged.remaining = 10.;

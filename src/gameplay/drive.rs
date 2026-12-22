@@ -80,12 +80,21 @@ pub(crate) fn motors_for(
             if !has_control || !damage.health.operational(j.component) {
                 return (None, 0., 0.);
             }
-            states[i].step(
-                &j.slowed(damage.health.parts[j.component].effectiveness()),
+            let output = damage.health.parts[j.component].effectiveness();
+            let (position, velocity, activity) = states[i].step(
+                &j.slowed(output),
                 commands.get(j.component).copied().unwrap_or_default(),
                 dt,
                 measured[i],
-            )
+            );
+            // A burst piston's activity is its share of full speed. Counted against
+            // the slowed speed, a worn piston would use more air for each stroke.
+            let share = if j.kind == ActuatorKind::BurstPiston {
+                output
+            } else {
+                1.
+            };
+            (position, velocity, activity * share)
         })
         .collect::<Vec<_>>();
     let electric: f32 = rig
@@ -100,18 +109,20 @@ pub(crate) fn motors_for(
         .zip(&targets)
         .map(|(j, t)| j.air * t.2)
         .sum();
+    // Demand above the rated output never slows a robot with intact supplies. Worn
+    // ones deliver less than rated, and then the motors share what is left.
     let e = if electric > 0. && rig.electrical.max_rate <= 0. {
         0.
     } else if electric > 0.0 {
         rig.electrical
-            .consume(electric.min(rig.electrical.max_rate), dt)
+            .consume(electric.min(rig.electrical.rated()), dt)
     } else {
         f32::from(rig.electrical.remaining > 0.0 && rig.electrical.max_rate > 0.0)
     };
     let a = if air > 0. && rig.pneumatic.max_rate <= 0. {
         0.
     } else if air > 0.0 {
-        rig.pneumatic.consume(air.min(rig.pneumatic.max_rate), dt)
+        rig.pneumatic.consume(air.min(rig.pneumatic.rated()), dt)
     } else {
         f32::from(rig.pneumatic.remaining > 0.0 && rig.pneumatic.max_rate > 0.0)
     };

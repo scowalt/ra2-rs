@@ -43,11 +43,20 @@ The tests in `arena-core::health` assert the same rows.
 Test Robot, Exhibition, events and multiplayer hosts share that code (`gameplay/damage.rs`).
 `ra2_formats::health::internals` lists the parts at mount level 1 when a robot spawns.
 
-One thing differs on purpose. The original never tears off a part fixed to the chassis. The port
+Three things differ on purpose.
+
+**A shared pool.** The original never tears off a part fixed to the chassis. The port
 does, when direct hits take all its HP. If chassis damage used the same HP, a light tap could tear off
 a motor that the chassis had worn down. So `PartHealth` counts it separately, in `internal`. It
-lowers output exactly as in the original, and a part still takes the same amount of direct damage
-to destroy as it did before.
+lowers effectiveness exactly as in the original, and a part still takes the same amount of direct
+damage to destroy as it did before.
+
+**Supplies.** In the port, motors that need more than the batteries' rated output still run at full
+force (`EDITOR_COMPATIBILITY.md`). That stays true for intact batteries and air tanks. Worn ones
+are compared with that rated output: when the motors need more than the worn supplies can deliver,
+they share what is left. The original also limits motors on intact supplies.
+
+**Motors.** Spin motors lose force as well as speed, as they did in the port before.
 
 The control board is `damageable = false` in the stock parts, so chassis hits cannot switch a robot off.
 
