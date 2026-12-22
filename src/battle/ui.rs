@@ -2,7 +2,8 @@
 use super::*;
 use crate::{
     editor::panels::{patch, text},
-    legacy_ui::{State, assets::LegacyAssets, widgets::*},
+    legacy_ui::{State, UiEvent, assets::LegacyAssets, widgets::*},
+    multiplayer::chat,
 };
 use std::sync::Arc;
 
@@ -25,6 +26,46 @@ fn immobilized_sprite(position: &str) -> ra2_formats::gib::Widget {
     }
 }
 
+/// The names of everybody who watched, in the free space between the buttons of
+/// `common/matchresults.gib`. A result cell belongs to a robot, so all four can be taken.
+fn spectator_line<'a>(
+    assets: &LegacyAssets,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<ra2_formats::gib::Widget> {
+    const NAME: &str = "Spectator [TextBox]";
+    let names = names.collect::<Vec<_>>();
+    if names.is_empty() {
+        return None;
+    }
+    let cell = assets.widget("common/result_cell.gib").ok()?;
+    let mut line = cell.find(NAME)?.clone();
+    patch(&mut line, NAME, "Position", "122 0 397 0");
+    patch(&mut line, NAME, "Size", "300 0 16 0");
+    patch(&mut line, NAME, "Editable", "false");
+    patch(&mut line, NAME, "ChildOrder", "100");
+    text(
+        &mut line,
+        NAME,
+        &format!("Spectators: {}", names.join(", ")),
+    );
+    Some(line)
+}
+/// Without a keyboard, chat needs a button. So does the menu for a spectator, because the
+/// touch controls that have one only appear while driving.
+fn touch_buttons(root: &mut ra2_formats::gib::Widget, assets: &LegacyAssets, spectator: bool) {
+    let controls = legacy_ui::controls::Controls(assets);
+    let mut buttons = vec![("chat button", "Chat", 446.)];
+    if spectator {
+        buttons.push(("menu button", "Menu", 510.));
+    }
+    for (name, caption, x) in buttons {
+        if let Ok(mut button) = controls.button(name, caption, [x, 10., 56., 32.]) {
+            legacy_ui::controls::set(&mut button, "ChildOrder", 100);
+            root.children.push(button);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn input(
     mut s: ResMut<Session>,
@@ -34,14 +75,39 @@ pub(crate) fn input(
     mut draft: ResMut<crate::frontend::Draft>,
     settings: Res<crate::settings::EngineSettings>,
     mut network: ResMut<crate::multiplayer::Multiplayer>,
+    mut state: ResMut<State>,
+    keys: Res<ButtonInput<KeyCode>>,
 ) {
+    let playing = nav.page == Page::Match && s.network;
+    if playing && state.focused.is_empty() && keys.any_just_pressed(chat::OPEN) {
+        state.focused = chat::FIELD.into();
+    }
     if !matches!(nav.page, Page::Match | Page::Results) {
         return;
     }
     for event in std::mem::take(&mut events.0) {
-        if let crate::legacy_ui::UiEvent::Activate { name, .. } = event {
+        match &event {
+            UiEvent::Value { name, value } if name == chat::FIELD => {
+                network.chat.draft.clone_from(value);
+            }
+            UiEvent::Submit(name) if name == chat::FIELD => {
+                let message = std::mem::take(&mut network.chat.draft);
+                network.say(message);
+            }
+            _ => {}
+        }
+        if let UiEvent::Activate { name, .. } = event {
             sounds.play("Sounds/button_click.wav");
+            if let Some(slot) = (0..4).find(|slot| name == status_card(*slot)) {
+                s.watch(slot);
+            }
             match name.as_str() {
+                "chat button" => state.focused = chat::FIELD.into(),
+                "menu button" => {
+                    nav.back = nav.page;
+                    nav.page = Page::Pause;
+                }
+
                 "continue button" => {
                     if s.network {
                         network.return_lobby();
@@ -67,6 +133,32 @@ pub(crate) fn input(
         }
     }
 }
+/// Runs after [`input`], which still needs the draft of a message that was just sent.
+pub(crate) fn chat_keys(
+    nav: Res<Navigation>,
+    state: Res<State>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut network: ResMut<crate::multiplayer::Multiplayer>,
+) {
+    let focused = nav.page == Page::Match && state.focused == chat::FIELD;
+    network.bypass_change_detection().chat.track(focused, &keys);
+}
+fn status_card(slot: usize) -> String {
+    format!("player{} status", slot + 1)
+}
+/// Opacity steps of a fading message: each one repaints the interface.
+const FADE_STEPS: f32 = 16.;
+
+/// What the interface was last built from.
+#[derive(PartialEq)]
+pub(crate) struct Built {
+    page: Page,
+    revision: u64,
+    network: u64,
+    typing: bool,
+    /// Messages on screen, with their opacity.
+    chat: Vec<(String, u8)>,
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bind(
     s: Res<Session>,
@@ -74,8 +166,9 @@ pub(crate) fn bind(
     mut state: ResMut<State>,
     assets: Res<LegacyAssets>,
     poses: Query<&Transform, With<RobotBody>>,
-    mut last: Local<Option<(Page, u64)>>,
+    mut last: Local<Option<Built>>,
     network: Res<crate::multiplayer::Multiplayer>,
+    time: Res<Time<bevy::time::Real>>,
 ) {
     let page = if nav.page == Page::Settings {
         nav.back
@@ -86,19 +179,68 @@ pub(crate) fn bind(
         *last = None;
         return;
     }
-    if *last == Some((page, s.revision)) {
-        return;
-    }
-    if last.as_ref().is_none_or(|(p, _)| *p != page) {
+    if last.as_ref().is_none_or(|last| last.page != page) {
         state.focused.clear();
         state.popup = None;
     }
-    *last = Some((page, s.revision));
-    state.rebuild();
-    state.root = assets.widget("common/gamewindow.gib").ok();
-    for key in ["chat group", "chat displaybox"] {
-        state.visibility.insert(key.into(), false);
+    let chat_visible = s.network && page == Page::Match;
+    let typing = chat_visible && state.focused == chat::FIELD;
+    let built = Built {
+        page,
+        revision: s.revision,
+        network: if s.network { network.revision } else { 0 },
+        typing,
+        chat: if chat_visible {
+            network
+                .chat
+                .log
+                .recent(time.elapsed())
+                .map(|(text, opacity)| (text.into(), (opacity * FADE_STEPS).ceil() as u8))
+                .collect()
+        } else {
+            vec![]
+        },
+    };
+    if last.as_ref() == Some(&built) {
+        return;
     }
+    state.rebuild();
+    let mut root = widget(&assets, "common/gamewindow.gib");
+    state.visibility.insert("chat group".into(), typing);
+    state
+        .visibility
+        .insert("chat displaybox".into(), chat_visible);
+    if chat_visible {
+        state
+            .values
+            .insert(chat::FIELD.into(), network.chat.draft.clone());
+        if let Some(font) = assets.font("fg_mcn14")
+            && let Some(display) = root.as_ref().and_then(|w| w.find("chat displaybox"))
+            && let [width, _, height, _] = display.numbers("Size")[..]
+        {
+            let messages = built
+                .chat
+                .iter()
+                .map(|(text, step)| (text.as_str(), *step as f32 / FADE_STEPS));
+            state.values.insert(
+                "chat displaybox".into(),
+                chat::display(font, Vec2::new(width, height), messages),
+            );
+        }
+        if cfg!(mobile)
+            && let Some(root) = &mut root
+        {
+            touch_buttons(root, &assets, s.local_slot.is_none());
+        }
+    }
+    if s.local_slot.is_none()
+        && let Some(root) = &mut root
+    {
+        // Room for the robot's name in front of the camera's.
+        patch(root, "camera textbox", "Size", "300 0 16 0");
+    }
+    *last = Some(built);
+    state.root = root.map(Arc::new);
     state.visibility.insert(
         "skip group".into(),
         matches!(s.phase, Phase::Introduction(_)),
@@ -127,17 +269,21 @@ pub(crate) fn bind(
     state.values.insert(
         "camera textbox".into(),
         if matches!(s.phase, Phase::Introduction(_)) {
-            "Arena Introduction"
+            "Arena Introduction".into()
+        } else if s.local_slot.is_none()
+            && let Some(robot) = s.robot(s.watched).and_then(|r| r.document.as_ref())
+        {
+            format!("Watching {} - {}", robot.name, s.follow.mode.label())
         } else {
-            s.follow.mode.label()
-        }
-        .into(),
+            s.follow.mode.label().into()
+        },
     );
     for slot in 0..4 {
-        state.visibility.insert(
-            format!("player{} status", slot + 1),
-            s.robots.iter().any(|r| r.id as usize == slot + 1),
-        );
+        let present = s.robot(slot).is_some();
+        state.visibility.insert(status_card(slot), present);
+        if present && s.local_slot.is_none() && page == Page::Match {
+            state.interactive.insert(status_card(slot));
+        }
     }
     for robot in &s.robots {
         let i = robot.id as usize - 1;
@@ -178,9 +324,7 @@ pub(crate) fn bind(
                 );
             }
             rename(&mut card, &format!("status{i}/"));
-            state
-                .slots
-                .insert(format!("player{} status", i + 1), Arc::new(card));
+            state.slots.insert(status_card(i), Arc::new(card));
         }
     }
     if s.network && !s.authority {
@@ -232,6 +376,11 @@ pub(crate) fn bind(
                     .slots
                     .insert(format!("result slot {}", i + 1), Arc::new(cell));
             }
+        }
+        if s.network
+            && let Some(line) = spectator_line(&assets, network.spectators().map(|(_, name)| name))
+        {
+            results.children.push(line);
         }
         state.dialogs.push(Arc::new(results));
     }

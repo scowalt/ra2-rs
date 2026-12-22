@@ -181,6 +181,15 @@ pub struct Output {
     pub visible: bool,
     pub targets: BTreeMap<String, Handle<Image>>,
 }
+impl Output {
+    /// Whether a named control is under this window position.
+    pub fn names_at(&self, window: Vec2) -> bool {
+        let point = (window - self.origin) / self.scale;
+        self.hits
+            .iter()
+            .any(|h| !h.name.is_empty() && h.rect.intersect(h.clip).contains(point))
+    }
+}
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
 pub struct Input;
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]

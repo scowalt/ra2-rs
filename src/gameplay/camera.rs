@@ -61,6 +61,10 @@ impl Rig {
         };
         self.follow = None;
     }
+    /// The camera now follows another robot: do not glide there from the previous one.
+    pub fn retarget(&mut self) {
+        self.follow = None;
+    }
     pub fn orbit(&mut self, delta: Vec2) {
         if self.mode == Mode::Player {
             self.yaw -= delta.x * 0.008;

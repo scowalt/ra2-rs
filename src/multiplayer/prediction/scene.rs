@@ -71,7 +71,7 @@ impl Blueprint {
     }
     pub(super) fn capture(w: &mut World) -> Result<Self, String> {
         let s = w.resource::<crate::battle::Session>();
-        let local = s.local_slot;
+        let local = s.local_slot.ok_or("Spectators have no local assembly")?;
         let r = s
             .robots
             .iter()

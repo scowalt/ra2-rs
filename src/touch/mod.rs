@@ -260,8 +260,7 @@ fn network_demand(
     if !session.network || nav.page != crate::frontend::Page::Match {
         return;
     }
-    let (id, paused) = net.local_robot(&session);
-    if !paused
+    if let Some((id, false)) = net.local_robot(&session)
         && let Some(r) = session.robots.iter().find(|r| r.id as usize == id)
         && let Some(doc) = &r.document
     {
@@ -423,6 +422,8 @@ fn translate(
     mut wheel: MessageWriter<MouseWheel>,
     mut ui: ResMut<crate::legacy_ui::State>,
     time: Res<Time<Real>>,
+    nav: Res<crate::frontend::Navigation>,
+    output: Res<crate::legacy_ui::Output>,
 ) {
     let Ok((entity, mut window)) = windows.single_mut() else {
         return;
@@ -434,7 +435,14 @@ fn translate(
         let point = [touch.position.x, touch.position.y];
         match touch.phase {
             TouchPhase::Started => {
-                let owner = surface.begin(touch.id, point);
+                // The drive stick covers half the screen, the match's own buttons included.
+                let owner = if nav.page == crate::frontend::Page::Match
+                    && output.names_at(touch.position)
+                {
+                    Owner::Mouse
+                } else {
+                    surface.begin(touch.id, point)
+                };
                 if owner == Owner::Mouse {
                     state.fingers.insert(touch.id, touch.position);
                 }

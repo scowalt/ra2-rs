@@ -13,6 +13,8 @@ pub(super) fn update(
     mut cameras: Query<(&Camera, &mut Transform, &mut Projection), With<MatchCamera>>,
     poses: Query<(&Transform, &Velocity), (With<RobotBody>, Without<MatchCamera>)>,
     context: ReadRapierContext<With<MatchContext>>,
+    network: Res<crate::multiplayer::Multiplayer>,
+    pads: Query<&Gamepad>,
 ) {
     if let Phase::Introduction(age) = s.phase {
         wheel.clear();
@@ -32,6 +34,17 @@ pub(super) fn update(
             s.follow.cycle();
             s.revision += 1;
         }
+        if s.local_slot.is_none() {
+            let keys = network.chat.driving(&keys);
+            let pressed = |key, button| {
+                keys.just_pressed(key) || pads.iter().any(|pad| pad.just_pressed(button))
+            };
+            if pressed(KeyCode::ArrowRight, GamepadButton::DPadRight) {
+                s.watch_next(false);
+            } else if pressed(KeyCode::ArrowLeft, GamepadButton::DPadLeft) {
+                s.watch_next(true);
+            }
+        }
         if buttons.pressed(MouseButton::Right) {
             s.follow.orbit(mouse.delta);
         }
@@ -41,11 +54,7 @@ pub(super) fn update(
     } else {
         wheel.clear();
     }
-    if let Some(root) = s
-        .robots
-        .iter()
-        .find(|r| r.id as usize == s.local_slot + 1)
-        .and_then(|r| r.bodies.first())
+    if let Some(root) = s.robot(s.camera_slot()).and_then(|r| r.bodies.first())
         && let Ok((p, v)) = poses.get(*root)
         && let Ok((camera, mut camera_pose, mut projection)) = cameras.get_mut(s.camera)
         && camera.is_active

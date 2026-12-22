@@ -80,10 +80,7 @@ pub(crate) fn project(
     let overstep = fixed.overstep().as_secs_f32().min(crate::STEP as f32);
     if nav.page == Page::Match
         && let Some(session) = battle
-        && let Some(player) = session
-            .robots
-            .iter()
-            .find(|r| r.id as usize == session.local_slot + 1)
+        && let Some(player) = session.robot(session.camera_slot())
         && let (Ok((pose, projection)), Ok(window)) =
             (cameras.get(session.camera), windows.single())
     {

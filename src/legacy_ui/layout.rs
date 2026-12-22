@@ -129,8 +129,14 @@ impl Layout<'_> {
     }
     fn rich_text(&mut self, text: &str, r: Rect, clip: Rect) {
         let mut pen = r.min;
+        let mut line_height = 0.;
         let mut remaining = text;
         while let Some(start) = remaining.find("<text") {
+            // A line break between two parts is a plain one. Inside a part, a final break also
+            // leaves the gap that the game's own headings have.
+            for _ in remaining[..start].matches('\n') {
+                pen = Vec2::new(r.min.x, pen.y + line_height);
+            }
             remaining = &remaining[start..];
             let Some(end) = remaining.find('>') else {
                 break;
@@ -158,6 +164,7 @@ impl Layout<'_> {
                 // DisplayBox positions are top edges: use measured ascent so
                 // capitals are not cut off by the containing panel's clip.
                 let origin = pen + Vec2::Y * f.ascent as f32;
+                line_height = f.line_height as f32;
                 let size = self
                     .frame
                     .pixels
@@ -1125,6 +1132,22 @@ mod visibility_tests {
                 .count(),
             5
         );
+        // Two parts on consecutive lines: no gap between them.
+        let mut display = (**state.root.as_ref().unwrap()).clone();
+        set(&mut display, "Size", "8 0 24 0");
+        set(
+            &mut display,
+            "Display",
+            "<text font test>C</text>\n<text font test>C</text>",
+        );
+        let state = State {
+            root: Some(std::sync::Arc::new(display)),
+            ..Default::default()
+        };
+        let frame = compose(&assets, &state, 8, 24);
+        let inked = |row: usize| frame.pixels.rgba[row * 8 * 4 + 3] > 0;
+        let rows: Vec<_> = (0..24).filter(|row| inked(*row)).collect();
+        assert_eq!(rows, [0, 1, 2, 3, 4, 8, 9, 10, 11, 12]);
     }
     #[test]
     fn scroller_hides_unneeded_bar_and_clamps_rows_and_thumb_to_last_page() {

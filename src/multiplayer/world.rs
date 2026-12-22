@@ -19,6 +19,16 @@ impl Multiplayer {
             self.error = Some("Waiting for the host to return to the lobby".into());
         }
     }
+    /// A guest who only watches can go without ending the match for the others.
+    pub(crate) fn stop_watching(&mut self, session: &mut battle::Session) {
+        self.disconnect();
+        session.network = false;
+    }
+    pub(crate) fn say(&mut self, text: String) {
+        if !text.trim().is_empty() {
+            self.send(Request::Chat(text));
+        }
+    }
     pub(crate) fn pause(&mut self, tick: u64, paused: bool) {
         self.send(Request::Pause(tick, paused));
     }
@@ -82,7 +92,8 @@ pub(super) fn prepare(
         s.weight = net.settings.weight.map(u32::from);
         s.network = true;
         s.authority = net.host;
-        s.local_slot = net.local;
+        s.local_slot = net.slot();
+        s.watched = net.players.first().map_or(0, |p| p.slot as usize);
         s.net_waiting = true;
         s.net_paused = false;
         s.start = true;
@@ -111,7 +122,7 @@ pub(super) fn prepare(
     }
     if !net.host {
         for robot in &s.robots {
-            if robot.id as usize == net.local + 1 {
+            if net.is_local(robot.id as usize - 1) {
                 continue;
             }
             for &e in &robot.bodies {
@@ -307,6 +318,7 @@ pub(crate) fn controls(
     if s.net_waiting || s.net_paused {
         return;
     }
+    let keys = net.chat.driving(&keys);
     let playing = matches!(s.phase, battle::Phase::Playing);
     let local = s.local_slot;
     let eliminated = s.eliminated;
@@ -318,7 +330,7 @@ pub(crate) fn controls(
         let Some(doc) = &r.document else {
             continue;
         };
-        if slot == local {
+        if Some(slot) == local {
             crate::gamepad::demand(doc, r.rig.as_ref());
             let samples =
                 crate::editor::controls::samples(doc, &keys, nav.page == Page::Match && r.running);

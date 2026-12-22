@@ -245,17 +245,12 @@ fn levels(w: &World) -> Vec<u8> {
     let s = w.resource::<battle::Session>();
     let net = w.resource::<Multiplayer>();
     let nav = w.resource::<Navigation>();
+    let keys = net.chat.driving(w.resource::<ButtonInput<KeyCode>>());
     s.robots
         .iter()
-        .find(|r| r.id as usize == net.local + 1)
+        .find(|r| net.slot() == Some(r.id as usize - 1))
         .and_then(|r| r.document.as_ref())
-        .map(|r| {
-            crate::editor::controls::samples(
-                r,
-                w.resource::<ButtonInput<KeyCode>>(),
-                nav.page == Page::Match && !net.paused,
-            )
-        })
+        .map(|r| crate::editor::controls::samples(r, &keys, nav.page == Page::Match && !net.paused))
         .unwrap_or_default()
         .into_iter()
         .flatten()
@@ -280,14 +275,17 @@ pub(super) fn tick(w: &mut World) {
 pub(super) fn reconcile(w: &mut World) {
     let net = w.resource::<Multiplayer>();
     let s = w.resource::<battle::Session>();
-    if !s.network || net.host || !net.loaded_sent {
+    // Spectators have nothing to predict: `world::apply` shows them every robot.
+    let predicted = net
+        .slot()
+        .filter(|_| s.network && !net.host && net.loaded_sent);
+    let Some(local) = predicted else {
         if w.non_send::<Prediction>().generation.is_some() {
             w.insert_non_send(Prediction::default());
             w.insert_resource(Stats::default());
         }
         return;
-    }
-    let local = net.local;
+    };
     let Some((latest, _)) = net.frames.back().cloned() else {
         return;
     };

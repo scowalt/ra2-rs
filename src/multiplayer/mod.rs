@@ -1,5 +1,6 @@
 //! Multiplayer entry point. Exhibition remains a separate single-player workflow.
 mod browser;
+pub(crate) mod chat;
 pub(crate) mod check;
 mod contacts;
 pub(crate) mod prediction;
@@ -12,6 +13,7 @@ use crate::{
     legacy_ui,
 };
 use arena_net::{
+    HOST, PeerId,
     lobby::{Digest, Manifest},
     session::*,
 };
@@ -90,7 +92,9 @@ pub(crate) struct Multiplayer {
     publication: Option<Publication>,
     copied_invite: bool,
     pub host: bool,
-    pub local: usize,
+    /// This machine's connection. What it does in the match is its entry in `seats`.
+    peer: PeerId,
+    seats: Seats,
     pub epoch: u64,
     pub paused: bool,
     pub diagnostics: bool,
@@ -118,9 +122,8 @@ pub(crate) struct Multiplayer {
     ip: String,
     pub(crate) error: Option<String>,
     status: String,
-    chat: VecDeque<String>,
-    chat_input: String,
-    revision: u64,
+    pub(crate) chat: chat::Chat,
+    pub(crate) revision: u64,
     pub rtt: u64,
     peers: BTreeMap<u8, service::PeerStatus>,
     pub sent: u64,
@@ -147,7 +150,8 @@ impl Default for Multiplayer {
             publication: None,
             copied_invite: false,
             host: false,
-            local: 0,
+            peer: HOST,
+            seats: Seats::new(),
             epoch: 0,
             paused: false,
             diagnostics: false,
@@ -182,8 +186,7 @@ impl Default for Multiplayer {
             ip: "127.0.0.1".into(),
             error: None,
             status: String::new(),
-            chat: VecDeque::new(),
-            chat_input: String::new(),
+            chat: chat::Chat::default(),
             revision: 0,
             rtt: 0,
             peers: BTreeMap::new(),
@@ -200,26 +203,45 @@ impl Default for Multiplayer {
     }
 }
 impl Multiplayer {
+    /// The robot slot this machine drives. Spectators, and guests the host has not seated yet,
+    /// have none.
+    pub(crate) fn slot(&self) -> Option<usize> {
+        match self.seats.get(&self.peer) {
+            Some(Seat::Robot(slot)) => Some(*slot as usize),
+            _ => None,
+        }
+    }
+    pub(crate) fn spectating(&self) -> bool {
+        matches!(self.seats.get(&self.peer), Some(Seat::Spectator { .. }))
+    }
+    pub(crate) fn spectators(&self) -> impl Iterator<Item = (PeerId, &str)> {
+        self.seats.iter().filter_map(|(peer, seat)| match seat {
+            Seat::Spectator { alias } => Some((*peer, alias.as_str())),
+            Seat::Robot(_) => None,
+        })
+    }
+    fn is_local(&self, slot: usize) -> bool {
+        self.slot() == Some(slot)
+    }
     /// Robot id (1-based) driven by this machine, and whether the match is paused for it.
-    pub(crate) fn local_robot(&self, session: &battle::Session) -> (usize, bool) {
-        let slot = if self.host {
-            session.local_slot
-        } else {
-            self.local
-        };
-        (
-            slot + 1,
+    pub(crate) fn local_robot(&self, session: &battle::Session) -> Option<(usize, bool)> {
+        Some((
+            session.local_slot? + 1,
             self.paused || session.net_waiting || session.net_paused,
-        )
+        ))
     }
     pub(super) fn link_summary(&self) -> String {
         let peers: Vec<_> = self
             .peers
             .iter()
-            .filter_map(|(slot, info)| {
+            .filter_map(|(peer, info)| {
                 let path = info.path_label()?;
                 Some(if self.host && self.peers.len() > 1 {
-                    format!("P{} {} {}", slot + 1, info.ping(), path)
+                    let who = match self.seats.get(&PeerId((*peer).into())) {
+                        Some(Seat::Robot(slot)) => format!("P{}", slot + 1),
+                        _ => "Spectator".into(),
+                    };
+                    format!("{who} {} {}", info.ping(), path)
                 } else {
                     format!("{} {}", info.ping(), path)
                 })
@@ -236,7 +258,7 @@ impl Multiplayer {
             || {
                 self.players
                     .iter()
-                    .any(|p| p.slot as usize == self.local && p.ready)
+                    .any(|p| self.is_local(p.slot as usize) && p.ready)
             },
             |pending| pending.wanted,
         )
@@ -264,13 +286,21 @@ impl Multiplayer {
             }
         }
     }
-    fn update_roster(&mut self, settings: Settings, players: Vec<Player>, epoch: u64) {
-        let previous = self.players.iter().find(|p| p.slot as usize == self.local);
-        let local = players.iter().find(|p| p.slot as usize == self.local);
-        if settings != self.settings
-            || self.epoch != epoch
-            || previous.map(|p| p.digest) != local.map(|p| p.digest)
-        {
+    fn update_roster(
+        &mut self,
+        settings: Settings,
+        players: Vec<Player>,
+        seats: Seats,
+        epoch: u64,
+    ) {
+        let previous = self
+            .players
+            .iter()
+            .find(|p| self.is_local(p.slot as usize))
+            .map(|p| p.digest);
+        self.seats = seats;
+        let local = players.iter().find(|p| self.is_local(p.slot as usize));
+        if settings != self.settings || self.epoch != epoch || previous != local.map(|p| p.digest) {
             self.pending_ready = None;
         } else if let Some(pending) = self.pending_ready
             && local.is_some_and(|p| p.ready == pending.sent)
@@ -310,7 +340,7 @@ impl Multiplayer {
         self.selected = Some(index);
         Ok(Request::Select(
             Player {
-                slot: self.local as u8,
+                slot: self.slot().unwrap_or(0) as u8,
                 computer: false,
                 alias: if self.name.trim().is_empty() {
                     "Player".into()
@@ -396,6 +426,7 @@ impl Multiplayer {
             .ok_or("Network worker unavailable")?
             .send(command)?;
         self.host = false;
+        self.seats.clear();
         self.ip_dialog = false;
         self.join_iroh = matches!(route, JoinRoute::Internet(_));
         self.screen = Screen::Lobby;
@@ -428,7 +459,8 @@ impl Multiplayer {
             .manifest
             .clone()
             .ok_or("Compatibility manifest unavailable")?;
-        self.local = 0;
+        self.peer = HOST;
+        self.seats = Seats::from([(HOST, Seat::Robot(0))]);
         let robot = self.robot_request(battle, self.selected.unwrap_or(0))?;
         self.settings.name = Settings::lobby_name(&self.name);
         let settings = self.settings.clone();
@@ -456,6 +488,7 @@ impl Multiplayer {
         self.publication = None;
         self.copied_invite = false;
         self.players.clear();
+        self.seats.clear();
         self.peers.clear();
         self.start_available = false;
         self.pending_ready = None;
@@ -644,6 +677,7 @@ fn poll(
     catalog: Res<crate::editor::catalog::Catalog>,
     mut art: ResMut<legacy_ui::assets::LegacyAssets>,
     keys: Res<ButtonInput<KeyCode>>,
+    mut sounds: ResMut<crate::ui_sound::Sounds>,
 ) {
     if s.network && keys.just_pressed(KeyCode::F4) {
         net.diagnostics = !net.diagnostics;
@@ -812,8 +846,8 @@ fn poll(
                         s.network = false;
                         nav.page = Page::Multiplayer;
                     }
-                    Notice::Connected(slot) => {
-                        net.local = slot as usize;
+                    Notice::Connected(peer) => {
+                        net.peer = peer;
                         let alias = net.name.trim().to_owned();
                         if !alias.is_empty() {
                             net.send(Request::Alias(alias));
@@ -825,8 +859,24 @@ fn poll(
                             }
                         }
                     }
-                    Notice::Roster(settings, players, epoch) => {
-                        net.update_roster(settings, players, epoch);
+                    Notice::Roster(settings, players, seats, epoch) => {
+                        let watched = net.spectating();
+                        let known: Vec<_> = net.spectators().map(|(peer, _)| peer).collect();
+                        let first = net.seats.is_empty();
+                        net.update_roster(settings, players, seats, epoch);
+                        // Everybody hears a newcomer. The first roster lists earlier ones.
+                        if net
+                            .spectators()
+                            .any(|(peer, _)| !known.contains(&peer) && (!first || peer == net.peer))
+                        {
+                            sounds.play("Sounds/spectator_joined.wav");
+                        }
+                        if watched && net.slot().is_some() {
+                            let index = net.selected.unwrap_or(0);
+                            if let Err(e) = net.choose(&s, index) {
+                                net.error = Some(e);
+                            }
+                        }
                         if net.screen != Screen::Playing && net.screen != Screen::Loading {
                             net.screen = Screen::Lobby;
                         }
@@ -893,10 +943,8 @@ fn poll(
                         s.net_paused = paused;
                     }
                     Notice::Chat(alias, text) => {
-                        net.chat.push_back(format!("{alias}: {text}"));
-                        while net.chat.len() > 32 {
-                            net.chat.pop_front();
-                        }
+                        net.chat.log.push(&alias, &text, time.elapsed());
+                        sounds.play("Sounds/chat.wav");
                     }
                     Notice::Disconnected(reason) => {
                         net.disconnect();
@@ -977,6 +1025,7 @@ mod readiness_tests {
                 tx,
                 rx: Mutex::new(rx),
             }),
+            seats: Seats::from([(HOST, Seat::Robot(0))]),
             players: vec![Player {
                 slot: 0,
                 computer: false,
@@ -999,14 +1048,14 @@ mod readiness_tests {
         assert!(commands.try_recv().is_err());
         let mut players = net.players.clone();
         players[0].ready = true;
-        net.update_roster(net.settings.clone(), players.clone(), 0);
+        net.update_roster(net.settings.clone(), players.clone(), net.seats.clone(), 0);
         assert!(!net.local_ready());
         assert!(matches!(
             commands.try_recv(),
             Ok(service::Command::Game(Request::Ready(false)))
         ));
         players[0].ready = false;
-        net.update_roster(net.settings.clone(), players, 0);
+        net.update_roster(net.settings.clone(), players, net.seats.clone(), 0);
         assert!(!net.local_ready() && net.pending_ready.is_none());
         assert!(commands.try_recv().is_err());
     }
