@@ -176,7 +176,7 @@ impl Particles {
             let direction = (strike.outward + self.scatter() * 0.9).normalize_or(strike.outward);
             let speed = (1.8 + self.random() * 3.5) * burst.speed;
             let duration = 0.25 + self.random() * 0.35;
-            let size = 0.028 + self.random() * 0.022;
+            let size = 0.05 + self.random() * 0.04;
             self.sparks.push(Particle {
                 position: origin,
                 velocity: direction * speed,
@@ -194,7 +194,7 @@ impl Particles {
                 (strike.outward * 0.8 + Vec3::Y * 0.9 + self.scatter()).normalize_or(Vec3::Y);
             let speed = (1. + self.random() * 2.2) * burst.speed;
             let duration = 1. + self.random();
-            let size = 0.04 + self.random() * 0.045;
+            let size = 0.07 + self.random() * 0.07;
             let angle = self.random() * std::f32::consts::TAU;
             let spin = (self.random() - 0.5) * 22.;
             let sprites: &[Sprite] = match strike.debris {
@@ -231,7 +231,7 @@ impl Particles {
             (self.random() - 0.5) * 0.3,
         );
         let duration = 1.2 + self.random() * 0.8;
-        let size = 0.09 + self.random() * 0.07;
+        let size = 0.13 + self.random() * 0.09;
         let angle = self.random() * std::f32::consts::TAU;
         let spin = (self.random() - 0.5) * 1.5;
         let sprite =
@@ -277,9 +277,9 @@ impl Particles {
                 .cross(camera.translation - p.position)
                 .try_normalize()
                 .unwrap_or(right);
-            let length = Vec2::new(p.velocity.length() * 0.035, p.size * 1.6)
+            let length = Vec2::new(p.velocity.length() * 0.06, p.size * 2.)
                 .max_element()
-                .min(0.22);
+                .min(0.36);
             let fade = (p.life / p.duration * 2.).min(1.);
             additive.push(
                 p.position,

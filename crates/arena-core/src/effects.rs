@@ -97,7 +97,7 @@ impl Strike {
     }
     /// Half-width in metres of the mark left on the chassis.
     pub fn mark_radius(&self) -> f32 {
-        (0.05 + self.hp.max(0.).sqrt() * 0.018).min(0.28)
+        (0.07 + self.hp.max(0.).sqrt() * 0.024).min(0.34)
     }
 }
 
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(Mark::from_contact(1., 8., 1.), Mark::Pierce);
         assert_eq!(Mark::from_contact(1., 2., 9.), Mark::Slash);
         assert!(strike(1.).mark_radius() < strike(100.).mark_radius());
-        assert_eq!(strike(1e6).mark_radius(), 0.28);
+        assert_eq!(strike(1e6).mark_radius(), 0.34);
     }
     #[test]
     fn hostile_strikes_are_rejected() {

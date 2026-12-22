@@ -437,8 +437,9 @@ fn play(
                         RenderLayers::layer(robot.layer),
                         NotShadowCaster,
                         NoFrustumCulling,
-                        ChildOf(root),
                     ))
+                    // Attached after spawning, like the chassis skin: the body has no Visibility.
+                    .insert(ChildOf(root))
                     .id();
                 chassis.visual = Some((entity, handle.clone()));
                 handle
