@@ -3,6 +3,7 @@ use super::{
     bracket::{self, Tone},
     flow::{self, Event},
     run::Entrant,
+    season_end,
     spec::EventSpec,
 };
 use crate::{
@@ -47,6 +48,7 @@ pub fn input(
     mut hq: ResMut<Headquarters>,
     mut event: ResMut<Event>,
     mut events: ResMut<legacy_ui::Events>,
+    mut state: ResMut<State>,
     mut nav: ResMut<Navigation>,
     mut session: ResMut<Session>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
@@ -59,6 +61,15 @@ pub fn input(
     mut previous: Local<Option<Page>>,
 ) {
     flow::restore(&mut event, &mut session, &nav);
+    // A season whose last event is played opens its results before Team HQ, also after a restart.
+    if nav.page == Page::TeamHQ
+        && *previous != Some(Page::TeamHQ)
+        && let (Some(data), Ok(team)) = (&data, hq.team())
+        && season_end::due(&hq, data, team)
+    {
+        open_season_end(&mut event, &mut state, team);
+        nav.page = Page::Event;
+    }
     let arrived = nav.page == Page::Event && *previous != Some(Page::Event);
     *previous = Some(nav.page);
     if nav.page != Page::Event {
@@ -73,7 +84,7 @@ pub fn input(
         event.touch();
     }
     for ui_event in std::mem::take(&mut events.0) {
-        let UiEvent::Activate { name, .. } = ui_event else {
+        let UiEvent::Activate { name, owner, .. } = ui_event else {
             continue;
         };
         sounds.play("Sounds/button_click.wav");
@@ -116,6 +127,27 @@ pub fn input(
                 &catalog,
                 &mut assets,
             ),
+            "Less" | "Down" if state.cells.contains_key(&owner) => {
+                let row = state.scroll.entry(owner).or_default();
+                *row = if name == "Less" {
+                    row.saturating_sub(1)
+                } else {
+                    row.saturating_add(1)
+                };
+                Ok(())
+            }
+            "continue button" if event.ceremony.is_some() => {
+                season_end::advance(&mut hq, &data, &mut event).map(|closed| {
+                    if closed {
+                        return_to_hq(&mut hq, &mut event, &mut nav);
+                    }
+                })
+            }
+            "continue button" if season_end::due(&hq, &data, event.team) => {
+                let team = event.team;
+                open_season_end(&mut event, &mut state, team);
+                Ok(())
+            }
             "continue button" => {
                 return_to_hq(&mut hq, &mut event, &mut nav);
                 Ok(())
@@ -147,6 +179,11 @@ pub fn input(
             event.message = Some(error);
         }
     }
+}
+
+fn open_season_end(event: &mut Event, state: &mut State, team: usize) {
+    state.scroll.remove(season_end::GRID);
+    event.end_season(team);
 }
 
 fn return_to_hq(hq: &mut Headquarters, event: &mut Event, nav: &mut Navigation) {
@@ -310,7 +347,9 @@ pub fn bind(
         return;
     };
     let name = |entrant| entrant_name(entrant, &data, &hq, &event);
-    if let Some(done) = &event.finished {
+    if let Some(ceremony) = event.ceremony {
+        season_end::bind(ceremony, &hq, &data, event.team, &assets, &mut state);
+    } else if let Some(done) = &event.finished {
         let Some(spec) = data.events.get(done.event) else {
             return;
         };

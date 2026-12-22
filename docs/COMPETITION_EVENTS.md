@@ -2,9 +2,10 @@
 
 The Events tab of Team HQ lists the season's events. Picking one opens the original
 `joinevent.gib` window; choosing a robot and pressing **Enter Event!** starts a run that the
-player finishes round by round, resumes later or forfeits. Run `tools/event-check.sh` to play five
-events through the real UI against a copy of the `Teams` folder; it saves screenshots and asserts
-what Teams.txt holds afterwards.
+player finishes round by round, resumes later or forfeits. The ninth event ends the season (see
+[End of the season](#end-of-the-season)). Run `tools/event-check.sh` to play five events and finish
+two seasons through the real UI against a copy of the `Teams` folder; it saves screenshots and
+asserts what Teams.txt holds afterwards.
 
 ## Bracket
 
@@ -60,19 +61,80 @@ When a run ends, the team record in Teams.txt changes (`team_hq/event/settle.rs`
 | fastest win | the smaller of its value and the quickest won match, in seconds |
 | kills | opponents eliminated in matches the player won |
 | points | + the player's team points for the event |
-| current rank, best rank | the player's place by the League tab's rule (one more than the AI teams with more points), written from the new points; best rank is the smaller of its value and the new rank, and a stored best rank outside 1-16 is replaced |
+| event points | the player's team points for this event only |
+| current rank | the player's place by the League tab's rule (one more than the AI teams with more points), written from the new points |
 | opponent scores | + the points each AI team earned, on that team's place in the 15-number opponents line that the league standings read; written together with `points` |
 | prize list | the event's trophy `.tga` path, when the event is won |
-| schedule | the event leaves the remaining list; the first change writes the nine events shown by default |
+| schedule | unchanged; the first event of a new team writes the nine events shown by default |
+| completed events | + the event |
 | `Robot In Event:` | back to -1 |
 
 `ra2_formats::season` reads and writes these fields and leaves every other line of the record as it
 was; the original Teams.txt and AI/Teams.txt round-trip byte for byte.
 
+### Season lines in Teams.txt
+
+The original's reader (`0x4fabf0`) and writer (`0x4fb010`) fix the lines after the prize list:
+
+| Line | Meaning |
+| --- | --- |
+| `true` or `false` | whether the season has a schedule |
+| `9 8 7 6 5 4 3 2 1 ` | only after `true`: **all nine** events of the season, played or not, with a space at the end |
+| `2` | the number of completed events |
+| `7`, `9` | one completed event on each line, in the order they were played |
+| `-1` | the event in progress. This port keeps its own in `Event.txt`. |
+| `0 0 0 ... ` | season points of the fifteen AI teams, with a space at the end |
+| number | team points of the latest event |
+| number | team points of the season |
+| number | robots destroyed (the skulls of the History tab). Two more numbers can follow and are kept. |
+
+The original always reads nine numbers after `true`. Earlier builds of this port wrote only the
+events still to play, so the original could not read their saves, and they counted kills on the
+line of the event points. `Team::season` recognizes such a record, reads it as the first nine
+events with the missing ones completed, and moves the kills. The first change to the season writes
+the original layout.
+
+## End of the season
+
+A season is over when every event of its schedule is completed. The original's executable gives
+the rules in this table (`ra2_formats::league`):
+
+| Rule | Original code |
+| --- | --- |
+| The season ends after nine completed events | `0x46e2ec` |
+| First place, also when tied, earns the Golden Sawblade | `0x46e2f5` to `0x46e31c` |
+| The trophy enters the prize list as `teamhq\golden_sawblade.tga` | `0x4e84b0` |
+| The results message depends on the final place: 1-4, 5-9, 10-13 or 14-16 | `0x4e8b10` |
+| The season counter goes up by one, and best rank is the best **final** place of a season | `0x46cd50` |
+| The points of all sixteen teams and the completed events are cleared | `0x4fa300` |
+| The next schedule is nine different random events of the catalogue | `0x500120` |
+
+After the ninth event's own results window, **Continue** opens `season_results.gib` with the final
+standings (`sresults_cell.gib`, one row for each of the sixteen teams, the player's selected).
+First place then opens `golden_sawblade.gib`. The last **Continue** writes the trophy, the counter,
+the best rank, the cleared points and the new schedule to Teams.txt in one step
+(`team_hq/event/season_end.rs`). Nothing is written before that, so a game closed on these windows
+shows them again when Team HQ opens.
+
+These parts differ from the original:
+
+* **League tiers.** The original names the tiers Amateur, Semi-Professional and Professional
+  (`0x4fa7e0`), but no code ever moves a team out of Amateur, and Teams.txt has no place for a
+  tier. Here each Golden Sawblade promotes the team one tier, up to Professional, and no team is
+  relegated. The tier is counted from the prize list, so Teams.txt needs no extra field.
+* **First place sees the standings too.** The original opens only the Golden Sawblade window.
+* **The messages** in `season_results.gib` are this port's own words, because the original texts
+  exist only inside the executable. The Golden Sawblade text comes from the original file.
+* **The first season of a new team** offers the first nine events of the catalogue. The original
+  draws that schedule at random too.
+
+The addresses are those of the 1.12 executable that the other audits use; the copy read here was
+`RA2CF.exe` from a fan-made edition (SHA-256
+`1637233da9370366d09463bfc36f3648a94967c56dce8066d4df022bf582ad5e`), which has the same reader at
+the same address.
+
 ## Not done
 
 * Prizes are not shown in 3D. The original results window stands in front of the
   `event_results` arena with the prize model; ours shows the window and the prize text on black.
-* The end of a season is not implemented. After the last event of the schedule the schedule is
-  cleared, so the next nine events are offered again and the season counter stays put.
 * Team points and their per-round numbers are a guess (see above).
