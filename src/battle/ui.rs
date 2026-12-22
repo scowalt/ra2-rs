@@ -74,7 +74,8 @@ pub(crate) fn bind(
     mut state: ResMut<State>,
     assets: Res<LegacyAssets>,
     poses: Query<&Transform, With<RobotBody>>,
-    mut last: Local<Option<(Page, u64)>>,
+    settings: Res<crate::settings::EngineSettings>,
+    mut last: Local<Option<(Page, u64, bool)>>,
     network: Res<crate::multiplayer::Multiplayer>,
 ) {
     let page = if nav.page == Page::Settings {
@@ -86,14 +87,15 @@ pub(crate) fn bind(
         *last = None;
         return;
     }
-    if *last == Some((page, s.revision)) {
+    let stamp = (page, s.revision, settings.damage_messages);
+    if *last == Some(stamp) {
         return;
     }
-    if last.as_ref().is_none_or(|(p, _)| *p != page) {
+    if last.as_ref().is_none_or(|(p, ..)| *p != page) {
         state.focused.clear();
         state.popup = None;
     }
-    *last = Some((page, s.revision));
+    *last = Some(stamp);
     state.rebuild();
     state.root = assets.widget("common/gamewindow.gib").ok();
     for key in ["chat group", "chat displaybox"] {
@@ -136,10 +138,10 @@ pub(crate) fn bind(
     for slot in 0..4 {
         state.visibility.insert(
             format!("player{} status", slot + 1),
-            s.robots.iter().any(|r| r.id as usize == slot + 1),
+            settings.damage_messages && s.robots.iter().any(|r| r.id as usize == slot + 1),
         );
     }
-    for robot in &s.robots {
+    for robot in s.robots.iter().filter(|_| settings.damage_messages) {
         let i = robot.id as usize - 1;
         if let Some(mut card) = widget(&assets, "common/statusmeters.gib") {
             text(
@@ -248,5 +250,73 @@ pub(crate) fn bind(
         }
         visible(&mut dialog, "ok button", true);
         state.dialogs.push(Arc::new(dialog));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damage_messages_off_hides_status_bars_but_keeps_the_timer_and_results() {
+        let assets = std::env::var_os("RA2_GAME_DIR").map_or_else(LegacyAssets::default, |root| {
+            LegacyAssets::load(std::path::Path::new(&root)).unwrap()
+        });
+        let native = assets.widget("common/gamewindow.gib").is_ok();
+        let mut app = App::new();
+        app.insert_resource(Session {
+            robots: [1, 2]
+                .map(|id| RobotInstance::new(id, Entity::PLACEHOLDER, default()))
+                .into(),
+            phase: Phase::Playing,
+            score: [40., 15., 0., 0.],
+            ..default()
+        })
+        .insert_resource(Navigation {
+            page: Page::Match,
+            back: Page::Main,
+        })
+        .insert_resource(assets)
+        .init_resource::<State>()
+        .init_resource::<crate::settings::EngineSettings>()
+        .init_resource::<crate::multiplayer::Multiplayer>()
+        .add_systems(Update, bind);
+        // The match revision never changes here: the setting alone must redraw the HUD.
+        for enabled in [true, false, true] {
+            app.world_mut()
+                .resource_mut::<crate::settings::EngineSettings>()
+                .damage_messages = enabled;
+            app.update();
+            let state = app.world().resource::<State>();
+            assert_eq!(state.visibility["player1 status"], enabled);
+            assert_eq!(state.visibility["player2 status"], enabled);
+            assert!(!state.visibility["player3 status"]);
+            assert!(state.visibility["time group"]);
+            if native {
+                let frame = legacy_ui::layout::compose(
+                    app.world().resource::<LegacyAssets>(),
+                    state,
+                    800,
+                    600,
+                );
+                assert_eq!(frame.regions.contains_key("status0/armor bar"), enabled);
+                assert!(frame.regions.contains_key("time group"));
+            }
+        }
+        app.world_mut()
+            .resource_mut::<crate::settings::EngineSettings>()
+            .damage_messages = false;
+        app.world_mut().resource_mut::<Navigation>().page = Page::Results;
+        app.update();
+        if native {
+            let frame = legacy_ui::layout::compose(
+                app.world().resource::<LegacyAssets>(),
+                app.world().resource::<State>(),
+                800,
+                600,
+            );
+            assert!(frame.regions.contains_key("result0/points"));
+        }
+        assert_eq!(app.world().resource::<Session>().score, [40., 15., 0., 0.]);
     }
 }
