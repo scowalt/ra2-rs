@@ -103,19 +103,10 @@ impl Shell {
         }
         self.restore_positions(self.revision + 1, &positions, meshes)
     }
-    pub fn impact(
-        &mut self,
-        point: Vec3,
-        outward: Vec3,
-        damage: f32,
-        meshes: &mut Assets<Mesh>,
-    ) -> bool {
-        if damage < 1. {
-            return false;
-        }
+    /// The nearest point of the skin that faces `outward`, both in the chassis frame.
+    pub fn locate(&self, point: Vec3, outward: Vec3) -> Option<SurfaceHit> {
         let g = &self.geometry;
-        let hit = g
-            .triangles
+        g.triangles
             .iter()
             .enumerate()
             .filter_map(|(i, t)| {
@@ -148,10 +139,22 @@ impl Shell {
                 ))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, hit)| hit);
-        let Some(hit) = hit else {
+            .map(|(_, hit)| hit)
+    }
+    pub fn impact(
+        &mut self,
+        point: Vec3,
+        outward: Vec3,
+        damage: f32,
+        meshes: &mut Assets<Mesh>,
+    ) -> bool {
+        if damage < 1. {
+            return false;
+        }
+        let Some(hit) = self.locate(point, outward) else {
             return false;
         };
+        let g = &self.geometry;
         let radius = (0.25 + damage.sqrt() * 0.035).clamp(0.25, 0.65);
         let depth = (damage * 0.0015).clamp(0.015, 0.12);
         let limit = ((g.bounds.1 - g.bounds.0).min_element() * 0.7).clamp(0.05, 0.35);
