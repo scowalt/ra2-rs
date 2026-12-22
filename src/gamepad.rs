@@ -513,12 +513,19 @@ pub(crate) mod tests {
         let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
         let robot = wired(&[(4, &[BotInput::Key(57).record()], &["Fire"])]);
         let (mut app, [pad]) = pads();
+        // Moves the last demand in time, so a slow machine cannot change the result.
+        let shift = |by: fn(Instant) -> Instant| {
+            let mut s = STATE.lock().unwrap();
+            s.driven = s.driven.map(by);
+        };
         demand(&robot, None);
         set(&mut app, pad, GamepadButton::RightTrigger2, 1.);
+        assert_eq!(analog(57), 1.);
+        shift(|at| at + Duration::from_secs(600));
         app.update();
         app.update();
         assert_eq!(analog(57), 1.);
-        std::thread::sleep(DEMAND_LASTS * 2);
+        shift(|at| at - Duration::from_secs(600) - DEMAND_LASTS);
         app.update();
         assert_eq!(analog(57), 0.);
     }
