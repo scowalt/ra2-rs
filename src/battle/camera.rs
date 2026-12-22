@@ -10,8 +10,8 @@ pub(super) fn label(s: &Session) -> &str {
     }
     match s.cameras.view() {
         View::Player => s.follow.mode.label(),
-        View::Static(i) => &s.arenas[s.arena].cameras.fixed[i].name,
-        View::Watch(i) => &s.arenas[s.arena].cameras.watch[i].name,
+        View::Static(c) => &c.name,
+        View::Watch(c) => &c.name,
     }
 }
 
@@ -27,15 +27,13 @@ fn hotkeys(s: &mut Session, keys: &ButtonInput<KeyCode>) {
         }
         s.revision += 1;
     }
-    if let Some(arena) = s.arenas.get(s.arena) {
-        if keys.just_pressed(KeyCode::F3) {
-            s.cameras.next_static(&arena.cameras);
-            s.revision += 1;
-        }
-        if keys.just_pressed(KeyCode::F4) {
-            s.cameras.next_watch(&arena.cameras);
-            s.revision += 1;
-        }
+    if keys.just_pressed(KeyCode::F3) {
+        s.cameras.next_static();
+        s.revision += 1;
+    }
+    if keys.just_pressed(KeyCode::F4) {
+        s.cameras.next_watch();
+        s.revision += 1;
     }
 }
 
@@ -68,8 +66,7 @@ pub(super) fn update(
     if nav.page == Page::Match {
         hotkeys(&mut s, &keys);
     }
-    let view = s.cameras.view();
-    if nav.page == Page::Match && view == View::Player {
+    if nav.page == Page::Match && s.cameras.view() == View::Player {
         if buttons.pressed(MouseButton::Right) {
             s.follow.orbit(mouse.delta);
         }
@@ -82,17 +79,13 @@ pub(super) fn update(
     let robot = s
         .local_robot()
         .and_then(|r| poses.get(*r.bodies.first()?).ok());
-    let shot = match view {
+    let shot = match s.cameras.view() {
         View::Player => None,
-        View::Static(i) => {
-            let c = &s.arenas[s.arena].cameras.fixed[i];
-            Some((
-                Transform::from_translation(c.position).with_rotation(c.rotation),
-                c.fov,
-            ))
-        }
-        View::Watch(i) => {
-            let c = &s.arenas[s.arena].cameras.watch[i];
+        View::Static(c) => Some((
+            Transform::from_translation(c.position).with_rotation(c.rotation),
+            c.fov,
+        )),
+        View::Watch(c) => {
             let Some((robot, _)) = robot else { return };
             let target = focus(robot);
             Some((
@@ -190,38 +183,23 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arena_core::camera::{ArenaCameras, StaticCamera, WatchCamera};
+    use arena_core::camera::{ArenaCameras, Selector, StaticCamera, WatchCamera};
 
-    fn arena() -> Arena {
+    fn cameras() -> ArenaCameras {
         let fixed = |name: &str, x| StaticCamera {
             name: name.into(),
             position: Vec3::new(x, 20., 0.),
             rotation: arena_core::camera::rotation(1., x),
             fov: 0.7,
         };
-        Arena {
-            key: "test".into(),
-            name: "Test".into(),
-            model: String::new(),
-            preview: String::new(),
-            description: String::new(),
-            modes: vec![],
-            sliders: vec![],
-            hazards: vec![],
-            sounds: default(),
-            ringout_y: None,
-            king_zone: None,
-            cameras: ArenaCameras {
-                fixed: vec![fixed("Overhead", 1.), fixed("Side", 2.)],
-                watch: vec![WatchCamera {
-                    name: "Pole".into(),
-                    position: Vec3::new(0., 0.45, 0.),
-                    distance: [5., 15.],
-                    fov: [1., 0.5],
-                }],
-            },
-            presentation: default(),
-            ambience: vec![],
+        ArenaCameras {
+            fixed: vec![fixed("Overhead", 1.), fixed("Side", 2.)],
+            watch: vec![WatchCamera {
+                name: "Pole".into(),
+                position: Vec3::new(0., 0.45, 0.),
+                distance: [5., 15.],
+                fov: [1., 0.5],
+            }],
         }
     }
 
@@ -255,7 +233,7 @@ mod tests {
             app.insert_resource(Session {
                 camera,
                 robots: vec![robot],
-                arenas: vec![arena()],
+                cameras: Selector::new(cameras()),
                 phase: Phase::Playing,
                 ..default()
             })

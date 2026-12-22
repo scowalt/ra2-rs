@@ -357,6 +357,7 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arena_core::camera::{ArenaCameras, Selector, WatchCamera};
 
     #[test]
     fn a_distant_arena_camera_still_hears_the_robot() {
@@ -387,19 +388,17 @@ mod tests {
                 .translation
         };
         assert_eq!(heard_from(&mut app), Vec3::new(3., 58., 0.));
-        let arena = arena_core::camera::ArenaCameras {
-            watch: vec![arena_core::camera::WatchCamera {
+        let mut cameras = Selector::new(ArenaCameras {
+            watch: vec![WatchCamera {
                 name: String::new(),
                 position: Vec3::ZERO,
                 distance: [1., 2.],
                 fov: [1., 1.],
             }],
             ..default()
-        };
-        app.world_mut()
-            .resource_mut::<Session>()
-            .cameras
-            .next_watch(&arena);
+        });
+        cameras.next_watch();
+        app.world_mut().resource_mut::<Session>().cameras = cameras;
         assert_eq!(heard_from(&mut app), Vec3::new(3., HEARING, 0.));
         app.world_mut()
             .get_mut::<Transform>(camera)

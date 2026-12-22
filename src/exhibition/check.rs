@@ -777,6 +777,10 @@ fn modes(world: &mut World, check: &mut Check) {
                 world.get::<Transform>(s.robots[0].bodies[0]),
                 world.get::<Transform>(s.camera)
             );
+            assert_eq!(
+                world.resource::<legacy_ui::State>().values["camera textbox"],
+                "Automatic Camera"
+            );
             shot(world, &format!("mode-{}-battle", check.mode_case));
             check.mode_wait = 0;
             check.camera_step = 0;
@@ -848,14 +852,15 @@ fn modes(world: &mut World, check: &mut Check) {
     }
     check.mode_step += 1;
 }
-/// Press F3 and F4 through every camera the arena declares, then F2 back to the player.
+/// Press F3 through every static camera, F2 back to the player, then F4 through every watch
+/// camera. The match ends on the last one, and the next arena may declare fewer.
 fn arena_cameras(world: &mut World, check: &mut Check, key: &str) -> bool {
     let s = world.resource::<Session>();
     let cameras = &s.arenas[s.arena].cameras;
     let fixed = cameras.fixed.iter().map(|c| (KeyCode::F3, c.name.clone()));
     let watch = cameras.watch.iter().map(|c| (KeyCode::F4, c.name.clone()));
-    let mut tour = fixed.chain(watch).collect::<Vec<_>>();
-    tour.push((KeyCode::F2, "Player Camera".into()));
+    let player = [(KeyCode::F2, "Player Camera".into())];
+    let tour = fixed.chain(player).chain(watch).collect::<Vec<_>>();
     if let Some(step) = check.camera_step.checked_sub(1) {
         let (pressed, name) = &tour[step];
         assert_eq!(

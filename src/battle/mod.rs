@@ -488,7 +488,7 @@ pub(crate) fn lifecycle(
         match result {
             Ok(()) => {
                 s.follow = default();
-                s.cameras = default();
+                s.cameras = arena_core::camera::Selector::new(s.arenas[s.arena].cameras.clone());
                 s.remaining = s.minutes as f32 * 60.;
                 s.announcement = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

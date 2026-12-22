@@ -48,42 +48,59 @@ pub struct ArenaCameras {
     pub watch: Vec<WatchCamera>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum View {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View<'a> {
     /// The player's own orbit or follow camera.
+    Player,
+    Static(&'a StaticCamera),
+    Watch(&'a WatchCamera),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum Selected {
     #[default]
     Player,
-    /// Index into [`ArenaCameras::fixed`].
     Static(usize),
-    /// Index into [`ArenaCameras::watch`].
     Watch(usize),
 }
 
 /// The current view and, as in the original, a separate place in each list that survives
-/// switching to another kind of camera.
-#[derive(Clone, Copy, Debug, Default)]
+/// switching to another kind of camera. It owns the cameras of the match being played, so
+/// choosing another arena in a menu can't leave it pointing at a camera that isn't there.
+#[derive(Clone, Debug, Default)]
 pub struct Selector {
-    view: View,
+    cameras: ArenaCameras,
+    selected: Selected,
     next_static: usize,
     next_watch: usize,
 }
 impl Selector {
-    pub fn view(&self) -> View {
-        self.view
+    pub fn new(cameras: ArenaCameras) -> Self {
+        Self {
+            cameras,
+            ..Self::default()
+        }
+    }
+    pub fn view(&self) -> View<'_> {
+        match self.selected {
+            Selected::Player => View::Player,
+            Selected::Static(i) => View::Static(&self.cameras.fixed[i]),
+            Selected::Watch(i) => View::Watch(&self.cameras.watch[i]),
+        }
     }
     pub fn player(&mut self) {
-        self.view = View::Player;
+        self.selected = Selected::Player;
     }
     /// Keeps the current view when the arena declares no static camera.
-    pub fn next_static(&mut self, cameras: &ArenaCameras) {
-        if let Some(index) = advance(&mut self.next_static, cameras.fixed.len()) {
-            self.view = View::Static(index);
+    pub fn next_static(&mut self) {
+        if let Some(index) = advance(&mut self.next_static, self.cameras.fixed.len()) {
+            self.selected = Selected::Static(index);
         }
     }
     /// Keeps the current view when the arena declares no watch camera.
-    pub fn next_watch(&mut self, cameras: &ArenaCameras) {
-        if let Some(index) = advance(&mut self.next_watch, cameras.watch.len()) {
-            self.view = View::Watch(index);
+    pub fn next_watch(&mut self) {
+        if let Some(index) = advance(&mut self.next_watch, self.cameras.watch.len()) {
+            self.selected = Selected::Watch(index);
         }
     }
 }
@@ -115,42 +132,53 @@ mod tests {
                     fov: 1.,
                 })
                 .collect(),
-            watch: vec![watch([1., 2.], [1., 1.]); watched],
+            watch: (0..watched)
+                .map(|i| WatchCamera {
+                    name: format!("Watch {i}"),
+                    ..watch([1., 2.], [1., 1.])
+                })
+                .collect(),
+        }
+    }
+
+    fn name<'a>(selector: &'a Selector) -> &'a str {
+        match selector.view() {
+            View::Player => "Player",
+            View::Static(c) => &c.name,
+            View::Watch(c) => &c.name,
         }
     }
 
     #[test]
     fn each_list_wraps_and_keeps_its_place_while_another_view_is_used() {
-        let arena = cameras(3, 2);
-        let mut selector = Selector::default();
-        assert_eq!(selector.view(), View::Player);
-        let mut seen = vec![];
-        for _ in 0..4 {
-            selector.next_static(&arena);
-            seen.push(selector.view());
+        let mut selector = Selector::new(cameras(3, 2));
+        assert_eq!(name(&selector), "Player");
+        for expected in ["Static 0", "Static 1", "Static 2", "Static 0"] {
+            selector.next_static();
+            assert_eq!(name(&selector), expected);
         }
-        assert_eq!(seen, [0, 1, 2, 0].map(View::Static));
-        selector.next_watch(&arena);
-        assert_eq!(selector.view(), View::Watch(0));
+        selector.next_watch();
+        assert_eq!(name(&selector), "Watch 0");
         selector.player();
-        assert_eq!(selector.view(), View::Player);
-        selector.next_static(&arena);
-        assert_eq!(selector.view(), View::Static(1));
-        selector.next_watch(&arena);
-        assert_eq!(selector.view(), View::Watch(1));
-        selector.next_watch(&arena);
-        assert_eq!(selector.view(), View::Watch(0));
+        assert_eq!(name(&selector), "Player");
+        selector.next_static();
+        assert_eq!(name(&selector), "Static 1");
+        selector.next_watch();
+        assert_eq!(name(&selector), "Watch 1");
+        selector.next_watch();
+        assert_eq!(name(&selector), "Watch 0");
     }
 
     #[test]
     fn an_empty_list_leaves_the_view_alone() {
+        let mut selector = Selector::new(cameras(1, 0));
+        selector.next_static();
+        selector.next_watch();
+        assert_eq!(name(&selector), "Static 0");
         let mut selector = Selector::default();
-        selector.next_static(&cameras(1, 0));
-        selector.next_watch(&cameras(1, 0));
-        assert_eq!(selector.view(), View::Static(0));
-        selector.player();
-        selector.next_static(&cameras(0, 0));
-        assert_eq!(selector.view(), View::Player);
+        selector.next_static();
+        selector.next_watch();
+        assert_eq!(name(&selector), "Player");
     }
 
     #[test]
