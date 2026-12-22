@@ -74,9 +74,6 @@ impl EventSpec {
     pub fn prize(&self, rounds_won: usize) -> &Prize {
         &self.prizes[rounds_won.min(self.rounds)]
     }
-    pub fn mode(&self) -> Mode {
-        self.match_type.mode(self.bots)
-    }
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Vec<EventSpec>, String> {
@@ -167,8 +164,8 @@ mod tests {
         assert_eq!(first.trophy, "UI\\teamhq\\events\\trophies\\Cup.tga");
         assert_eq!(first.preview, "teamhq/events/ev_0.bmp");
         assert_eq!(first.arena, "The Octagon");
-        assert_eq!(first.mode(), Mode::Deathmatch);
-        assert_eq!(events[1].mode(), Mode::BattleRoyal);
+        assert_eq!(first.match_type.mode(first.bots), Mode::Deathmatch);
+        assert_eq!(events[1].match_type.mode(events[1].bots), Mode::BattleRoyal);
     }
 
     #[test]
@@ -238,7 +235,7 @@ mod tests {
         assert_eq!(events[2].match_type, MatchType::TableTop);
         assert_eq!(events[3].match_type, MatchType::KingOfHill);
         assert_eq!(events[8].match_type, MatchType::BattleRoyal);
-        assert_eq!(events[8].mode(), Mode::Deathmatch);
+        assert_eq!(events[8].match_type.mode(events[8].bots), Mode::Deathmatch);
         assert_eq!(events[3].prize(1).model.as_deref(), Some(ASTRONAUT_PHOTO));
         for prize in events.iter().flat_map(|event| &event.prizes) {
             let model = prize.model.as_deref().expect("every prize has a model");

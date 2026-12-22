@@ -6,10 +6,17 @@ use std::collections::BTreeMap;
 
 pub const FIELD: usize = 16;
 
-/// A guess: no source gives the numbers. Winning round `round` (0-based) of a match between
-/// `bots` robots earns ten points for each opponent beaten, times the round number.
-pub fn round_points(round: usize, bots: usize) -> u32 {
-    10 * (round as u32 + 1) * (bots as u32).saturating_sub(1)
+/// Team points for winning every round of an event, whatever its size (original 0x46c461, 0x46cb70).
+const EVENT_POINTS: u32 = 160;
+
+/// Team points for winning one round. The rounds of an event share `EVENT_POINTS` equally.
+pub fn round_points(total_rounds: usize) -> u32 {
+    EVENT_POINTS / total_rounds as u32
+}
+
+/// Team points the player's match score is worth on top of the round (original 0x46c439, 0x46cbce).
+pub fn score_bonus(match_points: u32) -> u32 {
+    match_points / 200
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +185,7 @@ impl EventRun {
                 seconds,
             } => {
                 self.tally.wins += 1;
-                self.tally.points += round_points(round, self.bots);
+                self.tally.points += round_points(self.total_rounds) + score_bonus(points);
                 self.tally.best_match = self.tally.best_match.max(points);
                 self.tally.kills += kills;
                 self.tally.fastest_win = Some(
@@ -206,6 +213,10 @@ impl EventRun {
                 winner,
             } => {
                 self.tally.losses += 1;
+                // The original adds the bonus of the lost match once for each round it then draws
+                // without the player, so an early loss counts it more often and a lost final never.
+                let undrawn = (self.total_rounds - round - 1) as u32;
+                self.tally.points += score_bonus(points) * undrawn;
                 self.tally.best_match = self.tally.best_match.max(points);
                 self.tally.kills += kills;
                 self.resolve_round(round, Fate::Beaten(winner));
@@ -266,11 +277,10 @@ impl EventRun {
     /// Points each AI team earned for the rounds it won, by AI team ID.
     pub fn ai_points(&self) -> BTreeMap<usize, u32> {
         let mut earned = BTreeMap::new();
-        for (round, record) in self.rounds.iter().enumerate() {
-            for winner in record.winners.iter().flatten() {
-                if let Entrant::Ai { team, .. } = winner {
-                    *earned.entry(*team).or_insert(0) += round_points(round, self.bots);
-                }
+        let winners = self.rounds.iter().flat_map(|round| &round.winners);
+        for winner in winners.flatten() {
+            if let Entrant::Ai { team, .. } = winner {
+                *earned.entry(*team).or_insert(0) += round_points(self.total_rounds);
             }
         }
         earned
@@ -295,8 +305,9 @@ mod tests {
     }
     fn full_bracket(bots: usize, rounds: usize) -> u32 {
         (0..rounds)
-            .map(|r| (FIELD / bots.pow(r as u32 + 1)) as u32 * round_points(r, bots))
-            .sum()
+            .map(|r| (FIELD / bots.pow(r as u32 + 1)) as u32)
+            .sum::<u32>()
+            * round_points(rounds)
     }
     fn win() -> MatchResult {
         MatchResult::Won {
@@ -360,7 +371,7 @@ mod tests {
             Tally {
                 wins: 4,
                 losses: 0,
-                points: 100,
+                points: 160,
                 best_match: 40,
                 kills: 4,
                 fastest_win: Some(90.)
@@ -410,7 +421,7 @@ mod tests {
             Tally {
                 wins: 1,
                 losses: 1,
-                points: 10,
+                points: 40,
                 best_match: 40,
                 kills: 1,
                 fastest_win: Some(90.)
@@ -476,11 +487,65 @@ mod tests {
     }
 
     #[test]
-    fn winning_a_round_earns_ten_points_per_opponent_times_the_round() {
-        assert_eq!([0, 1, 2, 3].map(|r| round_points(r, 2)), [10, 20, 30, 40]);
-        assert_eq!([0, 1].map(|r| round_points(r, 4)), [30, 60]);
-        assert_eq!((0..4).map(|r| round_points(r, 2)).sum::<u32>(), 100);
-        assert_eq!((0..2).map(|r| round_points(r, 4)).sum::<u32>(), 90);
+    fn both_event_sizes_are_worth_160_points_shared_over_their_rounds() {
+        for (bots, rounds, each) in [(2, 4, 40), (4, 2, 80)] {
+            assert_eq!(round_points(rounds), each);
+            let mut run = run(bots, rounds, 5);
+            for won in 1..=rounds {
+                run.finish_match(win());
+                assert_eq!(run.tally.points, each * won as u32);
+            }
+            assert_eq!(run.tally.points, 160);
+        }
+    }
+
+    #[test]
+    fn each_full_200_points_of_the_match_score_add_a_team_point() {
+        let scored = |points| MatchResult::Won {
+            points,
+            kills: 0,
+            seconds: 60.,
+        };
+        for (bots, rounds) in [(2, 4), (4, 2)] {
+            let mut run = run(bots, rounds, 5);
+            let mut bonus = 0;
+            for (points, extra) in [(199, 0), (1016, 5), (200, 1), (1999, 9)]
+                .into_iter()
+                .take(rounds)
+            {
+                run.finish_match(scored(points));
+                bonus += extra;
+            }
+            assert_eq!(run.stage, Stage::Won);
+            assert_eq!(run.tally.points, 160 + bonus);
+        }
+    }
+
+    #[test]
+    fn a_lost_match_adds_its_bonus_once_for_each_round_after_it() {
+        for (bots, rounds) in [(2, 4), (4, 2)] {
+            for lost in 0..rounds {
+                let mut run = run(bots, rounds, 5);
+                for _ in 0..lost {
+                    run.finish_match(win());
+                }
+                run.finish_match(MatchResult::Lost {
+                    points: 450,
+                    kills: 0,
+                    winner: None,
+                });
+                let after = (rounds - 1 - lost) as u32;
+                assert_eq!(
+                    run.tally.points,
+                    lost as u32 * round_points(rounds) + 2 * after
+                );
+                let ai: u32 = run.ai_points().values().sum();
+                assert_eq!(
+                    ai + lost as u32 * round_points(rounds),
+                    full_bracket(bots, rounds)
+                );
+            }
+        }
     }
 
     #[test]
@@ -488,10 +553,10 @@ mod tests {
         let mut run = run(2, 4, 5);
         run.finish_match(win());
         run.finish_match(win());
-        assert_eq!(run.tally.points, 30);
+        assert_eq!(run.tally.points, 80);
         run.forfeit();
         assert_eq!(run.stage, Stage::Eliminated { round: 2 });
-        assert_eq!(run.tally.points, 30);
+        assert_eq!(run.tally.points, 80);
         let mut beaten = self::run(4, 2, 5);
         beaten.finish_match(MatchResult::Lost {
             points: 99,
@@ -509,11 +574,11 @@ mod tests {
         run.finish_match(win());
         let first = run.ai_points();
         assert_eq!(first.len(), 7);
-        assert!(first.values().all(|&points| points == 10));
+        assert!(first.values().all(|&points| points == 40));
         run.finish_match(win());
         let both = run.ai_points();
-        assert_eq!(both.values().sum::<u32>(), 7 * 10 + 3 * 20);
-        assert!(both.values().any(|&points| points == 30));
+        assert_eq!(both.values().sum::<u32>(), 7 * 40 + 3 * 40);
+        assert!(both.values().any(|&points| points == 80));
         run.finish_match(MatchResult::Lost {
             points: 0,
             kills: 0,
@@ -521,7 +586,7 @@ mod tests {
         });
         assert_eq!(
             run.ai_points().values().sum::<u32>(),
-            full_bracket(2, 4) - 30
+            full_bracket(2, 4) - 80
         );
     }
 
@@ -542,7 +607,7 @@ mod tests {
         let Entrant::Ai { team, .. } = opponents[2] else {
             unreachable!()
         };
-        assert!(run.ai_points()[&team] >= 30);
+        assert!(run.ai_points()[&team] >= 80);
         assert_eq!(run.ai_points().values().sum::<u32>(), full_bracket(4, 2));
     }
 
@@ -604,9 +669,7 @@ mod tests {
                 assert_eq!(ai + end.tally.points, total, "{:?}", end.stage);
                 assert_eq!(
                     end.tally.points,
-                    (0..end.rounds_won())
-                        .map(|r| round_points(r, bots))
-                        .sum::<u32>()
+                    end.rounds_won() as u32 * round_points(rounds)
                 );
             }
         }

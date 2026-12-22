@@ -28,6 +28,9 @@ pub struct EngineSettings {
     pub diagnostics: bool,
     /// Show the match status bars, damage numbers and immobility warnings.
     pub damage_messages: bool,
+    /// Most robots in a match of a competition event: 2 or 4. A run keeps the size it was entered
+    /// with, so a change applies from the next event.
+    pub event_size: usize,
     /// Logical presentation pack; gameplay never depends on this value.
     pub ui_appearance: String,
     /// Local player identity, restored before the multiplayer screen is built.
@@ -48,6 +51,7 @@ impl Default for EngineSettings {
             shadows: !cfg!(mobile),
             diagnostics: true,
             damage_messages: true,
+            event_size: 4,
             ui_appearance: "original".into(),
             multiplayer_name: "Player".into(),
             music_volume: volume_gain_percent(30.),
@@ -71,6 +75,9 @@ impl EngineSettings {
                 .all(|v| (0.0..=100.0).contains(&v))
         {
             return Err("Invalid MSAA or audio volume".into());
+        }
+        if ![2, 4].contains(&self.event_size) {
+            return Err("Invalid event size".into());
         }
         Ok(())
     }
@@ -192,6 +199,7 @@ mod tests {
         let s = EngineSettings {
             fullscreen: true,
             msaa: 8,
+            event_size: 2,
             music_volume: 0.,
             damage_messages: false,
             ..default()
@@ -205,6 +213,17 @@ mod tests {
         assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
         assert_eq!(legacy.music_volume, 35.);
         assert!(legacy.damage_messages);
+        assert_eq!(legacy.event_size, 4);
+        for event_size in [0, 3, 5] {
+            assert!(
+                EngineSettings {
+                    event_size,
+                    ..default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
         assert!(
             EngineSettings {
                 game_volume: 101.,

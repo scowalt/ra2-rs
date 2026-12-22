@@ -153,7 +153,7 @@ mod tests {
                 .find(|(_, state)| *state == settle::Availability::Open)
                 .unwrap()
                 .0;
-            let spec = &data.events[id];
+            let spec = data.events.offered(id, 2).unwrap();
             let ai: Vec<_> = data.opponent_ids.iter().map(|&team| (team, 0)).collect();
             let mut run =
                 EventRun::start(id, 0, spec.bots, spec.rounds, &ai, 7 + id as u64).unwrap();

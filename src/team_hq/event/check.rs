@@ -25,6 +25,7 @@ struct Capture(Handle<Image>);
 
 #[derive(Resource)]
 struct Scores {
+    points: u32,
     opponents: Vec<u32>,
 }
 
@@ -155,6 +156,21 @@ fn shown(world: &World, name: &str) -> String {
     });
     text
 }
+/// The Event Size option as the player sets it: from the current page, through the Options window.
+fn set_event_size(size: usize) -> Vec<Step> {
+    let mut steps = vec![];
+    steps.extend(click("Options button"));
+    steps.push(on_page(Page::Settings));
+    steps.extend(click(&format!("settings/event_size/{size}")));
+    steps.extend(look("16b-event-size-option"));
+    steps.extend(click("ok button"));
+    steps.push(on_page(Page::Event));
+    steps.push(act(move |w| {
+        let settings = w.resource::<crate::settings::EngineSettings>();
+        assert_eq!(settings.event_size, size);
+    }));
+    steps
+}
 /// The AI scores in Teams.txt must be exactly what the finished events earned the AI teams, the
 /// whole bracket must be scored, and the rank must follow the League tab's rule.
 fn expect_scores(world: &mut World) {
@@ -166,12 +182,14 @@ fn expect_scores(world: &mut World) {
         .run
         .clone();
     let full: u32 = (0..run.total_rounds)
-        .map(|r| {
-            (super::run::FIELD / run.bots.pow(r as u32 + 1)) as u32 * round_points(r, run.bots)
-        })
-        .sum();
+        .map(|r| (super::run::FIELD / run.bots.pow(r as u32 + 1)) as u32)
+        .sum::<u32>()
+        * round_points(run.total_rounds);
     let earned = run.ai_points();
-    assert_eq!(earned.values().sum::<u32>() + run.tally.points, full);
+    let won = run.rounds_won() as u32 * round_points(run.total_rounds);
+    assert_eq!(earned.values().sum::<u32>() + won, full);
+    assert!(run.tally.points >= won);
+    assert_eq!(shown(world, "team points"), run.tally.points.to_string());
     assert_eq!(run.rounds.len(), run.total_rounds);
     let ids = world
         .resource::<crate::team_hq::data::NativeData>()
@@ -182,6 +200,8 @@ fn expect_scores(world: &mut World) {
         scores.opponents[ids.iter().position(|&id| id == team).unwrap()] += points;
     }
     let s = season(world);
+    scores.points += run.tally.points;
+    assert_eq!(s.points, scores.points);
     assert_eq!(s.opponents, scores.opponents);
     let rank = 1 + s.opponents.iter().filter(|&&p| p > s.points).count() as u32;
     assert_eq!(s.current_rank, rank);
@@ -257,6 +277,7 @@ fn script() -> Vec<Step> {
         };
         w.insert_resource(baseline);
         w.insert_resource(Scores {
+            points: 0,
             opponents: vec![0; 15],
         });
         w.resource_mut::<Navigation>().page = Page::TeamSelect;
@@ -392,18 +413,17 @@ fn script() -> Vec<Step> {
         );
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["prize description"], done.prize.text);
-        assert_eq!(done.run.tally.points, 10);
-        assert_eq!(shown(w, "team points"), "10");
         assert_eq!(shown(w, "rounds won"), "1/4");
         let best = done.run.tally.best_match;
+        assert_eq!(done.run.tally.points, 40 + best / 200);
         let fastest = done.run.tally.fastest_win.unwrap();
         let s = season(w);
         assert_eq!(
             (s.total_events, s.wins, s.losses, s.events_won, s.kills),
             (1, 1, 0, 0, 1)
         );
-        assert_eq!((s.points, s.highest_score), (10, best));
-        assert_eq!(s.opponents.iter().sum::<u32>(), 250);
+        assert_eq!(s.highest_score, best);
+        assert_eq!(s.opponents.iter().sum::<u32>(), 560);
         assert_eq!(s.fastest_win, fastest);
         assert!(s.prizes.is_empty());
         assert_eq!(s.schedule, Some((0..9).collect()));
@@ -448,8 +468,7 @@ fn script() -> Vec<Step> {
         expect_scores(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
         assert_eq!(done.run.stage, Stage::Won);
-        assert_eq!(done.run.tally.points, 100);
-        assert_eq!(shown(w, "team points"), "100");
+        assert!(done.run.tally.points >= 160);
         assert_eq!(shown(w, "rounds won"), "4/4");
         assert!(
             done.prize.text.contains("won the event") || done.prize.text.contains("FIRST PLACE"),
@@ -458,7 +477,6 @@ fn script() -> Vec<Step> {
         );
         let s = season(w);
         assert_eq!((s.total_events, s.wins, s.events_won), (2, 5, 1));
-        assert_eq!(s.points, 110);
         assert_eq!(
             s.prizes,
             [b"UI\\teamhq\\events\\trophies\\Masters Trophy.tga".to_vec()]
@@ -482,6 +500,12 @@ fn script() -> Vec<Step> {
     s.extend(click("enter event button"));
     s.push(on_page(Page::Event));
     s.extend(look("16-four-bot-bracket"));
+    s.extend(set_event_size(2));
+    s.push(act(|w| {
+        let run = run_of(w);
+        assert_eq!((run.bots, run.total_rounds), (4, 2));
+        assert_eq!(run.opponents().len(), 3);
+    }));
     for round in 0..2 {
         s.extend(fight(
             (round == 0).then_some("17-four-bot-match"),
@@ -497,9 +521,8 @@ fn script() -> Vec<Step> {
     s.extend(look("18-four-bot-won"));
     s.push(act(|w| {
         expect_scores(w);
-        assert_eq!(shown(w, "team points"), "90");
+        assert_eq!(shown(w, "rounds won"), "2/2");
         let s = season(w);
-        assert_eq!(s.points, 200);
         assert_eq!((s.total_events, s.wins, s.events_won), (3, 7, 2));
         assert_eq!(s.prizes.len(), 2);
         assert_eq!(s.completed, [0, 1, 5]);
@@ -532,9 +555,7 @@ fn script() -> Vec<Step> {
     s.extend(look("20-event-lost"));
     s.push(act(|w| {
         expect_scores(w);
-        assert_eq!(shown(w, "team points"), "0");
         let s = season(w);
-        assert_eq!(s.points, 200);
         assert_eq!(
             (s.total_events, s.wins, s.losses, s.events_won),
             (4, 7, 1, 2)
@@ -549,6 +570,22 @@ fn script() -> Vec<Step> {
     s.extend(click("robot:5"));
     s.extend(click("enter event button"));
     s.push(on_page(Page::Event));
+    s.extend(look("20b-two-robot-bracket"));
+    s.push(act(|w| {
+        let run = run_of(w);
+        assert_eq!((run.event, run.bots, run.total_rounds), (3, 2, 4));
+        assert_eq!(run.opponents().len(), 1);
+    }));
+    s.extend(fight(Some("20c-two-robot-match"), knock_out_opponents()));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::Event));
+    s.extend(look("20d-two-robot-round-2"));
+    s.push(act(|w| {
+        let run = run_of(w);
+        assert_eq!(run.stage, Stage::Round { round: 1 });
+        assert_eq!((run.tally.wins, run.tally.kills), (1, 1));
+        assert_eq!(run.tally.points, 40 + run.tally.best_match / 200);
+    }));
     s.extend(click("play button"));
     s.push(until("the match scene", |w| page(w) == Page::Match));
     s.push(act(|w| {
@@ -564,7 +601,7 @@ fn script() -> Vec<Step> {
     s.push(act(|w| {
         let s = w.resource::<Session>();
         assert_eq!(s.mode, arena_core::match_rules::Mode::KingOfHill);
-        assert_eq!(s.robots.len(), 4);
+        assert_eq!(s.robots.len(), 2);
         w.resource_mut::<Navigation>().page = Page::Pause;
     }));
     s.extend(click("end match button"));
@@ -576,13 +613,19 @@ fn script() -> Vec<Step> {
     s.push(act(|w| {
         expect_scores(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
-        assert_eq!(done.run.stage, Stage::Eliminated { round: 0 });
-        assert_eq!(done.run.ai_points().values().sum::<u32>(), 4 * 30 + 60);
-        assert_eq!((done.run.tally.wins, done.run.tally.losses), (0, 1));
+        assert_eq!(done.run.stage, Stage::Eliminated { round: 1 });
+        assert_eq!(done.run.ai_points().values().sum::<u32>(), 14 * 40);
+        assert_eq!((done.run.tally.wins, done.run.tally.losses), (1, 1));
+        assert_eq!(shown(w, "rounds won"), "1/4");
+        assert!(
+            done.prize.text.contains("first round"),
+            "{}",
+            done.prize.text
+        );
         let s = season(w);
         assert_eq!(
             (s.total_events, s.wins, s.losses, s.events_won),
-            (5, 7, 2, 2)
+            (5, 8, 2, 2)
         );
         assert_eq!(s.completed, [0, 1, 5, 4, 3]);
     }));

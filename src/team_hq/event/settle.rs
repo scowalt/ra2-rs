@@ -166,14 +166,14 @@ mod tests {
         assert_eq!((season.wins, season.losses, season.events_won), (4, 0, 1));
         assert_eq!(
             (season.points, season.highest_score, season.kills),
-            (100, 50, 4)
+            (160, 50, 4)
         );
         assert_eq!(season.fastest_win, 70.);
         assert_eq!(
             season.prizes,
             [b"UI\\teamhq\\events\\trophies\\Cup.tga".to_vec()]
         );
-        assert_eq!(season.event_points, 100);
+        assert_eq!(season.event_points, 160);
         assert_eq!(season.schedule, Some((0..9).collect()));
         assert_eq!(season.completed, [3]);
     }
@@ -189,7 +189,7 @@ mod tests {
         assert_eq!(season.highest_score, 500);
         assert_eq!(season.fastest_win, 30.);
         assert!(season.prizes.is_empty());
-        assert_eq!(season.points, 30);
+        assert_eq!(season.points, 80);
     }
 
     #[test]
@@ -199,10 +199,10 @@ mod tests {
         season.opponents[3] = 1000;
         let run = run(4);
         settle(&mut season, &spec(3), &run, &ids());
-        assert_eq!(season.points, 105);
+        assert_eq!(season.points, 165);
         assert_eq!(
             season.opponents.iter().sum::<u32>(),
-            1000 + 7 * 10 + 3 * 20 + 30
+            1000 + (7 + 3 + 1) * 40
         );
         let earned = run.ai_points();
         for (place, score) in season.opponents.iter().enumerate() {
@@ -230,7 +230,7 @@ mod tests {
             settle(&mut season, &spec(id), &run(1), &ids());
         }
         assert!(season_over(&season, 25));
-        assert_eq!((season.points, season.event_points), (90, 10));
+        assert_eq!((season.points, season.event_points), (360, 40));
         assert_eq!(season.seasons_played, 0);
         settle(&mut season, &spec(8), &run(1), &ids());
         assert_eq!(season.completed.len(), 9);

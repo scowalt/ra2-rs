@@ -495,9 +495,16 @@ fn input(
                     .and_then(|s| s.parse::<usize>().ok());
                 if let Some(data) = data.as_deref()
                     && let Some(result) = match (&hq.dialog, event_id) {
-                        (Some(Dialog::Event(_)), _) if name == "enter event button" => Some(
-                            event::enter(&mut hq, data, &battle, &mut competition, &mut nav),
-                        ),
+                        (Some(Dialog::Event(_)), _) if name == "enter event button" => {
+                            Some(event::enter(
+                                &mut hq,
+                                data,
+                                settings.event_size,
+                                &battle,
+                                &mut competition,
+                                &mut nav,
+                            ))
+                        }
                         (None, Some(id)) => Some(event::open_cell(
                             &mut hq,
                             data,
