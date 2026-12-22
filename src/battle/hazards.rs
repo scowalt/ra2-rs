@@ -5,6 +5,7 @@ use crate::content::arenas::Hazard;
 pub(crate) use crate::content::arenas::HazardKind as Kind;
 use crate::gameplay::device_effects::{flame_material, flame_texture, glow};
 use arena_core::commentary::Moment;
+use arena_core::effects::{Debris, Strike};
 #[derive(Component)]
 pub(crate) struct HazardVisual;
 pub(crate) struct Trap {
@@ -357,15 +358,22 @@ pub(crate) fn tick(
                 trap.active = occupied;
                 if occupied && trap.damage_clock >= 0.25 {
                     let origin = trap.spec.location + Vec3::Y * trap.spec.ray_offset;
+                    let direction = trap.spec.velocity.normalize_or_zero();
                     if let Some((robot, part, point)) = crate::gameplay::devices::nearest_solid(
                         robots.iter(),
                         &poses,
                         origin,
-                        trap.spec.velocity.normalize_or_zero(),
+                        direction,
                         trap.spec.velocity.length() * trap.clock.min(1.),
                     ) {
-                        robots[robot].damage.pending.push((part, 25., point, None));
+                        let r = &mut robots[robot];
+                        r.damage.pending.push((part, 25., point, None));
                         commentary.commentator.notice(Moment::Burned);
+                        if part == 0
+                            && let Some(Ok(pose)) = r.bodies.first().map(|e| poses.get(*e))
+                        {
+                            r.damage.scorch(pose, point, direction);
+                        }
                     }
                 }
             }
@@ -391,6 +399,26 @@ pub(crate) fn tick(
                         {
                             r.damage.pending.push((0, 25., p.translation, None));
                             commentary.commentator.notice(Moment::Shocked);
+                            if let Some(shell) = &r.damage.shell {
+                                // The arc walks the roof so successive ticks do not stack.
+                                let (min, max) = shell.geometry.bounds;
+                                let size = max - min;
+                                let mut at = (min + max) * 0.5;
+                                at.x += size.x * 0.3 * (trap.clock * 23.).sin();
+                                at.z += size.z * 0.3 * (trap.clock * 37.).sin();
+                                at.y = max.y;
+                                r.damage.strike(Strike {
+                                    component: 0,
+                                    body: 0,
+                                    point: at,
+                                    outward: (p.rotation.inverse() * Vec3::Y).normalize_or(Vec3::Y),
+                                    hp: 6.,
+                                    sparks: true,
+                                    debris: Debris::Metal,
+                                    mark: None,
+                                    broke: false,
+                                });
+                            }
                             if members.contains(&r.id)
                                 && let Ok(mut impulse) = impulses.get_mut(body)
                             {

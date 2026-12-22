@@ -1,8 +1,11 @@
 //! Rapier contact -> absolute native HP. Contact attribution follows compound
 //! subshape identities, not proximity to whichever component happens to be near.
 use super::*;
-use arena_core::health::{Health, impact_damage, impact_inverse_mass};
-use std::collections::{BTreeMap, BTreeSet};
+use arena_core::{
+    effects::{Debris, MAX_STRIKES, Mark, Strike},
+    health::{ContactMaterial, Health, impact_damage, impact_inverse_mass},
+};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 #[derive(Clone)]
 pub(crate) struct Solid {
@@ -84,6 +87,8 @@ pub(crate) struct State {
     pub pending: Vec<(usize, f32, Vec3, Option<Entity>)>,
     /// Credited attacker (PLACEHOLDER for recoil/environment), hit part, applied HP, position.
     pub impacts: Vec<(Entity, usize, f32, Vec3)>,
+    /// Accepted impacts not yet drawn; the effects system drains them every frame.
+    pub strikes: Vec<Strike>,
     pub bodies: Vec<BodyParts>,
     /// Loose bodies owned by this robot: parked or flying cannonballs in device
     /// order, then detached assemblies. The network identifies them by index.
@@ -121,6 +126,54 @@ impl State {
                 &self.internals,
             ),
             _ => self.health.apply_from(component, amount, point, source),
+        }
+    }
+    pub(crate) fn strike(&mut self, strike: Strike) {
+        if self.strikes.len() >= MAX_STRIKES {
+            self.strikes.remove(0);
+        }
+        self.strikes.push(strike);
+    }
+    /// A flame moving along `direction` licks the chassis at a world point.
+    pub(crate) fn scorch(&mut self, chassis: &Transform, point: Vec3, direction: Vec3) {
+        self.strike(Strike {
+            component: 0,
+            body: 0,
+            point: chassis.to_matrix().inverse().transform_point3(point),
+            outward: (chassis.rotation.inverse() * -direction).normalize_or(Vec3::Y),
+            hp: 9.,
+            sparks: false,
+            debris: Debris::Metal,
+            mark: Some(Mark::Fire),
+            broke: false,
+        });
+    }
+}
+/// The strongest contact of one new impact.
+struct Hit {
+    body: usize,
+    component: usize,
+    amount: f32,
+    point: Vec3,
+    outward: Vec3,
+    credited: Entity,
+    sparks: bool,
+    debris: Debris,
+    mark: Option<Mark>,
+}
+impl Hit {
+    /// In the struck body's frame, at the pose the body has now.
+    fn strike(&self, pose: &Transform, broke: bool) -> Strike {
+        Strike {
+            component: self.component as u16,
+            body: self.body as u16,
+            point: pose.to_matrix().inverse().transform_point3(self.point),
+            outward: (pose.rotation.inverse() * self.outward).normalize_or(Vec3::Y),
+            hp: self.amount,
+            sparks: self.sparks,
+            debris: self.debris,
+            mark: self.mark,
+            broke,
         }
     }
 }
@@ -266,7 +319,7 @@ pub(crate) fn contacts(
         let mut touching = BTreeSet::new();
         // One physical impact against one surface, independent of the number of
         // wheels, compound children, contact points and arena triangles involved.
-        let mut hits = BTreeMap::<(Entity, [i8; 3]), (usize, f32, Vec3, Vec3, Entity)>::new();
+        let mut hits = BTreeMap::<(Entity, [i8; 3]), Hit>::new();
         for pair in simulation
             .contact_pairs(colliders, rigid_bodies)
             .filter(|p| p.has_any_active_contact())
@@ -295,7 +348,8 @@ pub(crate) fn contacts(
                     let p = (*pose1 * p1 + *pose2 * p2) * 0.5;
                     let velocity_a = va.velocity(p);
                     let velocity_b = vb.velocity(p);
-                    let speed = (velocity_a - velocity_b).dot(n).max(0.);
+                    let relative = velocity_a - velocity_b;
+                    let speed = relative.dot(n).max(0.);
                     let initiators =
                         arena_core::match_rules::impact_initiators(velocity_a, velocity_b, n);
                     // Include speculative/CCD contacts reached during this step.
@@ -358,15 +412,29 @@ pub(crate) fn contacts(
                             } else {
                                 Entity::PLACEHOLDER
                             };
-                            let hit = hits.entry(key).or_insert((
-                                solid.component,
-                                0.,
-                                p,
+                            let candidate = Hit {
+                                body,
+                                component: solid.component,
+                                amount,
+                                point: p,
                                 outward,
                                 credited,
-                            ));
-                            if amount > hit.1 {
-                                *hit = (solid.component, amount, p, outward, credited);
+                                sparks: solid.profile.material != ContactMaterial::Rubber
+                                    && opponent.material != ContactMaterial::Rubber,
+                                debris: solid.profile.material.into(),
+                                mark: (solid.component == 0).then(|| {
+                                    let sliding = relative.reject_from(n).length();
+                                    Mark::from_contact(opponent.piercing, speed, sliding)
+                                }),
+                            };
+                            match hits.entry(key) {
+                                Entry::Vacant(slot) => {
+                                    slot.insert(candidate);
+                                }
+                                Entry::Occupied(mut slot) if amount > slot.get().amount => {
+                                    slot.insert(candidate);
+                                }
+                                Entry::Occupied(_) => {}
                             }
                         }
                     }
@@ -412,9 +480,38 @@ pub(crate) fn contacts(
                         &mut meshes,
                     );
                 }
+                let body = garage
+                    .rig
+                    .as_ref()
+                    .and_then(|r| r.component_bodies.get(component))
+                    .copied()
+                    .unwrap_or(0);
+                if let Some(Ok((pose, _, _))) = garage.bodies.get(body).map(|e| poses.get(*e)) {
+                    let strike = Hit {
+                        body,
+                        component,
+                        amount,
+                        point,
+                        outward: (point - pose.translation).normalize_or(Vec3::Y),
+                        credited: Entity::PLACEHOLDER,
+                        sparks: false,
+                        debris: Debris::Metal,
+                        mark: None,
+                    }
+                    .strike(pose, e.destroyed);
+                    garage.damage.strike(strike);
+                }
             }
         }
-        for ((_, _), (component, amount, point, normal, credited)) in hits {
+        for hit in hits.into_values() {
+            let Hit {
+                component,
+                amount,
+                point,
+                outward: normal,
+                credited,
+                ..
+            } = hit;
             let received = garage.damage.health.received;
             // Native 45f2b0 changes the hit component's HP. A mount transmits
             // physical impulse, not an invented 50% damage tax to the chassis.
@@ -422,8 +519,13 @@ pub(crate) fn contacts(
             let event = garage
                 .damage
                 .hurt(component, amount, point, source, to_chassis);
-            if event.is_some_and(|e| e.destroyed) && component > 0 {
+            let destroyed = event.is_some_and(|e| e.destroyed);
+            if destroyed && component > 0 {
                 broken.push(component);
+            }
+            // Parts that take no damage still spark.
+            if let Some(Ok((pose, _, _))) = garage.bodies.get(hit.body).map(|e| poses.get(*e)) {
+                garage.damage.strike(hit.strike(pose, destroyed));
             }
             if let Some(e) = event
                 && component == 0
