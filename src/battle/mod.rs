@@ -69,6 +69,7 @@ pub(crate) struct Session {
     pub revision: u64,
     pub score: [f32; 4],
     pub follow: crate::gameplay::camera::Rig,
+    pub cameras: arena_core::camera::Selector,
     pub presentation: crate::content::introduction::Timeline,
     pub intro_cue: usize,
     pub announcement: u64,
@@ -115,6 +116,7 @@ impl Default for Session {
             revision: 0,
             score: [0.; 4],
             follow: default(),
+            cameras: default(),
             presentation: default(),
             intro_cue: 0,
             announcement: 0,
@@ -179,6 +181,11 @@ impl Session {
                 self.selected[slot] = Some(slot.min(self.library.len() - 1));
             }
         }
+    }
+    pub fn local_robot(&self) -> Option<&RobotInstance> {
+        self.robots
+            .iter()
+            .find(|r| r.id as usize == self.local_slot + 1)
     }
     pub fn ready(&self) -> bool {
         self.selected[0].is_some()
@@ -481,6 +488,7 @@ pub(crate) fn lifecycle(
         match result {
             Ok(()) => {
                 s.follow = default();
+                s.cameras = default();
                 s.remaining = s.minutes as f32 * 60.;
                 s.announcement = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
