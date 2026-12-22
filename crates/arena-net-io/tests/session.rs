@@ -588,3 +588,94 @@ fn an_offer_for_a_robot_given_up_meanwhile_does_not_break_the_session() {
     lobby.ready();
     assert!(lobby.host.can_start());
 }
+
+fn robot(seed: usize, size: usize) -> Vec<u8> {
+    (0..size).map(|i| ((i + seed) % 251) as u8).collect()
+}
+fn slow() -> NetworkProfile {
+    let mut profile = NetworkProfile::ideal();
+    profile.upstream_ms = 30;
+    profile.downstream_ms = 30;
+    profile
+}
+impl Lobby {
+    fn until(&mut self, seconds: u64, what: &str, done: impl Fn(&Self) -> bool) {
+        for _ in 0..seconds * 200 {
+            if done(self) {
+                return;
+            }
+            self.now += 5_000;
+            self.host.pump(self.now, &mut self.wire).unwrap();
+            for guest in &mut self.guests {
+                guest.pump(self.now, &mut self.wire).unwrap();
+            }
+        }
+        panic!("{what} did not happen within {seconds} s");
+    }
+    fn pass(&mut self, ms: u64) {
+        let end = self.now + ms * 1000;
+        while self.now < end {
+            self.now += 5_000;
+            self.host.pump(self.now, &mut self.wire).unwrap();
+            for guest in &mut self.guests {
+                guest.pump(self.now, &mut self.wire).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn guests_with_the_same_robot_share_one_upload_even_if_its_sender_leaves() {
+    let bot = robot(0, 300_000);
+    let digest = *blake3::hash(&bot).as_bytes();
+    for between in [0, 5, 100, 300] {
+        for sender_leaves in [false, true] {
+            let mut lobby = Lobby::new(settings(), 2);
+            lobby.wire = VirtualWire::new(slow(), 41);
+            let pick = |lobby: &mut Lobby, guest: usize| {
+                let request = Request::Select(player(0), bot.clone());
+                lobby.guests[guest].request(request).unwrap();
+            };
+            pick(&mut lobby, 0);
+            lobby.pass(between);
+            pick(&mut lobby, 1);
+            lobby.pass(100);
+            assert!(!lobby.host.bots.contains_key(&digest), "already uploaded");
+            if sender_leaves {
+                lobby.host.drop_peer(PeerId(1), "Test leave").unwrap();
+                lobby.guests.remove(0);
+            }
+            lobby.until(20, "The upload", |l| l.host.bots.contains_key(&digest));
+        }
+    }
+}
+
+#[test]
+fn a_full_lobby_survives_drivers_who_keep_changing_robots() {
+    let mut lobby = Lobby::new(settings(), MAX_PEERS as u64 - 1);
+    lobby.wire = VirtualWire::new(slow(), 7);
+    let bots = (0..6).map(|n| robot(n, 200_000)).collect::<Vec<_>>();
+    let mut random = 0x9E37_79B9_7F4A_7C15u64;
+    let mut roll = |sides: u64| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        random % sides
+    };
+    // Few robots and many picks: people share robots, give them up and come back to them.
+    for _ in 0..60 {
+        let bot = bots[roll(6) as usize].clone();
+        let driver = roll(4) as usize;
+        let node = match driver {
+            0 => &mut lobby.host,
+            n => &mut lobby.guests[n - 1],
+        };
+        node.request(Request::Select(player(0), bot)).unwrap();
+        lobby.pass(roll(400));
+    }
+    lobby.pass(200);
+    for node in std::iter::once(&mut lobby.host).chain(&mut lobby.guests[..3]) {
+        node.request(Request::Ready(true)).unwrap();
+    }
+    lobby.until(60, "The start", |l| l.host.can_start());
+}

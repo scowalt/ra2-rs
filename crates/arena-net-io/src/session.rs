@@ -53,6 +53,11 @@ pub enum Stage {
     Playing,
     Closed,
 }
+/// A robot file on its way here. One person sends it, however many selected that robot.
+struct Upload {
+    from: PeerId,
+    file: BotUpload,
+}
 pub struct Node {
     pub local: PeerId,
     pub stage: Stage,
@@ -66,7 +71,7 @@ pub struct Node {
     pub inputs: BTreeMap<u8, Wiring>,
     pub rtt_us: u64,
     pub peer_rtt_us: BTreeMap<u8, u64>,
-    uploads: BTreeMap<Digest, BotUpload>,
+    uploads: BTreeMap<Digest, Upload>,
     outbound: VecDeque<(PeerId, Digest, usize)>,
     input_sequences: BTreeMap<u8, (u64, u64)>,
     input_generation: u64,
@@ -236,7 +241,23 @@ impl Node {
         }
         Ok(())
     }
+    fn robot_selected(&self, d: &Digest) -> bool {
+        self.players.values().any(|p| p.size > 0 && p.digest == *d)
+    }
+    /// Drops transfers of robots that nobody has selected any more. Both ends do this for the
+    /// same roster, so the transfers stay bounded by the robot slots.
+    fn forget_transfers(&mut self) {
+        let mut uploads = std::mem::take(&mut self.uploads);
+        uploads.retain(|d, _| self.robot_selected(d));
+        self.uploads = uploads;
+        if self.local == HOST {
+            let mut outbound = std::mem::take(&mut self.outbound);
+            outbound.retain(|(_, d, _)| self.robot_selected(d));
+            self.outbound = outbound;
+        }
+    }
     fn roster(&mut self) -> Result<()> {
+        self.forget_transfers();
         let ps = self.players.values().cloned().collect::<Vec<_>>();
         self.broadcast(Control::Roster {
             settings: self.settings.clone(),
@@ -647,6 +668,7 @@ impl Node {
                     self.epoch = epoch;
                     self.players = players.iter().cloned().map(|p| (p.slot, p)).collect();
                     self.seats = seats.clone();
+                    self.forget_transfers();
                     self.notices
                         .push_back(Notice::Roster(settings, players.clone(), seats, epoch));
                     for p in players {
@@ -732,24 +754,33 @@ impl Node {
             }
             return Ok(());
         }
-        if self.uploads.len() >= 8 {
-            return Err(Error::Limit);
+        if self.uploads.contains_key(&d) {
+            return Ok(());
         }
-        self.uploads
-            .entry(d)
-            .or_insert(BotUpload::new(d, size as usize)?);
+        let file = BotUpload::new(d, size as usize)?;
+        self.uploads.insert(d, Upload { from, file });
         self.send(from, Control::TransferReady(d))
+    }
+    /// Somebody else with the same robot takes over from a sender who left.
+    fn request_missing_bots(&mut self) -> Result<()> {
+        for peer in self.links.keys().copied().collect::<Vec<_>>() {
+            if let Some(p) = self.slot(peer).and_then(|slot| self.players.get(&slot))
+                && p.size > 0
+                && !self.bots.contains_key(&p.digest)
+                && !self.uploads.contains_key(&p.digest)
+            {
+                self.send(peer, Control::Need(p.digest))?;
+            }
+        }
+        Ok(())
     }
     fn enqueue_bot(&mut self, to: PeerId, d: Digest) -> Result<()> {
         if !self.bots.contains_key(&d) {
             return Err(Error::Incompatible);
         }
-        if !self.outbound.iter().any(|(p, h, _)| *p == to && *h == d) {
-            if self.outbound.len() >= 32 {
-                return Err(Error::Limit);
-            }
-            self.outbound.push_back((to, d, 0));
-        }
+        // The receiver starts from the first byte, even if an earlier attempt is still queued.
+        self.outbound.retain(|(p, h, _)| *p != to || *h != d);
+        self.outbound.push_back((to, d, 0));
         Ok(())
     }
     pub fn drop_peer(&mut self, peer: PeerId, reason: &str) -> Result<()> {
@@ -758,6 +789,7 @@ impl Node {
         self.last_seen.remove(&peer);
         self.installed.remove(&peer);
         self.outbound.retain(|(p, _, _)| *p != peer);
+        self.uploads.retain(|_, upload| upload.from != peer);
         let slot = self.slot(peer);
         self.seats.remove(&peer);
         if let Some(slot) = slot {
@@ -770,6 +802,7 @@ impl Node {
             self.notices.push_back(Notice::Disconnected(reason.into()));
         } else if self.stage != Stage::Closed {
             self.roster()?;
+            self.request_missing_bots()?;
             self.begin_when_loaded()?;
         }
         Ok(())
@@ -861,11 +894,18 @@ impl Node {
                 if self.bots.contains_key(&digest) {
                     continue;
                 }
-                let upload = self.uploads.get_mut(&digest).ok_or(Error::Unauthorized)?;
-                upload.chunk(offset, &bytes[36..])?;
+                let Some(upload) = self.uploads.get_mut(&digest).filter(|u| u.from == p) else {
+                    // The rest of a transfer that was dropped.
+                    continue;
+                };
+                match upload.file.chunk(offset, &bytes[36..]) {
+                    // The tail of an earlier attempt. The sender starts again.
+                    Err(Error::Conflict) => continue,
+                    result => result?,
+                }
                 // Transfer length is verified by BotUpload, exposed without allocating another buffer.
-                if upload.complete() {
-                    let (_, data) = self.uploads.remove(&digest).unwrap().finish()?;
+                if upload.file.complete() {
+                    let (_, data) = self.uploads.remove(&digest).unwrap().file.finish()?;
                     self.notices.push_back(Notice::Bot(digest, data.clone()));
                     self.bots.insert(digest, data);
                     if self.local == HOST {
