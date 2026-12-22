@@ -451,6 +451,8 @@ pub(crate) fn robot(
             if matches!(
                 j.kind,
                 ActuatorKind::Spin
+                    | ActuatorKind::Servo
+                    | ActuatorKind::Piston
                     | ActuatorKind::Steering
                     | ActuatorKind::Burst
                     | ActuatorKind::BurstPiston
