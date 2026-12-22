@@ -1,0 +1,102 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_NET_RETRY: '5'
+  RA2_IOS_BUNDLE_ID: com.scowalt.ra2rs
+
+jobs:
+  test:
+    name: Run the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the libraries and Rust
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+          bash tools/ci/install-toolchain.sh
+      - run: cargo test --locked --workspace
+
+  build:
+    name: Build for iPhone and iPad
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: bash tools/ci/install-toolchain.sh
+      - name: Build the app
+        env:
+          CARGO_EXTRA: --locked
+        run: |
+          version=$(sed -n 's/^version = "\([0-9.]*\).*/\1/p' Cargo.toml | head -n 1)
+          tools/ios/package.sh device "$PWD/BobotArena2.app" --version "$version" --build "$(date -u +%Y%m%d%H%M)"
+          tar -cf BobotArena2.tar BobotArena2.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BobotArena2
+          path: BobotArena2.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  testflight:
+    name: Upload to TestFlight
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [test, build]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    environment: testflight
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: BobotArena2
+          path: ${{ runner.temp }}/artifact
+      - name: Unpack the app outside the checkout
+        run: |
+          mkdir "$RUNNER_TEMP/app"
+          tar -xf "$RUNNER_TEMP/artifact/BobotArena2.tar" -C "$RUNNER_TEMP/app" BobotArena2.app
+          test -z "$(find "$RUNNER_TEMP/app" -type l)"
+      - name: Write the signing files
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          SIGNING_P12: ${{ secrets.SIGNING_P12 }}
+          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+          PROFILE_BOBOTARENA2: ${{ secrets.PROFILE_BOBOTARENA2 }}
+        run: |
+          signing="$RUNNER_TEMP/signing"
+          mkdir -m 700 "$signing"
+          printf %s "$SIGNING_P12" | base64 --decode > "$signing/distribution.p12"
+          printf %s "$SIGNING_P12_PASSWORD" > "$signing/distribution.p12.password"
+          printf %s "$PROFILE_BOBOTARENA2" | base64 --decode > "$signing/BobotArena2.mobileprovision"
+          printf %s "$ASC_KEY_P8" > "$signing/AuthKey.p8"
+          echo "RA2_SIGNING_DIR=$signing" >> "$GITHUB_ENV"
+          echo "ASC_KEY_PATH=$signing/AuthKey.p8" >> "$GITHUB_ENV"
+      - name: Sign for the App Store
+        run: tools/ios/testflight sign "$RUNNER_TEMP/app/BobotArena2.app" "$RUNNER_TEMP/BobotArena2.ipa"
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: tools/ios/testflight upload "$RUNNER_TEMP/BobotArena2.ipa"
