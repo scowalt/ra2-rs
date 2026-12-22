@@ -1,5 +1,6 @@
 //! What the ringside announcer says about a battle, and when he keeps quiet.
 //! The caller reports what happened; this decides which original line it deserves, if any.
+//! The original ships these recordings but plays none of them in battle, so the rules are ours.
 use std::collections::BTreeMap;
 
 /// Applied HP of one hit from an opponent that earns the critical-hit sound and a remark.

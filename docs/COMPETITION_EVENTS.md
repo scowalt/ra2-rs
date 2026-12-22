@@ -42,8 +42,9 @@ draw picks each winner. A match that ends with no winner is replayed. Leaving a 
 choosing End Match in the pause menu, or closing the game during a match counts as a loss.
 
 When the bracket opens on a round, the announcer says "We begin round one of the event. The winner
-of this match will head to round two!" with the original `Event_*` recordings
-(`EventRun::announcement`). A round is announced once per visit; the last round has no second line.
+of this match will head to round two!" (`EventRun::announcement`). A round is announced once per
+visit; the last round has no second line. The `Event_*` recordings ship with the original, but its
+executable never plays them.
 
 Rounds won pick the prize: the event lists `rounds + 1` prizes, the last for winning the event.
 
