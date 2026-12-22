@@ -6,6 +6,7 @@ pub mod commentary;
 pub mod damage;
 pub mod device;
 pub mod editor;
+pub mod effects;
 pub mod mechanism;
 pub mod repair;
 pub mod robot;
