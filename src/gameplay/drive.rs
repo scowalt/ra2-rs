@@ -37,26 +37,18 @@ pub(crate) fn motors_for(
     // Rapier clamps each body to π/4 of rotation per step. A motor aimed above
     // that never settles and pushes its full torque into the chassis.
     let max_spin = 0.9 * std::f32::consts::FRAC_PI_4 / dt;
-    let mut electric_capacity = 0.;
-    let mut electric_rate = 0.;
-    let mut air_capacity = 0.;
-    let mut air_rate = 0.;
-    for s in damage
+    let supplies = damage
         .supplies
         .iter()
         .filter(|s| damage.health.operational(s.component))
-    {
-        electric_capacity += s.electricity;
-        electric_rate += s.electric_rate;
-        air_capacity += s.air;
-        air_rate += s.air_rate;
-    }
-    rig.electrical.capacity = electric_capacity;
-    rig.electrical.max_rate = electric_rate;
-    rig.electrical.remaining = rig.electrical.remaining.min(electric_capacity);
-    rig.pneumatic.capacity = air_capacity;
-    rig.pneumatic.max_rate = air_rate;
-    rig.pneumatic.remaining = rig.pneumatic.remaining.min(air_capacity);
+        .map(|s| (s, damage.health.parts[s.component].effectiveness()));
+    rig.electrical.connect(
+        supplies
+            .clone()
+            .map(|(s, output)| (s.electricity, s.electric_rate, output)),
+    );
+    rig.pneumatic
+        .connect(supplies.map(|(s, output)| (s.air, s.air_rate, output)));
     let mut measured = vec![None; rig.joints.len()];
     let mut axes = rig.joints.iter().map(|j| j.axis).collect::<Vec<_>>();
     for (_, Motor(i), joint) in joints.iter().filter(|(e, _, _)| bodies.contains(e)) {
@@ -85,15 +77,11 @@ pub(crate) fn motors_for(
         .iter()
         .enumerate()
         .map(|(i, j)| {
-            if !has_control
-                || !damage.health.operational(j.component)
-                || (j.kind == ActuatorKind::Burst
-                    && damage.health.parts[j.component].fraction() <= 0.5)
-            {
+            if !has_control || !damage.health.operational(j.component) {
                 return (None, 0., 0.);
             }
             states[i].step(
-                j,
+                &j.slowed(damage.health.parts[j.component].effectiveness()),
                 commands.get(j.component).copied().unwrap_or_default(),
                 dt,
                 measured[i],
@@ -182,10 +170,7 @@ pub(crate) fn motors_for(
             JointAxis::AngX
         };
         let health = damage.health.parts.get(spec.component);
-        let fraction = health.map_or(0., |p| p.fraction());
-        let enabled = damage.health.operational(0)
-            && health.is_some_and(|p| p.alive())
-            && !(spec.kind == ActuatorKind::Burst && fraction <= 0.5);
+        let enabled = damage.health.operational(0) && health.is_some_and(|p| p.alive());
         let supply = if !has_control || !enabled {
             0.0
         } else {
@@ -266,7 +251,7 @@ pub(crate) fn motors_for(
             } else {
                 torque
                     * supply
-                    * (0.5 + 0.5 * fraction)
+                    * health.map_or(0., |p| p.effectiveness())
                     * if position.is_some() { 1. } else { activity }
             },
         );
