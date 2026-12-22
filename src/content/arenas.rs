@@ -1,5 +1,9 @@
 //! Read-only declarations from original arena scripts. No Python runtime/eval.
-use arena_core::{Vec3, match_rules::Mode};
+use arena_core::{
+    Vec3,
+    camera::{self, ArenaCameras, StaticCamera, WatchCamera},
+    match_rules::Mode,
+};
 use std::{collections::BTreeMap, path::Path};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum HazardKind {
@@ -49,6 +53,7 @@ pub(crate) struct Arena {
     pub sounds: BTreeMap<String, String>,
     pub ringout_y: Option<f32>,
     pub king_zone: Option<String>,
+    pub cameras: ArenaCameras,
     pub presentation: super::introduction::Introduction,
     pub ambience: Vec<String>,
 }
@@ -167,6 +172,108 @@ fn value(source: &str, name: &str) -> Option<String> {
             (a.trim() == name).then(|| b.trim().to_string())
         })
         .last()
+}
+/// Camera declarations multiply and divide literals, `math.pi` and a local scale such as `fov`.
+fn expression(source: &str, text: &str) -> Result<f32, String> {
+    let mut result = 1.;
+    let mut divide = false;
+    let mut rest = text;
+    loop {
+        let end = rest.find(['*', '/']).unwrap_or(rest.len());
+        let factor = match rest[..end].trim() {
+            "math.pi" => std::f32::consts::PI,
+            name if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') => number(
+                &value(source, name).ok_or_else(|| format!("Unknown arena variable {name}"))?,
+            )?,
+            literal => number(literal)?,
+        };
+        if divide {
+            result /= factor;
+        } else {
+            result *= factor;
+        }
+        if end == rest.len() {
+            break;
+        }
+        divide = rest.as_bytes()[end] == b'/';
+        rest = &rest[end + 1..];
+    }
+    Some(result)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("Unsupported arena number {text}"))
+}
+fn tuple<const N: usize>(source: &str, text: &str) -> Result<[f32; N], String> {
+    let text = text.trim();
+    let fields = text
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .map(arguments)
+        .ok_or_else(|| format!("Invalid arena tuple {text}"))?
+        .iter()
+        .map(|s| expression(source, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    fields
+        .try_into()
+        .map_err(|_| format!("Invalid arena tuple {text}"))
+}
+fn static_camera(source: &str, args: &[String]) -> Result<StaticCamera, String> {
+    let [name, position, rotation, fov] = args else {
+        return Err("Expected four static camera arguments".into());
+    };
+    let [x, y, z] = tuple(source, position)?;
+    let [pitch, yaw] = tuple(source, rotation)?;
+    Ok(StaticCamera {
+        name: quoted(name).ok_or("Static camera has no name")?,
+        position: Vec3::new(x, y, -z),
+        rotation: camera::rotation(pitch, yaw),
+        fov: lens(expression(source, fov)?)?,
+    })
+}
+fn watch_camera(source: &str, args: &[String]) -> Result<WatchCamera, String> {
+    let [name, position, range] = args else {
+        return Err("Expected three watch camera arguments".into());
+    };
+    let [x, y, z] = tuple(source, position)?;
+    let [near, far, near_fov, far_fov] = tuple(source, range)?;
+    if near >= far {
+        return Err(format!("Invalid watch camera range {range}"));
+    }
+    Ok(WatchCamera {
+        name: quoted(name).ok_or("Watch camera has no name")?,
+        position: Vec3::new(x, y, -z),
+        distance: [near, far],
+        fov: [lens(near_fov)?, lens(far_fov)?],
+    })
+}
+fn lens(value: f32) -> Result<f32, String> {
+    let fov = camera::field_of_view(value);
+    (fov > 0. && fov < std::f32::consts::PI)
+        .then_some(fov)
+        .ok_or_else(|| format!("Invalid camera field of view {value}"))
+}
+/// An unreadable camera in a modified arena is left out; the arena itself stays playable.
+fn cameras(key: &str, source: &str) -> ArenaCameras {
+    fn read<T>(
+        key: &str,
+        source: &str,
+        needle: &str,
+        parse: fn(&str, &[String]) -> Result<T, String>,
+    ) -> Vec<T> {
+        calls(source, needle)
+            .iter()
+            .filter_map(|call| {
+                parse(source, &call.args)
+                    .inspect_err(|e| {
+                        bevy::log::warn!("Arena {key} camera on line {}: {e}", call.line + 1)
+                    })
+                    .ok()
+            })
+            .collect()
+    }
+    ArenaCameras {
+        fixed: read(key, source, "self.AddStaticCamera", static_camera),
+        watch: read(key, source, "self.AddWatchCamera", watch_camera),
+    }
 }
 pub(crate) fn load(root: &Path) -> Result<Vec<Arena>, String> {
     let mut paths = std::fs::read_dir(root.join("Arenas"))
@@ -470,6 +577,7 @@ fn parse(key: &str, source: &str) -> Result<Arena, String> {
         sounds,
         ringout_y,
         king_zone,
+        cameras: cameras(key, source),
         presentation: super::introduction::Introduction::parse(source)?,
         ambience,
     })
@@ -483,6 +591,150 @@ mod tests {
             calls("# x(ignored)\nx(\"a,b\", (1,2,3), -0.8)", "x")[0].args,
             ["\"a,b\"", "(1,2,3)", "-0.8"]
         );
+    }
+    #[test]
+    fn camera_declarations_resolve_scales_and_convert_axes() {
+        let source = "
+        fov = .015
+        #self.AddStaticCamera(\"Old\", (1, 1, 1), (0, 0), 1)
+        self.AddStaticCamera(\"Top, down\", (1, 48, 3), (math.pi/2.0, 0), fov*40)
+        self.AddStaticCamera('Side', (-2, 5, -6), ( 0,-1.5), 45)
+        self.AddStaticCamera(\"Broken\", (1, 2, 3), (0, 0), missing*2)
+        self.AddWatchCamera(\"Watch\", (-12.1, 7.0, -11.7), (2.0,30.0, 60*fov, fov*25))
+        self.AddWatchCamera(\"Backwards\", (0, 0, 0), (30, 2, 1, 1))
+";
+        let cameras = cameras("test", source);
+        let [top, side] = cameras.fixed.as_slice() else {
+            panic!("{:?}", cameras.fixed);
+        };
+        assert_eq!(top.name, "Top, down");
+        assert_eq!(top.position, Vec3::new(1., 48., -3.));
+        assert!((top.rotation * Vec3::NEG_Z).abs_diff_eq(Vec3::NEG_Y, 1e-6));
+        assert!((top.fov - 0.6).abs() < 1e-6);
+        assert_eq!(side.position, Vec3::new(-2., 5., 6.));
+        assert!((side.rotation * Vec3::NEG_Z).x < -0.99);
+        assert!((side.fov - 45_f32.to_radians()).abs() < 1e-6);
+        let [watch] = cameras.watch.as_slice() else {
+            panic!("{:?}", cameras.watch);
+        };
+        assert_eq!(watch.name, "Watch");
+        assert_eq!(watch.position, Vec3::new(-12.1, 7., 11.7));
+        assert_eq!(watch.distance, [2., 30.]);
+        assert!((watch.fov[0] - 0.9).abs() < 1e-6 && (watch.fov[1] - 0.375).abs() < 1e-6);
+    }
+    #[test]
+    #[ignore = "requires installed original game"]
+    fn every_native_arena_camera_is_read_and_sees_its_arena() {
+        let expected: BTreeMap<&str, (&[&str], &[&str])> = [
+            (
+                "box",
+                (&["Static 1", "Static 2", "Static 3"][..], &["Watch 1"][..]),
+            ),
+            (
+                "bridge",
+                (
+                    &["Static Cam 1", "Static Cam 2"],
+                    &["Watch Cam 1", "Watch Cam 2"],
+                ),
+            ),
+            (
+                "clawtop",
+                (
+                    &["Static Cam 1", "Static Cam 2"],
+                    &["Watch Cam 1", "Watch Cam 2"],
+                ),
+            ),
+            (
+                "compressor",
+                (&["Overhead", "Side", "End"], &["Watch 1", "Watch 2"]),
+            ),
+            ("electric", (&["Overhead", "Side"], &["Watch 1"])),
+            (
+                "flextop",
+                (&["Static 1", "Static Cam 2"], &["Watch 1", "Watch 2"]),
+            ),
+            (
+                "half",
+                (
+                    &["Overhead", "Side 1", "Side 2"],
+                    &["Skybox", "Pole 1", "Pole 2"],
+                ),
+            ),
+            ("hilltop", (&["Overhead", "Side"], &["Side"])),
+            (
+                "king",
+                (
+                    &["Static cam 1", "Static cam 2"],
+                    &["Watch cam 1", "Watch cam 1"],
+                ),
+            ),
+            // The original repeats one name here and in king.
+            (
+                "octagon",
+                (
+                    &["Static Cam 1", "Static Cam 2"],
+                    &["Watch Cam 1", "Watch Cam 1"],
+                ),
+            ),
+            (
+                "parkinglot",
+                (
+                    &["Static Cam 1", "Static Cam 2", "Static Cam 3"],
+                    &["Watch Cam 1", "Watch Cam 2"],
+                ),
+            ),
+            (
+                "skull",
+                (
+                    &["Static Cam 1", "Static Cam 2"],
+                    &["Watch Cam 1", "Watch Cam 2", "Watch Cam 3"],
+                ),
+            ),
+        ]
+        .into();
+        let arenas = load(&crate::test_assets::game_dir()).unwrap();
+        assert_eq!(arenas.len(), expected.len());
+        for arena in arenas {
+            let (fixed, watch) = expected[arena.key.as_str()];
+            let cameras = &arena.cameras;
+            assert!(
+                cameras
+                    .fixed
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .eq(fixed.iter().copied()),
+                "{}",
+                arena.key
+            );
+            assert!(
+                cameras
+                    .watch
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .eq(watch.iter().copied()),
+                "{}",
+                arena.key
+            );
+            for c in &cameras.fixed {
+                // Floors differ in height, so measure how near the view passes to the arena's
+                // vertical centre line. A wrong axis or sign turns it away.
+                let forward = c.rotation * Vec3::NEG_Z;
+                assert!(forward.y < 0., "{} {}", arena.key, c.name);
+                let (from, along) = (c.position.with_y(0.), forward.with_y(0.));
+                let ahead = (-from.dot(along) / along.length_squared().max(1e-6)).max(0.);
+                let miss = (from + along * ahead).length();
+                assert!(miss < 12., "{} {} misses by {miss}", arena.key, c.name);
+                assert!((0.4..1.4).contains(&c.fov), "{} {}", arena.key, c.name);
+            }
+            for c in &cameras.watch {
+                assert!(
+                    c.fov.iter().all(|f| (0.1..1.4).contains(f)),
+                    "{} {}",
+                    arena.key,
+                    c.name
+                );
+            }
+        }
     }
     #[test]
     #[ignore = "requires installed original game"]
