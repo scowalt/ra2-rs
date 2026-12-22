@@ -100,6 +100,8 @@ pub(super) fn input(
                     "settings/vsync/on" => draft.0.vsync = true,
                     "settings/shadows/off" => draft.0.shadows = false,
                     "settings/shadows/on" => draft.0.shadows = true,
+                    "settings/effects/off" => draft.0.effects = false,
+                    "settings/effects/on" => draft.0.effects = true,
                     "settings/damage_messages/off" => draft.0.damage_messages = false,
                     "settings/damage_messages/on" => draft.0.damage_messages = true,
                     "settings/event_size/2" => draft.0.event_size = 2,
@@ -217,8 +219,8 @@ pub(super) fn build(
     ui.checked.insert("audio tab".into(), tab == Tab::Audio);
     let mut children = vec![];
     if tab == Tab::Video {
-        children.push(controls.label("", "Screen Resolution", 4., 23.));
-        children.push(controls.dropdown("settings/resolution", [157., 10., 147., 18.])?);
+        children.push(controls.label("", "Screen Resolution", 4., 17.));
+        children.push(controls.dropdown("settings/resolution", [157., 4., 147., 18.])?);
         ui.values.insert(
             "settings/resolution".into(),
             format!("{}x{}", settings.resolution[0], settings.resolution[1]),
@@ -233,18 +235,19 @@ pub(super) fn build(
         if settings.fullscreen {
             ui.disabled.insert("settings/resolution".into());
         }
-        children.push(controls.checkbox("settings/fullscreen", [158., 35., 16., 16.])?);
-        children.push(controls.label("", "Fullscreen", 182., 48.));
+        children.push(controls.checkbox("settings/fullscreen", [158., 26., 16., 16.])?);
+        children.push(controls.label("", "Fullscreen", 182., 39.));
         ui.checked
             .insert("settings/fullscreen".into(), settings.fullscreen);
         let switch = |on: bool| [("off", "Off", !on), ("on", "On", on)];
         for (key, caption, y, choices) in [
-            ("vsync", "VSync", 62., switch(settings.vsync)),
-            ("shadows", "Shadows", 110., switch(settings.shadows)),
+            ("vsync", "VSync", 48., switch(settings.vsync)),
+            ("shadows", "Shadows", 92., switch(settings.shadows)),
+            ("effects", "Graphic Effects", 114., switch(settings.effects)),
             (
                 "damage_messages",
                 "Damage Messages",
-                134.,
+                136.,
                 switch(settings.damage_messages),
             ),
             (
@@ -265,8 +268,8 @@ pub(super) fn build(
                 ui.checked.insert(name, checked);
             }
         }
-        children.push(controls.label("", "Anti-aliasing", 4., 99.));
-        children.push(controls.dropdown("settings/msaa", [157., 86., 147., 18.])?);
+        children.push(controls.label("", "Anti-aliasing", 4., 83.));
+        children.push(controls.dropdown("settings/msaa", [157., 70., 147., 18.])?);
         ui.values.insert(
             "settings/msaa".into(),
             if settings.msaa == 1 {
@@ -285,8 +288,8 @@ pub(super) fn build(
             ],
         );
         if assets.appearance_ids().len() > 1 {
-            children.push(controls.label("", "Interface", 4., 195.));
-            children.push(controls.dropdown("settings/appearance", [157., 182., 147., 18.])?);
+            children.push(controls.label("", "Interface", 4., 194.));
+            children.push(controls.dropdown("settings/appearance", [157., 181., 147., 18.])?);
             ui.values
                 .insert("settings/appearance".into(), settings.ui_appearance.clone());
             ui.choices
@@ -356,6 +359,16 @@ mod tests {
                 });
             app.update();
         };
+        click(&mut app, "settings/effects/off");
+        assert!(!app.world().resource::<Draft>().0.effects);
+        click(&mut app, "settings/effects/on");
+        assert!(app.world().resource::<Draft>().0.effects);
+        click(&mut app, "settings/effects/off");
+        click(&mut app, "ok button");
+        assert!(!app.world().resource::<EngineSettings>().effects);
+        app.world_mut().resource_mut::<EngineSettings>().effects = true;
+        app.world_mut().resource_mut::<Draft>().0.effects = true;
+        app.world_mut().resource_mut::<Navigation>().page = Page::Settings;
         click(&mut app, "settings/vsync/on");
         assert!(app.world().resource::<Draft>().0.vsync);
         assert_eq!(*app.world().resource::<EngineSettings>(), saved);
@@ -464,6 +477,11 @@ mod tests {
                     "Clipped control {}",
                     h.name
                 );
+            }
+            if tab == Tab::Video {
+                for name in ["settings/effects/off", "settings/effects/on"] {
+                    assert!(frame.hits.iter().any(|h| h.name == name), "{name}");
+                }
             }
             let expected = if tab == Tab::Video {
                 "settings/resolution"
