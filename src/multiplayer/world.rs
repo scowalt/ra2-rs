@@ -579,21 +579,43 @@ pub(super) fn apply(
         }
     }
 }
+/// A connected adapter plus a reader of the strike messages it sent.
+#[cfg(test)]
+pub(crate) fn strike_probe() -> (Multiplayer, impl FnMut() -> Vec<Vec<(u8, Strike)>>) {
+    let (tx, commands) = std::sync::mpsc::sync_channel(64);
+    let (_, rx) = std::sync::mpsc::sync_channel(1);
+    let net = Multiplayer {
+        service: Some(service::Service {
+            tx,
+            rx: std::sync::Mutex::new(rx),
+        }),
+        ..default()
+    };
+    let sent = move || {
+        commands
+            .try_iter()
+            .map(|command| {
+                let service::Command::Game(Request::Strikes(epoch, strikes)) = command else {
+                    panic!("Unexpected command");
+                };
+                Control::Strikes {
+                    epoch,
+                    strikes: strikes.clone(),
+                }
+                .validate()
+                .unwrap();
+                strikes
+            })
+            .collect()
+    };
+    (net, sent)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, mpsc};
     #[test]
     fn a_busy_frame_is_sent_as_several_messages_that_each_pass_validation() {
-        let (tx, commands) = mpsc::sync_channel(4);
-        let (_, rx) = mpsc::sync_channel(4);
-        let mut net = Multiplayer {
-            service: Some(service::Service {
-                tx,
-                rx: Mutex::new(rx),
-            }),
-            ..default()
-        };
+        let (mut net, mut sent) = strike_probe();
         let strike = Strike {
             component: 0,
             body: 0,
@@ -606,17 +628,7 @@ mod tests {
             broke: false,
         };
         net.strikes(vec![(1, strike); MAX_STRIKES + 3]);
-        let sizes: Vec<usize> = commands
-            .try_iter()
-            .map(|command| {
-                let service::Command::Game(Request::Strikes(epoch, strikes)) = command else {
-                    panic!("Unexpected command");
-                };
-                let size = strikes.len();
-                Control::Strikes { epoch, strikes }.validate().unwrap();
-                size
-            })
-            .collect();
+        let sizes: Vec<usize> = sent().iter().map(Vec::len).collect();
         assert_eq!(sizes, [MAX_STRIKES, 3]);
     }
 }

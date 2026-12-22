@@ -170,6 +170,7 @@ pub fn run(options: Options) {
         exhibition::ExhibitionPlugin,
         gamepad::GamepadPlugin,
     ));
+    app.add_plugins(effects::EffectsPlugin);
     #[cfg(mobile)]
     app.add_plugins(touch::TouchPlugin);
     #[cfg(target_os = "ios")]
