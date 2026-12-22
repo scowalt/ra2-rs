@@ -15,4 +15,5 @@ pub fn scan(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
 pub(crate) mod robots;
 
 pub(crate) mod arenas;
+pub(crate) mod event_results;
 pub(crate) mod introduction;

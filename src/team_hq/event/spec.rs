@@ -32,8 +32,21 @@ impl MatchType {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prize {
-    pub model: String,
+    /// The prize's `.gmf`; `None` where Events.txt names only the prizes folder.
+    pub model: Option<String>,
     pub text: String,
+}
+impl Prize {
+    fn new(model: &str, text: &str) -> Self {
+        let model = model.trim();
+        Self {
+            model: model
+                .to_ascii_lowercase()
+                .ends_with(".gmf")
+                .then(|| model.into()),
+            text: text.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -101,10 +114,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<EventSpec>, String> {
             description: lines[at + 1].into(),
             rounds,
             prizes: (0..=rounds)
-                .map(|n| Prize {
-                    model: lines[prizes_at + 2 * n].into(),
-                    text: lines[prizes_at + 2 * n + 1].into(),
-                })
+                .map(|n| Prize::new(lines[prizes_at + 2 * n], lines[prizes_at + 2 * n + 1]))
                 .collect(),
             trophy: lines[fields].into(),
             preview: super::super::data::ui_path(lines[fields + 1]),
@@ -143,13 +153,30 @@ mod tests {
         let first = &events[0];
         assert_eq!((first.rounds, first.bots), (4, 2));
         assert_eq!(first.prizes.len(), 5);
-        assert_eq!(first.prize(4).model, "Arenas\\prizes\\p4.gmf");
+        assert_eq!(
+            first.prize(4).model.as_deref(),
+            Some("Arenas\\prizes\\p4.gmf")
+        );
         assert_eq!(first.prize(9).text, "<text font fg_mcn14>Prize 4</text>");
         assert_eq!(first.trophy, "UI\\teamhq\\events\\trophies\\Cup.tga");
         assert_eq!(first.preview, "teamhq/events/ev_0.bmp");
         assert_eq!(first.arena, "The Octagon");
         assert_eq!(first.mode(), Mode::Deathmatch);
         assert_eq!(events[1].mode(), Mode::BattleRoyal);
+    }
+
+    #[test]
+    fn a_prize_without_a_model_file_keeps_its_text() {
+        for path in ["Arenas\\event_results\\prizes\\", "", "  "] {
+            let text = record(0, 2, 4, 0).replace("Arenas\\prizes\\p1.gmf", path);
+            let events = parse(text.as_bytes()).unwrap();
+            assert_eq!(events[0].prize(1).model, None, "{path:?}");
+            assert_eq!(
+                events[0].prize(1).text,
+                "<text font fg_mcn14>Prize 1</text>"
+            );
+            assert!(events[0].prize(2).model.is_some());
+        }
     }
 
     #[test]
@@ -197,6 +224,7 @@ mod tests {
         assert_eq!(events[3].match_type, MatchType::KingOfHill);
         assert_eq!(events[8].match_type, MatchType::BattleRoyal);
         assert_eq!(events[8].mode(), Mode::Deathmatch);
+        assert_eq!(events[3].prize(1).model, None);
         for event in &events {
             assert_eq!(event.prizes.len(), event.rounds + 1, "{}", event.name);
             assert_eq!(event.bots.pow(event.rounds as u32), 16, "{}", event.name);

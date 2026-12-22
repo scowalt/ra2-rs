@@ -1,6 +1,6 @@
 //! Scene-only group nodes carry parent-local transforms in native exports.
 //! Flatten empty grouping nodes before rendering; component binding is separate.
-use arena_core::{Mat4, Model};
+use arena_core::{Mat4, Model, Vec3};
 
 pub fn display_groups(source: &Model) -> Result<Model, String> {
     fn solve(
@@ -51,7 +51,7 @@ pub fn display_groups(source: &Model) -> Result<Model, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arena_core::{Face, Object, Vec3};
+    use arena_core::{Face, Object};
     fn node(name: &str, parent: Option<&str>, transform: Mat4, geometry: bool) -> Object {
         Object {
             name: name.into(),
@@ -124,4 +124,15 @@ pub struct AngularDashpot {
 }
 pub fn angular_dashpots(report: &crate::ImportReport) -> Result<Vec<AngularDashpot>, String> {
     crate::binary::angular_dashpots(report)
+}
+
+/// A lit omnidirectional light of the scene. Attenuation, which few scenes use, is not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OmniLight {
+    pub position: Vec3,
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+pub fn omni_lights(report: &crate::ImportReport) -> Result<Vec<OmniLight>, String> {
+    crate::binary::omni_lights(report)
 }
