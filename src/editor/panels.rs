@@ -8,7 +8,7 @@ use crate::legacy_ui::{
     widgets::widget,
 };
 use arena_core::robot::Controller;
-use ra2_formats::gib::Widget;
+use ra2_formats::{bot_input::BotInput, gib::Widget};
 use std::sync::Arc;
 
 pub const EFFECTS: [&str; 6] = [
@@ -98,15 +98,44 @@ pub(crate) fn control_cell(
     let name = format!("control name:{slot}");
     rename_exact(&mut cell, "control name", &name);
     text(&mut cell, &name, control.name.trim_start_matches("Name: "));
-    let keys = control
-        .keys
-        .iter()
-        .map(|k| key_name(*k.get(k.len().saturating_sub(2)).unwrap_or(&0)))
-        .collect::<Vec<_>>()
-        .join(" / ");
-    text(&mut cell, "control input", &keys);
+    text(&mut cell, "control input", &cell_inputs(&control.keys));
     Some(Arc::new(cell))
 }
+/// Name of a controller input slot, e.g. `W`, `L Stick Up` or `Pad A`.
+fn input_name(record: &[i32]) -> String {
+    match BotInput::parse(record) {
+        Some(BotInput::Key(code)) => key_name(code),
+        Some(BotInput::Joystick(input)) => crate::gamepad::label(input),
+        None => "Unknown".into(),
+    }
+}
+
+/// All inputs of a control for its grid cell, which has room for about 12 letters: two inputs of
+/// one part of a pad share its name, as in `L Stick U/D` or `Pad LT/RT`.
+fn cell_inputs(records: &[Vec<i32>]) -> String {
+    if let [positive, negative] = records
+        && let (Some(BotInput::Joystick(positive)), Some(BotInput::Joystick(negative))) =
+            (BotInput::parse(positive), BotInput::parse(negative))
+    {
+        let (positive, negative) = (
+            crate::gamepad::label(positive),
+            crate::gamepad::label(negative),
+        );
+        let short = |name: &str| match name {
+            "Up" | "Down" | "Left" | "Right" => name[..1].to_string(),
+            _ => name.into(),
+        };
+        if let (Some((part, a)), Some((other, b))) =
+            (positive.rsplit_once(' '), negative.rsplit_once(' '))
+            && part == other
+        {
+            return format!("{part} {}/{}", short(a), short(b));
+        }
+    }
+    let names: Vec<_> = records.iter().map(|r| input_name(r)).collect();
+    names.join(" / ")
+}
+
 fn slot(ui: &mut State, assets: &LegacyAssets, name: &str, file: &str) {
     if let Ok(w) = assets.widget(&format!("botlab/{file}.gib")) {
         ui.slots.insert(name.into(), w);
@@ -362,22 +391,16 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                 ui.values.insert("text box".into(), message.clone());
             }
             Dialog::Controller { .. } => {
-                ui.values.insert(
-                    "input1".into(),
-                    if editor.capture_key == Some(0) {
-                        "Press a key…".into()
-                    } else {
-                        key_name(editor.key_positive)
-                    },
-                );
-                ui.values.insert(
-                    "input2".into(),
-                    if editor.capture_key == Some(1) {
-                        "Press a key…".into()
-                    } else {
-                        key_name(editor.key_negative)
-                    },
-                );
+                for (i, record) in editor.control_inputs.iter().enumerate() {
+                    ui.values.insert(
+                        format!("input{}", i + 1),
+                        if editor.capture_key == Some(i) {
+                            "Key or pad…".into()
+                        } else {
+                            input_name(record)
+                        },
+                    );
+                }
             }
             Dialog::Connection => {
                 if let Some(index) = editor.selected
@@ -409,10 +432,8 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                         c.name.trim_start_matches("Name: ").into(),
                     );
                     for (i, key) in c.keys.iter().enumerate() {
-                        ui.values.insert(
-                            format!("input{} key", i + 1),
-                            key_name(*key.get(key.len().saturating_sub(2)).unwrap_or(&0)),
-                        );
+                        ui.values
+                            .insert(format!("input{} key", i + 1), input_name(key));
                     }
                     ui.images
                         .insert("control image".into(), control_image(c.kind).into());
@@ -469,5 +490,26 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
         )
     {
         assets.images.insert(editor.paint_texture.clone(), image);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_name_pad_inputs_briefly_and_keys_as_before() {
+        let cell = |a: [i32; 4], b: [i32; 4]| cell_inputs(&[a.to_vec(), b.to_vec()]);
+        assert_eq!(cell([1, 0, 3, 0], [1, 0, 2, 0]), "L Stick U/D");
+        assert_eq!(cell([1, 1, 51, 0], [1, 1, 49, 0]), "P2 D-Pad L/R");
+        assert_eq!(cell([1, 0, 4, 0], [1, 0, 5, 0]), "Pad LT/RT");
+        assert_eq!(cell([1, 0, 3, 0], [0, 0, 31, 0]), "L Stick Up / S");
+        assert_eq!(
+            cell([1, 0, 3, 0], [1, 1, 2, 0]),
+            "L Stick Up / P2 L Stick Down"
+        );
+        assert_eq!(cell([0, 0, 17, 0], [0, 0, 31, 0]), "W / S");
+        assert_eq!(cell_inputs(&[vec![1, 0, 16, 0]]), "Pad A");
+        assert_eq!(cell_inputs(&[vec![0, 57, 0]]), "Space");
     }
 }

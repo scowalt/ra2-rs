@@ -9,6 +9,7 @@ use crate::battle::ai_controls::{AiControls, Intent, WiringAnalysis};
 use arena_core::{mechanism::Rig, robot::RobotDefinition};
 use arena_input::{Basis, Steer, Stick, drive};
 use bevy::prelude::*;
+use ra2_formats::bot_input::BotInput;
 use std::collections::BTreeSet;
 
 /// Everything derived from one robot's wiring; rebuilt only when the wiring changes.
@@ -58,10 +59,10 @@ impl DriveMap {
             .into_iter()
             .filter_map(|(c, k)| {
                 let native = robot.controllers.get(c)?.keys.get(k)?;
-                (native.first() == Some(&0))
-                    .then(|| native.get(native.len().saturating_sub(2)).copied())
-                    .flatten()
-                    .map(|code| (c, k, code))
+                match BotInput::parse(native)? {
+                    BotInput::Key(code) => Some((c, k, code)),
+                    BotInput::Joystick(_) => None,
+                }
             })
             .collect();
         if slots.is_empty() {
