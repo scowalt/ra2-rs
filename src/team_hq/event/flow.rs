@@ -486,6 +486,7 @@ mod tests {
                 selected: Some(0),
                 slot: 0,
                 slot_selected: true,
+                slot_auto: false,
                 tab: 2,
                 dialog: None,
                 logo: String::new(),
