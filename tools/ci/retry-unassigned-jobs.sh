@@ -23,18 +23,22 @@ skip() {
 [[ $status == completed && $conclusion == failure ]] || skip "it is $status with conclusion $conclusion."
 
 jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" \
-  --jq '.jobs[] | select(.conclusion | IN("success", "skipped", "neutral") | not) | .id')
+  --jq '.jobs[] | select(.conclusion | IN("success", "skipped", "neutral") | not) | "\(.id) \(.runner_id // 0)"')
 [[ -n $jobs ]] || skip "no job failed."
-for job in $jobs; do
+while read -r job runner; do
+  [[ $runner == 0 ]] || skip "job $job failed on a runner."
   messages=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
   [[ $messages == *"$unassigned"* ]] || skip "job $job failed for another reason."
-done
+done <<< "$jobs"
 
+is_pull_request=false
+[[ $event != pull_request ]] || is_pull_request=true
 newest=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$workflow/runs" \
-  -f branch="$branch" -f event="$event" -F per_page=1 --jq '.workflow_runs[0].id')
+  -f branch="$branch" -F per_page=100 \
+  --jq "[.workflow_runs[] | select((.event == \"pull_request\") == $is_pull_request)][0].id")
 [[ $newest == "$run" ]] || skip "run $newest replaced it."
 
-if [[ $event == pull_request ]]; then
+if [[ $is_pull_request == true ]]; then
   open=$(gh pr list --head "$branch" --state open --json number --jq length)
   [[ $open -gt 0 ]] || skip "its pull request is closed."
 fi
