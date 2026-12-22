@@ -100,8 +100,8 @@ pub(super) fn input(
                     "settings/vsync/on" => draft.0.vsync = true,
                     "settings/shadows/off" => draft.0.shadows = false,
                     "settings/shadows/on" => draft.0.shadows = true,
-                    "settings/diagnostics/off" => draft.0.diagnostics = false,
-                    "settings/diagnostics/on" => draft.0.diagnostics = true,
+                    "settings/damage_messages/off" => draft.0.damage_messages = false,
+                    "settings/damage_messages/on" => draft.0.damage_messages = true,
                     _ => {
                         if let Some(choice) = name
                             .strip_prefix("choice:")
@@ -238,7 +238,12 @@ pub(super) fn build(
         for (key, caption, enabled, y) in [
             ("vsync", "VSync", settings.vsync, 67.),
             ("shadows", "Shadows", settings.shadows, 119.),
-            ("diagnostics", "Status Messages", settings.diagnostics, 145.),
+            (
+                "damage_messages",
+                "Damage Messages",
+                settings.damage_messages,
+                145.,
+            ),
         ] {
             children.push(controls.label("", caption, 4., y + 13.));
             for (suffix, label, x, checked) in
@@ -367,6 +372,62 @@ mod tests {
         assert_eq!(*app.world().resource::<EngineSettings>(), draft);
     }
     #[test]
+    fn damage_messages_apply_on_ok_and_revert_on_cancel() {
+        let mut app = App::new();
+        app.insert_resource(Navigation {
+            page: Page::Pause,
+            back: Page::Main,
+        })
+        .init_resource::<EngineSettings>()
+        .insert_resource(Draft(EngineSettings::default()))
+        .init_resource::<legacy_ui::Events>()
+        .init_resource::<OptionsUi>()
+        .init_resource::<Tab>()
+        .init_resource::<LegacyAssets>()
+        .init_resource::<crate::ui_sound::Sounds>()
+        .init_resource::<super::super::ui::Status>()
+        .add_systems(Update, input);
+        let visit = |app: &mut App, clicks: [&str; 2]| {
+            let world = app.world_mut();
+            *world.resource_mut::<Navigation>() = Navigation {
+                page: Page::Settings,
+                back: Page::Pause,
+            };
+            let applied = world.resource::<EngineSettings>().clone();
+            world.resource_mut::<Draft>().0 = applied;
+            for name in clicks {
+                app.world_mut()
+                    .resource_mut::<legacy_ui::Events>()
+                    .0
+                    .push(UiEvent::Activate {
+                        name: name.into(),
+                        owner: String::new(),
+                        point: Vec2::ZERO,
+                        double: false,
+                    });
+                app.update();
+            }
+            assert_eq!(app.world().resource::<Navigation>().page, Page::Pause);
+            app.world().resource::<EngineSettings>().damage_messages
+        };
+        assert!(visit(
+            &mut app,
+            ["settings/damage_messages/off", "cancel button"]
+        ));
+        assert!(!visit(
+            &mut app,
+            ["settings/damage_messages/off", "ok button"]
+        ));
+        assert!(!visit(
+            &mut app,
+            ["settings/damage_messages/on", "cancel button"]
+        ));
+        assert!(visit(
+            &mut app,
+            ["settings/damage_messages/on", "ok button"]
+        ));
+    }
+    #[test]
     fn native_options_geometry_fonts_and_resource_swap() {
         let Some(root) = std::env::var_os("RA2_GAME_DIR") else {
             return;
@@ -399,6 +460,21 @@ mod tests {
             };
             assert!(frame.hits.iter().any(|h| h.name == expected));
             save_bmp(&frame.pixels, file);
+        }
+        for enabled in [true, false] {
+            let settings = EngineSettings {
+                damage_messages: enabled,
+                ..default()
+            };
+            build(&assets, &settings, Tab::Video, &mut ui).unwrap();
+            let frame = legacy_ui::layout::compose(&assets, &ui, 800, 600);
+            for (name, checked) in [
+                ("settings/damage_messages/on", enabled),
+                ("settings/damage_messages/off", !enabled),
+            ] {
+                assert!(frame.hits.iter().any(|h| h.name == name));
+                assert_eq!(ui.checked.get(name), Some(&checked));
+            }
         }
         build(&assets, &settings, Tab::Video, &mut ui).unwrap();
         ui.popup = Some("settings/msaa".into());

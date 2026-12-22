@@ -24,7 +24,10 @@ pub struct EngineSettings {
     pub vsync: bool,
     pub msaa: u32,
     pub shadows: bool,
+    /// No longer read. Kept so that settings files written before it was retired still load.
     pub diagnostics: bool,
+    /// Show the match status bars, damage numbers and immobility warnings.
+    pub damage_messages: bool,
     /// Logical presentation pack; gameplay never depends on this value.
     pub ui_appearance: String,
     /// Local player identity, restored before the multiplayer screen is built.
@@ -44,6 +47,7 @@ impl Default for EngineSettings {
             msaa: if cfg!(mobile) { 1 } else { 4 },
             shadows: !cfg!(mobile),
             diagnostics: true,
+            damage_messages: true,
             ui_appearance: "original".into(),
             multiplayer_name: "Player".into(),
             music_volume: volume_gain_percent(30.),
@@ -189,6 +193,7 @@ mod tests {
             fullscreen: true,
             msaa: 8,
             music_volume: 0.,
+            damage_messages: false,
             ..default()
         };
         let restored: EngineSettings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
@@ -199,6 +204,7 @@ mod tests {
         assert_eq!(volume_position(legacy.game_volume), 30.);
         assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
         assert_eq!(legacy.music_volume, 35.);
+        assert!(legacy.damage_messages);
         assert!(
             EngineSettings {
                 game_volume: 101.,
@@ -239,5 +245,33 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+    #[test]
+    fn damage_messages_survive_a_restart_and_default_on_in_older_files() {
+        let path = std::env::temp_dir().join(format!(
+            "ra2-damage-messages-{}/settings.ron",
+            std::process::id()
+        ));
+        let store = SettingsStore(path.clone());
+        store
+            .save(&EngineSettings {
+                damage_messages: false,
+                ..default()
+            })
+            .unwrap();
+        assert!(!store.load().damage_messages);
+        // A complete file from the last build without the option. Its "Status Messages"
+        // switch did nothing, so turning that off must not hide the match HUD now.
+        std::fs::write(
+            &path,
+            "(version: 1, fullscreen: true, resolution: (1920, 1080), vsync: true, msaa: 8, \
+             shadows: false, diagnostics: false, ui_appearance: \"original\", \
+             multiplayer_name: \"Scout\", music_volume: 12.5, game_volume: 40.0)",
+        )
+        .unwrap();
+        let older = store.load();
+        assert_eq!(older.multiplayer_name, "Scout");
+        assert!(older.damage_messages);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
