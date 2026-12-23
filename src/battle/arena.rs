@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     content::arenas::{Arena, HazardKind},
     editor::catalog::Catalog,
+    gameplay::smart_zones::Probe,
 };
 use arena_core::{Body, JointKind, Model};
 use arena_runtime::{
@@ -18,6 +19,8 @@ pub(crate) struct Zone {
     inverse: Mat4,
     local_min: Vec3,
     local_max: Vec3,
+    /// The local box in the arena's frame.
+    hull: Collider,
 }
 impl Zone {
     pub fn from_object(model: &Model, name: &str) -> Result<Self, String> {
@@ -26,13 +29,26 @@ impl Zone {
             .ok_or_else(|| format!("Missing native arena zone {name}"))?;
         let (local_min, local_max) = aabb(o.vertices.iter().copied()).ok_or("Empty arena zone")?;
         let (min, max) = aabb(o.positions()).unwrap();
+        let corners: Vec<_> = (0..8)
+            .map(|i| BVec3::new(i & 1 > 0, i & 2 > 0, i & 4 > 0))
+            .map(|far| {
+                o.transform
+                    .transform_point3(Vec3::select(far, local_max, local_min))
+            })
+            .collect();
+        let hull = Collider::convex_hull(&corners)
+            .ok_or_else(|| format!("Flat native arena zone {name}"))?;
         Ok(Self {
             min,
             max,
             inverse: o.transform.inverse(),
             local_min,
             local_max,
+            hull,
         })
+    }
+    pub fn probe(&self) -> Probe<'_> {
+        Probe::new(&self.hull, &Transform::IDENTITY)
     }
     pub fn contains(&self, p: Vec3) -> bool {
         let p = self.inverse.transform_point3(p);
@@ -875,6 +891,20 @@ mod tests {
                         actors.push(actor);
                         let mut robot = RobotInstance::new(i as u32 + 1, context, default());
                         robot.bodies.push(actor);
+                        robot
+                            .damage
+                            .bodies
+                            .push(crate::gameplay::damage::BodyParts {
+                                solids: vec![crate::gameplay::damage::Solid {
+                                    component: 0,
+                                    tool: false,
+                                    profile: default(),
+                                    position: Vec3::ZERO,
+                                    rotation: Quat::IDENTITY,
+                                    collider: Collider::ball(0.2),
+                                }],
+                                ..default()
+                            });
                         robot.running = true;
                         app.world_mut().resource_mut::<Session>().robots.push(robot);
                     }
