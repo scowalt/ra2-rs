@@ -102,6 +102,8 @@ pub(super) fn input(
                     "settings/shadows/on" => draft.0.shadows = true,
                     "settings/damage_messages/off" => draft.0.damage_messages = false,
                     "settings/damage_messages/on" => draft.0.damage_messages = true,
+                    "settings/event_size/2" => draft.0.event_size = 2,
+                    "settings/event_size/4" => draft.0.event_size = 4,
                     _ => {
                         if let Some(choice) = name
                             .strip_prefix("choice:")
@@ -235,28 +237,36 @@ pub(super) fn build(
         children.push(controls.label("", "Fullscreen", 182., 48.));
         ui.checked
             .insert("settings/fullscreen".into(), settings.fullscreen);
-        for (key, caption, enabled, y) in [
-            ("vsync", "VSync", settings.vsync, 67.),
-            ("shadows", "Shadows", settings.shadows, 119.),
+        let switch = |on: bool| [("off", "Off", !on), ("on", "On", on)];
+        for (key, caption, y, choices) in [
+            ("vsync", "VSync", 62., switch(settings.vsync)),
+            ("shadows", "Shadows", 110., switch(settings.shadows)),
             (
                 "damage_messages",
                 "Damage Messages",
-                settings.damage_messages,
-                145.,
+                134.,
+                switch(settings.damage_messages),
+            ),
+            (
+                "event_size",
+                "Event Size",
+                158.,
+                [
+                    ("2", "2 Robots", settings.event_size == 2),
+                    ("4", "4 Robots", settings.event_size == 4),
+                ],
             ),
         ] {
             children.push(controls.label("", caption, 4., y + 13.));
-            for (suffix, label, x, checked) in
-                [("off", "Off", 157., !enabled), ("on", "On", 246., enabled)]
-            {
+            for ((suffix, label, checked), x) in choices.into_iter().zip([157., 246.]) {
                 let name = format!("settings/{key}/{suffix}");
                 children.push(controls.radio(&name, [x, y, 16., 16.])?);
                 children.push(controls.label("", label, x + 24., y + 13.));
                 ui.checked.insert(name, checked);
             }
         }
-        children.push(controls.label("", "Anti-aliasing", 4., 106.));
-        children.push(controls.dropdown("settings/msaa", [157., 93., 147., 18.])?);
+        children.push(controls.label("", "Anti-aliasing", 4., 99.));
+        children.push(controls.dropdown("settings/msaa", [157., 86., 147., 18.])?);
         ui.values.insert(
             "settings/msaa".into(),
             if settings.msaa == 1 {
@@ -275,8 +285,8 @@ pub(super) fn build(
             ],
         );
         if assets.appearance_ids().len() > 1 {
-            children.push(controls.label("", "Interface", 4., 184.));
-            children.push(controls.dropdown("settings/appearance", [157., 171., 147., 18.])?);
+            children.push(controls.label("", "Interface", 4., 195.));
+            children.push(controls.dropdown("settings/appearance", [157., 182., 147., 18.])?);
             ui.values
                 .insert("settings/appearance".into(), settings.ui_appearance.clone());
             ui.choices
@@ -354,6 +364,7 @@ mod tests {
         assert_eq!(*app.world().resource::<EngineSettings>(), saved);
         app.world_mut().resource_mut::<Navigation>().page = Page::Settings;
         click(&mut app, "choice:settings/msaa:3");
+        click(&mut app, "settings/event_size/2");
         app.world_mut()
             .resource_mut::<legacy_ui::Events>()
             .0
@@ -364,6 +375,7 @@ mod tests {
         app.update();
         let draft = app.world().resource::<Draft>().0.clone();
         assert_eq!(draft.msaa, 8);
+        assert_eq!(draft.event_size, 2);
         assert_eq!(
             draft.music_volume,
             crate::settings::volume_gain_percent(50.)
@@ -459,6 +471,13 @@ mod tests {
                 "settings/music"
             };
             assert!(frame.hits.iter().any(|h| h.name == expected));
+            if tab == Tab::Video {
+                for (size, checked) in [("2", false), ("4", true)] {
+                    let name = format!("settings/event_size/{size}");
+                    assert!(frame.hits.iter().any(|h| h.name == name));
+                    assert_eq!(ui.checked[&name], checked);
+                }
+            }
             save_bmp(&frame.pixels, file);
         }
         for enabled in [true, false] {

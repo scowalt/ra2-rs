@@ -1,5 +1,5 @@
 //! Plain-text sidecar that lets an event be finished later: Teams/Team{id}/Event.txt.
-use super::run::{Entrant, EventRun, FIELD, Round, Stage, Tally};
+use super::run::{Entrant, EventRun, FIELD, Round, Stage, Tally, round_points};
 use arena_core::{
     Vec3,
     repair::{BENCH_SECONDS, Wear},
@@ -188,7 +188,7 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
         round.groups.push(group);
         round.winners.push(winner);
     }
-    let run = EventRun {
+    let mut run = EventRun {
         event,
         slot,
         bots,
@@ -202,6 +202,9 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
         bench,
     };
     validate(&run)?;
+    // A run saved before the original's point values were known holds fewer points for its rounds.
+    let rounds_won = run.rounds_won() as u32 * round_points(run.total_rounds);
+    run.tally.points = run.tally.points.max(rounds_won);
     Ok(run)
 }
 
@@ -305,6 +308,22 @@ mod tests {
         }
         assert_eq!(champion.stage, Stage::Won);
         assert_eq!(decode(&encode(&champion)).unwrap(), champion);
+    }
+
+    #[test]
+    fn a_run_saved_under_the_guessed_points_is_paid_the_original_ones() {
+        for (bots, rounds, each) in [(2, 4, 40), (4, 2, 80)] {
+            let ai: Vec<_> = (0..15).map(|t| (t, 0)).collect();
+            let mut run = EventRun::start(3, 4, bots, rounds, &ai, 77).unwrap();
+            run.finish_match(MatchResult::Won {
+                points: 610,
+                kills: 1,
+                seconds: 87.25,
+            });
+            assert_eq!(decode(&encode(&run)).unwrap().tally.points, each + 3);
+            run.tally.points = 10;
+            assert_eq!(decode(&encode(&run)).unwrap().tally.points, each);
+        }
     }
 
     #[test]

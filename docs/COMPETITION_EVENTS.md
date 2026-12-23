@@ -4,12 +4,31 @@ The Events tab of Team HQ lists the season's events. Picking one opens the origi
 `joinevent.gib` window; choosing a robot and pressing **Enter Event!** starts a run that the
 player finishes round by round, resumes later or forfeits. The ninth event ends the season (see
 [End of the season](#end-of-the-season)). Run `tools/event-check.sh` to play five events and finish
-two seasons through the real UI against a copy of the `Teams` folder; it saves screenshots and
-asserts what Teams.txt holds afterwards.
+two seasons through the real UI against a copy of the `Teams` folder; it changes the event size
+partway, saves screenshots and asserts what Teams.txt holds afterwards.
+
+## Event size
+
+The original has an **Event Size** option for slower computers: the most robots in a match of a
+single-player event, 2 or 4. `ra2.cfg` stores it as `EventNumBots`, and the default is 4. Ours is
+Event Size in Options (`event_size` in the settings file), with the same values and default.
+
+The size picks the event list. `Events.txt` holds the four-robot size and `Events_2Player.txt` the
+two-robot size (`team_hq/event/catalogue.rs`). Both list the same 25 events with the same arenas,
+match types and trophies. Fourteen are 1v1 in both files. The other eleven (2, 3, 5, 10, 13, 15, 16,
+19, 21, 22 and 23) are two rounds of four robots in the first file and four rounds of 1v1 in the
+second, with two more prizes. Three of the nine events of the first season are among them: Blade
+Tournament, Robo-Depot and Metal Warriors Event.
+
+The size is read when a robot enters an event. `Event.txt` saves the robots per match and the
+rounds, so an event in progress keeps its bracket, arena rules and prizes when the option changes.
+An event stays at four robots when `Events_2Player.txt` is missing or cannot be read, names another
+event at that ID (a mod that changed only `Events.txt`), or gives it rounds that do not make a
+sixteen-team bracket.
 
 ## Bracket
 
-`Events.txt` gives each event its rounds, bots per match, match type, arena and prizes
+The event list gives each event its rounds, bots per match, match type, arena and prizes
 (`team_hq/event/spec.rs`). Sixteen teams enter: the player's team and the fifteen teams of
 `AI/Teams.txt`. A 1v1 event is four rounds of single elimination. A four-bot event is two rounds:
 four groups of four, then a final of the four group winners. The field is shuffled with a seed
@@ -17,11 +36,12 @@ saved in the run.
 
 Each AI team sends the robot of the player's weight class, or its first robot. The player's match
 runs in the shared battle runtime: the event's arena, the Exhibition default of five minutes,
-the player in slot one, AI robots after. Matches between AI teams have no simulation: a seeded draw
-picks each winner. A match that ends with no winner is replayed. Leaving a started match,
+the player in slot one, AI robots after. A Battle Royal between two robots runs as a Deathmatch;
+King of the Hill and Tabletop keep their rules. Matches between AI teams have no simulation: a seeded
+draw picks each winner. A match that ends with no winner is replayed. Leaving a started match,
 choosing End Match in the pause menu, or closing the game during a match counts as a loss.
 
-Rounds won pick the prize: `Events.txt` lists `rounds + 1` prizes, the last for winning the event.
+Rounds won pick the prize: the event lists `rounds + 1` prizes, the last for winning the event.
 
 ## Repairs between rounds
 
@@ -71,7 +91,7 @@ Event page. It stays while Options is open over the window.
 | Part | Source |
 | --- | --- |
 | arena model, camera position, angle and field of view | `Arenas/event_results.py` (`content/event_results.rs` reads the declarations; no Python runs) |
-| prize | the `.gmf` that `Events.txt` names for the rounds won; it carries its own place in the arena |
+| prize | the `.gmf` that the event's list names for the rounds won; it carries its own place in the arena |
 | light on the prize | the two omni lights of `event_results.gmf` (`ra2_formats::scene::omni_lights`) |
 | light on the walls and floor | painted into their texture, so they are drawn unlit |
 | banner | the player's team logo, as in the original; the arena's sample logo if that file is missing |
@@ -84,10 +104,12 @@ Two choices are ours:
   distance and Bevy does, so each light is scaled to reach the prize at its full strength.
   `UI/teamhq/winner_temp.bmp`, the game's own picture of this scene, is the reference.
 
-Where `Events.txt` names no `.gmf` (the second prize of Robo-Depot is only
-`Arenas\event_results\prizes\`), the arena is shown without a prize. A prize file that is missing or
-unreadable does the same and logs a warning. If the arena itself cannot be read, that is logged too
-and the window stands on black.
+The second prize of Robo-Depot is an autographed photo of an astronaut, but the event lists name only
+the folder `Arenas\event_results\prizes\` for it. The game ships that photo, so `Prize::new` in
+`team_hq/event/spec.rs` fills in `Astronaut_Photo\astronaut_photo.gmf`. Any other prize that names no
+`.gmf` shows the arena without a prize. A prize file that is missing or unreadable does the same and
+logs a warning. If the arena itself cannot be read, that is logged too and the window stands on
+black.
 
 `tools/event-check.sh` asserts the scene in the running game. The ignored tests of `showcase.rs`
 show and remove every prize of `Events.txt`, and render each one off-screen from the declared
@@ -95,23 +117,46 @@ camera. Set `RA2_EVENT_SHOTS` to a folder to keep the pictures.
 
 ## Team points
 
-The game's help (`help_eventbracket.gib`) and manual say team points are scored for each round a
-team wins, the final round scores the most, and they feed the league standings. They give no
-numbers. **The numbers here are a guess:** winning round `r` (1-based) of a match between `b`
-robots earns `10 x r x (b - 1)` points (`round_points` in `team_hq/event/run.rs`).
+The numbers are the original's, read from `Robot Arena 2.exe` 1.12 (the SHA-256 in
+[NATIVE_IMPACT_AUDIT.md](NATIVE_IMPACT_AUDIT.md)). The help and manual give none, and the values in
+the GIB windows are placeholders. `round_points` and `score_bonus` in `team_hq/event/run.rs` hold
+the rule:
 
-| Event | Rounds | Points per round | Winning the event |
-| --- | --- | --- | --- |
-| 1v1 | 4 | 10, 20, 30, 40 | 100 |
-| four bots | 2 | 30, 60 | 90 |
+- Winning every round of an event is worth 160 points, shared equally by its rounds.
+- The player also gets one point for each full 200 points of the match score. AI teams get no bonus.
 
-The player keeps the points of every round won, also after a forfeit. AI teams earn the same
-points for the rounds they win in the bracket, whether the match was drawn at random or played
-against the player (a robot that beats the player, or takes the match when the player forfeits or
-leaves, wins it). When the player's run ends, by defeat, forfeit or victory, the rest of the
-bracket is drawn with the same seeded rule, so every round has its winners and the AI teams are
-scored for all of them. The whole bracket is worth 260 points in a 1v1 event and 180 in a
-four-bot event; the AI teams earn what the player did not.
+| Event | Rounds | Points per round | Winning the event | Whole bracket |
+| --- | --- | --- | --- | --- |
+| 1v1 | 4 | 40 | 160 + bonus | 600 |
+| four bots | 2 | 80 | 160 + bonus | 400 |
+
+So the event size does not change what winning an event is worth. The help says that the winner of
+the final scores the most. That is true of the total; the final round itself pays no more than the
+others.
+
+A player who loses keeps the points of every round won. The original also adds the bonus of the lost
+match once for each round it then draws without the player: three times after a loss in round 1 of
+four, never after a lost final. We do the same. A forfeit or a match that was left adds no bonus.
+
+AI teams earn the same points for the rounds they win in the bracket, whether the match was drawn at
+random or played against the player. When the player's run ends, by defeat, forfeit or victory, the
+rest of the bracket is drawn with the same seeded rule, so every round has its winners and the AI
+teams are scored for all of them.
+
+| Address | What it does |
+| --- | --- |
+| `0x469350` | reads an event: rounds at `+0x08`, robots per match at `+0x10c`, match type at `+0x118` |
+| `0x46c400` | scores a round that is not the final: `160 / rounds` when the player won it, the score bonus always, and `160 / rounds` for each AI team that advances |
+| `0x46ca90` | settles the event: scores a won final, or draws the remaining rounds and the AI champion, then adds the event's points to the season |
+| `0x46c5c0`, `0x46cd00`, `0x46c5d0` | add to the event's points, the player's season points, and one opponent's season points |
+| `0x46ce50` | takes the result of a match and picks between the two above |
+| `0x494f50` | returns the match score, the same number that sets the highest score |
+
+We differ from the original in who beats the player. It draws a random opponent of the match, and
+after a lost final its draw can even pick the player's own place. Ours is the robot that won.
+
+A run saved before these values were known is raised to 40 or 80 points for each round already won
+when it is loaded (`team_hq/event/store.rs`). Season points already in Teams.txt stay as they are.
 
 ## Saved state
 
@@ -217,4 +262,3 @@ the same address.
 
 * The original also puts the player's robot in the marked square of the results arena. Ours leaves
   the square empty.
-* Team points and their per-round numbers are a guess (see above).

@@ -410,8 +410,7 @@ mod tests {
         teams.records[0].set_season(&season).unwrap();
         store::remove(root, 0).unwrap();
         let data = NativeData {
-            events: super::super::spec::parse(&std::fs::read(game.join("Events.txt")).unwrap())
-                .unwrap(),
+            events: super::super::EventCatalogue::load(&game),
             ..NativeData::load(root)
         };
         let hq = Headquarters {
@@ -574,7 +573,7 @@ mod tests {
                  catalog: Res<Catalog>,
                  mut assets: ResMut<LegacyAssets>| {
                     battle::refresh_library(&mut session, &options, &catalog, &mut assets);
-                    flow::enter(&mut hq, &data, &session, &mut event, &mut nav)
+                    flow::enter(&mut hq, &data, 2, &session, &mut event, &mut nav)
                 },
             )
             .unwrap()

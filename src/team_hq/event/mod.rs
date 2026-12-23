@@ -2,6 +2,7 @@
 //! runtime, resume later and settle the result into the team's native season record.
 mod bench;
 mod bracket;
+mod catalogue;
 pub(crate) mod check;
 mod flow;
 mod run;
@@ -15,10 +16,10 @@ mod ui;
 use crate::legacy_ui;
 use bevy::prelude::*;
 
+pub(super) use catalogue::EventCatalogue;
 pub(super) use flow::{Event, active_run, enter, open_cell};
 pub(super) use run::EventRun;
 pub(super) use settle::{Availability, calendar};
-pub(super) use spec::EventSpec;
 
 pub(super) struct EventPlugin;
 impl Plugin for EventPlugin {

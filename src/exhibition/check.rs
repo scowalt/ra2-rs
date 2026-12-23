@@ -115,14 +115,16 @@ fn click(world: &mut World, name: &str) -> Entity {
     });
     window
 }
-fn camera_key(world: &mut World, state: ButtonState) {
+fn camera_key(world: &mut World, key: KeyCode, state: ButtonState) {
     let window = world
         .query_filtered::<Entity, With<Window>>()
         .single(world)
         .unwrap();
     world.write_message(bevy::input::keyboard::KeyboardInput {
-        key_code: KeyCode::F3,
-        logical_key: bevy::input::keyboard::Key::F3,
+        key_code: key,
+        logical_key: bevy::input::keyboard::Key::Unidentified(
+            bevy::input::keyboard::NativeKey::Unidentified,
+        ),
         state,
         text: None,
         repeat: false,
@@ -352,7 +354,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
             match check.camera_step {
                 0 => {
                     assert_eq!(mode, CameraMode::Automatic);
-                    camera_key(world, ButtonState::Pressed);
+                    camera_key(world, KeyCode::F2, ButtonState::Pressed);
                     check.camera_step = 1;
                     return;
                 }
@@ -366,8 +368,8 @@ fn run(world: &mut World, mut check: Local<Check>) {
                             .map(String::as_str),
                         Some("Player Camera")
                     );
-                    camera_key(world, ButtonState::Released);
-                    camera_key(world, ButtonState::Pressed);
+                    camera_key(world, KeyCode::F2, ButtonState::Released);
+                    camera_key(world, KeyCode::F2, ButtonState::Pressed);
                     check.camera_step = 2;
                     return;
                 }
@@ -381,9 +383,9 @@ fn run(world: &mut World, mut check: Local<Check>) {
                             .map(String::as_str),
                         Some("Automatic Camera")
                     );
-                    camera_key(world, ButtonState::Released);
+                    camera_key(world, KeyCode::F2, ButtonState::Released);
                     check.camera_step = 3;
-                    info!("PASS: F3 cycles Automatic / Player and updates the native HUD");
+                    info!("PASS: F2 cycles Automatic / Player and updates the native HUD");
                 }
                 _ => {}
             }
@@ -899,10 +901,20 @@ fn modes(world: &mut World, check: &mut Check) {
                 world.get::<Transform>(s.robots[0].bodies[0]),
                 world.get::<Transform>(s.camera)
             );
+            assert_eq!(
+                world.resource::<legacy_ui::State>().values["camera textbox"],
+                "Automatic Camera"
+            );
             shot(world, &format!("mode-{}-battle", check.mode_case));
             check.mode_wait = 0;
+            check.camera_step = 0;
         }
         8 => {
+            if !arena_cameras(world, check, key) {
+                return;
+            }
+        }
+        9 => {
             let s = world.resource::<Session>();
             let destination = s.arena_state.king.as_ref().map(|z| (z.min + z.max) * 0.5);
             let y = s.arena_state.ringout_y - 2.;
@@ -920,7 +932,7 @@ fn modes(world: &mut World, check: &mut Check) {
                 }
             }
         }
-        9 => {
+        10 => {
             check.mode_wait += 1;
             if mode == Mode::KingOfHill {
                 if check.mode_wait < 10 {
@@ -936,7 +948,7 @@ fn modes(world: &mut World, check: &mut Check) {
                 s.remaining = 0.;
             }
         }
-        10 => {
+        11 => {
             let s = world.resource::<Session>();
             assert_eq!(
                 world.resource::<Navigation>().page,
@@ -954,7 +966,7 @@ fn modes(world: &mut World, check: &mut Check) {
             shot(world, &format!("mode-{}-results", check.mode_case));
             world.resource_mut::<Navigation>().page = Page::Exhibition;
         }
-        11 => {
+        12 => {
             assert!(world.resource::<Session>().robots.is_empty());
             check.mode_case += 1;
             check.mode_step = 0;
@@ -963,6 +975,40 @@ fn modes(world: &mut World, check: &mut Check) {
         _ => unreachable!(),
     }
     check.mode_step += 1;
+}
+/// Press F3 through every static camera, F2 back to the player, then F4 through every watch
+/// camera. The match ends on the last one, and the next arena may declare fewer.
+fn arena_cameras(world: &mut World, check: &mut Check, key: &str) -> bool {
+    let s = world.resource::<Session>();
+    let cameras = &s.arenas[s.arena].cameras;
+    let fixed = cameras.fixed.iter().map(|c| (KeyCode::F3, c.name.clone()));
+    let watch = cameras.watch.iter().map(|c| (KeyCode::F4, c.name.clone()));
+    let player = [(KeyCode::F2, "Player Camera".into())];
+    let tour = fixed.chain(player).chain(watch).collect::<Vec<_>>();
+    if let Some(step) = check.camera_step.checked_sub(1) {
+        let (pressed, name) = &tour[step];
+        assert_eq!(
+            world
+                .resource::<legacy_ui::State>()
+                .values
+                .get("camera textbox"),
+            Some(name),
+            "{key} {pressed:?}"
+        );
+        info!(
+            "Arena camera {key} {name}: {:?}",
+            world.get::<Transform>(s.camera).unwrap()
+        );
+        let pressed = *pressed;
+        shot(world, &format!("camera-{key}-{step}"));
+        camera_key(world, pressed, ButtonState::Released);
+    }
+    let Some((next, _)) = tour.get(check.camera_step) else {
+        return true;
+    };
+    camera_key(world, *next, ButtonState::Pressed);
+    check.camera_step += 1;
+    false
 }
 fn move_robot(world: &mut World, slot: usize, destination: Vec3) {
     let bodies = world.resource::<Session>().robots[slot].bodies.clone();

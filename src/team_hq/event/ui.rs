@@ -380,7 +380,7 @@ pub fn bind(
             .insert("prize description".into(), done.prize.text.clone());
         state.root = Some(Arc::new(window));
     } else if let Some(run) = &event.run {
-        let Some(spec) = data.events.get(run.event) else {
+        let Some(spec) = data.events.of_run(run) else {
             return;
         };
         let window = match run.bench {
