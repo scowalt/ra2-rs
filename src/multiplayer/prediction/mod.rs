@@ -248,8 +248,9 @@ fn levels(w: &World) -> Vec<u8> {
     s.robots
         .iter()
         .find(|r| r.id as usize == net.local + 1)
-        .and_then(|r| r.document.as_ref())
-        .map(|r| {
+        .and_then(|r| Some((r.document.as_ref()?, r.rig.as_ref())))
+        .map(|(r, rig)| {
+            crate::gamepad::demand(r, rig);
             crate::editor::controls::samples(
                 r,
                 w.resource::<ButtonInput<KeyCode>>(),

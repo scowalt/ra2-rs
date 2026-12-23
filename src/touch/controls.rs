@@ -7,6 +7,7 @@
 use arena_core::robot::RobotDefinition;
 use arena_input::{Editor, HoldZone, Layout, Px, Role, Spec, Tracker, resolve, store};
 use bevy::prelude::*;
+use ra2_formats::bot_input::BotInput;
 use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 /// Who owns a finger that went down.
@@ -149,13 +150,10 @@ pub fn specs(robot: &RobotDefinition) -> Vec<Spec> {
     for (group, c) in order {
         let name = c.name.strip_prefix("Name: ").unwrap_or(&c.name).to_string();
         for (index, native) in c.keys.iter().enumerate() {
-            if native.first() != Some(&0) {
-                continue; // Non-keyboard devices are not supported by the simulation either.
-            }
-            let code = native
-                .get(native.len().saturating_sub(2))
-                .copied()
-                .unwrap_or(-1);
+            // Joystick slots read their pad directly and have no key a widget could press.
+            let Some(BotInput::Key(code)) = BotInput::parse(native) else {
+                continue;
+            };
             let Some(key) = super::keys::key_for(code) else {
                 continue;
             };
