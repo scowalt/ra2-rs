@@ -1055,6 +1055,7 @@ fn poll(
                         s.sound_events
                             .extend(events.into_iter().map(|(p, v)| (p, Vec3::from_array(v))));
                     }
+                    Notice::Strikes(strikes) => world::receive_strikes(&mut s, strikes),
                     Notice::Skin(skin) => net.skins.push(skin),
                     Notice::Pause(tick, paused) => {
                         net.pause_barrier_tick = tick;

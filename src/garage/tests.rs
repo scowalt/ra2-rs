@@ -1016,8 +1016,27 @@ fn garage_wall_impacts_damage_hp_but_resting_contacts_do_not() {
             .iter()
             .any(|n| n.age >= 0.15 && n.amount.round() > 0.);
     }
-    let damage = app.world().resource::<Garage>().damage.health.received;
+    let g = app.world().resource::<Garage>();
+    let damage = g.damage.health.received;
     println!("Wall impact actual HP lost {damage:.2}; number displayed={shown}");
+    // Every accepted impact is also described for the effects, on the struck body's surface.
+    assert!(!g.damage.strikes.is_empty());
+    let shell = g.damage.shell.as_ref().unwrap();
+    let (min, max) = shell.geometry.bounds;
+    let mut hull_marks = 0;
+    for strike in &g.damage.strikes {
+        assert!(strike.valid(), "{strike:?}");
+        if strike.component == 0 {
+            assert_eq!(strike.body, 0);
+            let outside = (min - strike.point).max(strike.point - max).max_element();
+            assert!(
+                outside < 0.35,
+                "not on the hull: {strike:?} {min:?} {max:?}"
+            );
+            hull_marks += usize::from(strike.mark.is_some());
+        }
+    }
+    assert!(hull_marks > 0, "no chassis strike: {:?}", g.damage.strikes);
     assert!(damage >= 5., "collision did not damage HP");
     assert!(shown);
     for _ in 0..360 {

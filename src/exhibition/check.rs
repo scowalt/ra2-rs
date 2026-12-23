@@ -25,6 +25,10 @@ struct Check {
     intro_step: usize,
     damage_step: usize,
     frozen: Vec<(Entity, Transform)>,
+    /// Strikes drawn before the arranged collision, and frames since its first new one.
+    impact: Option<(u64, usize)>,
+    /// Frames spent waiting for the dropped robot to strike sparks.
+    sparks: Option<usize>,
 }
 pub(crate) struct CheckPlugin;
 impl Plugin for CheckPlugin {
@@ -149,6 +153,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
             window,
         });
     }
+    watch_impact(world, &mut check);
     if check.stage == 0 && std::env::var_os("RA2_CHECK_MODES_ONLY").is_some() {
         check.stage = 35;
         check.mode_case = std::env::var("RA2_CHECK_START")
@@ -456,6 +461,8 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 }
             }
             check.received = world.resource::<Session>().robots[1].damage.health.received;
+            let strikes = world.resource::<crate::effects::Effects>().report().strikes;
+            check.impact = Some((strikes, 0));
         }
         10 if std::env::var_os("RA2_CHECK_DAMAGE_MESSAGES_ONLY").is_some() => {
             world.resource_mut::<Navigation>().page = Page::Pause;
@@ -464,6 +471,19 @@ fn run(world: &mut World, mut check: Local<Check>) {
         }
         10..=14 => {}
         15 => {
+            let effects = world.resource::<crate::effects::Effects>().report();
+            assert!(
+                check.impact.is_some_and(|(_, frames)| frames > 30),
+                "The collision produced no effects: {effects:?}"
+            );
+            assert!(
+                effects.marks > 0,
+                "No chassis mark after a collision: {effects:?}"
+            );
+            info!(
+                "PASS: a real collision drew particles and chassis marks; worst effects frame {:.3} ms, {effects:?}",
+                effects.worst_ms
+            );
             let session = world.resource::<Session>();
             for r in &session.robots {
                 info!(
@@ -550,6 +570,15 @@ fn run(world: &mut World, mut check: Local<Check>) {
             assert_eq!(world.resource::<Navigation>().page, Page::Results);
             expect_reminder(world, false);
             shot(world, "results");
+            let effects = world.resource::<crate::effects::Effects>().report();
+            assert!(
+                effects.shrapnel > 0 && effects.smoke > 0,
+                "The wreck throws no shrapnel or smoke: {effects:?}"
+            );
+            info!(
+                "PASS: the wreck smokes on the results page; worst effects frame {:.3} ms",
+                effects.worst_ms
+            );
             check.release = Some(click(world, "continue button"));
         }
         18 => {
@@ -609,8 +638,29 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 "Native saw zone did not raise the saw: {}",
                 check.rise
             );
-            shot(world, "hazards");
-            check.watch = None;
+            match check.sparks {
+                None => {
+                    shot(world, "hazards");
+                    check.watch = None;
+                    drop_upside_down(world, 0);
+                    check.sparks = Some(0);
+                    return;
+                }
+                Some(waited) => {
+                    let effects = world.resource::<crate::effects::Effects>().report();
+                    if effects.sparks < 8 {
+                        assert!(
+                            waited < 40,
+                            "Metal on the floor struck no sparks: {effects:?}"
+                        );
+                        check.sparks = Some(waited + 1);
+                        // Look again on the next frame.
+                        check.frames = 11;
+                        return;
+                    }
+                    shot(world, "effects-sparks");
+                }
+            }
             world.resource_mut::<Navigation>().page = Page::Main;
         }
         34 => {
@@ -747,6 +797,30 @@ fn hit_both(world: &mut World) {
             .damage
             .pending
             .push((0, 25., point, None));
+    }
+}
+
+/// Screenshots the arranged collision while its sparks and debris are in the air.
+fn watch_impact(world: &mut World, check: &mut Check) {
+    let Some((before, frames)) = &mut check.impact else {
+        return;
+    };
+    let effects = world.resource::<crate::effects::Effects>().report();
+    if effects.strikes == *before {
+        return;
+    }
+    *frames += 1;
+    match *frames {
+        4 => {
+            // Wheels are rubber, so a ram may throw debris without sparks.
+            assert!(
+                effects.sparks + effects.shrapnel > 0,
+                "No particles from a real collision: {effects:?}"
+            );
+            shot(world, "effects-impact");
+        }
+        20 => shot(world, "effects-debris"),
+        _ => {}
     }
 }
 
@@ -1035,6 +1109,22 @@ fn arena_cameras(world: &mut World, check: &mut Check, key: &str) -> bool {
     function_key(world, *next, ButtonState::Pressed);
     check.camera_step += 1;
     false
+}
+
+/// Lands the hull and its parts, not the tyres, on the arena floor.
+fn drop_upside_down(world: &mut World, slot: usize) {
+    let bodies = world.resource::<Session>().robots[slot].bodies.clone();
+    let origin = world.get::<Transform>(bodies[0]).unwrap().translation;
+    let turn = Quat::from_rotation_z(std::f32::consts::PI);
+    for body in bodies {
+        let mut pose = world.get_mut::<Transform>(body).unwrap();
+        pose.translation = origin + Vec3::Y * 1.2 + turn * (pose.translation - origin);
+        pose.rotation = turn * pose.rotation;
+        *world.get_mut::<Velocity>(body).unwrap() = Velocity {
+            linear: Vec3::new(3., -7., 0.),
+            angular: Vec3::ZERO,
+        };
+    }
 }
 fn move_robot(world: &mut World, slot: usize, destination: Vec3) {
     let bodies = world.resource::<Session>().robots[slot].bodies.clone();

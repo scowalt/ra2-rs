@@ -33,6 +33,7 @@ pub enum Notice {
     Frame(Frame),
     Skin(Skin),
     Sounds(Vec<(String, [f32; 3])>),
+    Strikes(Vec<(u8, Strike)>),
     Pause(u64, bool),
     Chat(String, String),
     /// A player other than this one is gone; the roster that follows has the new state.
@@ -57,6 +58,7 @@ pub enum Request {
     Wiring(Wiring),
     ReturnLobby,
     Sounds(u64, Vec<(String, [f32; 3])>),
+    Strikes(u64, Vec<(u8, Strike)>),
     Pause(u64, bool),
     Chat(String),
     Leave,
@@ -517,6 +519,12 @@ impl Node {
                 }
                 self.broadcast(Control::Sounds { epoch, events })?;
             }
+            Request::Strikes(epoch, strikes) => {
+                if self.local != HOST {
+                    return Err(Error::Unauthorized);
+                }
+                self.broadcast(Control::Strikes { epoch, strikes })?;
+            }
             Request::ReturnLobby => {
                 if self.local != HOST || self.stage != Stage::Playing {
                     return Err(Error::Unauthorized);
@@ -704,6 +712,11 @@ impl Node {
                 Control::Sounds { epoch, events } => {
                     if epoch == self.epoch {
                         self.notices.push_back(Notice::Sounds(events));
+                    }
+                }
+                Control::Strikes { epoch, strikes } => {
+                    if epoch == self.epoch {
+                        self.notices.push_back(Notice::Strikes(strikes));
                     }
                 }
                 Control::Skin(s) => {
@@ -1065,5 +1078,49 @@ impl Node {
             return Err(Error::Limit);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_guest_takes_strikes_only_for_its_own_epoch_and_only_the_host_sends_them() {
+        let settings = Settings {
+            name: "Strikes".into(),
+            arena: "box".into(),
+            mode: 0,
+            minutes: 5,
+            hazards: false,
+            weight: None,
+        };
+        let mut guest = Node::new(PeerId(1), settings).unwrap();
+        guest.epoch = 3;
+        let strike = Strike {
+            component: 0,
+            body: 0,
+            point: Default::default(),
+            outward: [0., 1., 0.].into(),
+            hp: 5.,
+            sparks: true,
+            debris: arena_core::effects::Debris::Metal,
+            mark: None,
+            broke: false,
+        };
+        let strikes = |epoch| Control::Strikes {
+            epoch,
+            strikes: vec![(0, strike)],
+        };
+        guest.control(HOST, strikes(2)).unwrap();
+        assert!(guest.notices.is_empty());
+        guest.control(HOST, strikes(3)).unwrap();
+        assert!(
+            matches!(guest.notices.pop_front(), Some(Notice::Strikes(s)) if s == [(0, strike)])
+        );
+        assert!(guest.control(PeerId(2), strikes(3)).is_err());
+        assert!(matches!(
+            guest.request(Request::Strikes(3, vec![(0, strike)])),
+            Err(Error::Unauthorized)
+        ));
     }
 }

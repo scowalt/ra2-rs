@@ -26,4 +26,5 @@ rand = "0.10"
 netdev = "=0.47.0"
 
 [dev-dependencies]
+arena-core = { path = "../arena-core" }
 blake3 = "=1.8.7"

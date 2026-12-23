@@ -365,7 +365,7 @@ pub(crate) fn forces(
     let client = battle.as_ref().is_some_and(|s| s.network && !s.authority);
     let mut pushes = Pushes::default();
     // (victim, component, HP, point, attacker)
-    let mut burns: Vec<(u32, usize, f32, Vec3, Entity)> = vec![];
+    let mut burns: Vec<(u32, usize, f32, Vec3, Entity, Vec3)> = vec![];
     let mut reaches = vec![];
     for robot in instances(&host, battle.as_deref())
         .filter(|r| r.running && !r.devices.is_empty() && !(client && r.id > 0))
@@ -444,7 +444,7 @@ pub(crate) fn forces(
                     }
                     for ((id, component), (rays, point)) in hits {
                         let hp = FLAME_DAMAGE * output * rays as f32 / FLAME_RAYS as f32;
-                        burns.push((id, component, hp, point, robot.bodies[0]));
+                        burns.push((id, component, hp, point, robot.bodies[0], axis));
                     }
                     reaches.push((robot.id, index, reach));
                 }
@@ -577,12 +577,17 @@ pub(crate) fn forces(
                 0.
             };
         }
-        for &(id, component, hp, point, source) in &burns {
+        for &(id, component, hp, point, source, direction) in &burns {
             if id == robot.id {
                 robot
                     .damage
                     .pending
                     .push((component, hp, point, Some(source)));
+                if component == 0
+                    && let Some(Ok(pose)) = robot.bodies.first().map(|e| poses.get(*e))
+                {
+                    robot.damage.scorch(pose, point, direction);
+                }
             }
         }
         for &(id, index, reach) in &reaches {

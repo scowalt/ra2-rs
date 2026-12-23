@@ -360,6 +360,7 @@ dependencies = [
 name = "arena-net-io"
 version = "0.1.0"
 dependencies = [
+ "arena-core",
  "arena-net",
  "bevy_app",
  "bevy_ecs",
