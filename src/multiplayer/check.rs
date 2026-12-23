@@ -547,7 +547,7 @@ fn inspect(world: &mut World) {
     }
     h.wait += 1;
     let drawn = world.resource::<crate::effects::Effects>().report().strikes;
-    if h.wait < 16 && !(h.stage == 130 && drawn > h.drawn) {
+    if h.wait < 16 && !(h.stage == 301 && drawn > h.drawn) {
         world.insert_non_send(h);
         return;
     }
@@ -956,17 +956,17 @@ fn inspect(world: &mut World) {
                 }
             }
             h.drawn = drawn;
-            h.stage = 130;
+            h.stage = 301;
         }
-        130 => {
+        301 => {
             if drawn == h.drawn {
                 world.insert_non_send(h);
                 return;
             }
-            h.stage = 131;
+            h.stage = 302;
             // The next inspection, 16 frames on, sees the debris clear of the hulls.
         }
-        131 => {
+        302 => {
             let effects = world.resource::<crate::effects::Effects>().report();
             assert!(
                 effects.sparks + effects.shrapnel > 0 && effects.marks > 0,
@@ -1060,9 +1060,9 @@ fn inspect(world: &mut World) {
                 .press(KeyCode::KeyW);
             world.resource_mut::<Multiplayer>().diagnostics = true;
             shot(world, &h, "client-battle");
-            h.stage = 132;
+            h.stage = 303;
         }
-        132 => {
+        303 => {
             let effects = world.resource::<crate::effects::Effects>().report();
             assert!(
                 effects.strikes > h.drawn && effects.marks > 0,
