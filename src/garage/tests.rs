@@ -2995,6 +2995,12 @@ fn the_stick_leads_with_the_front_that_the_workshop_arrow_shows() {
         "it enters facing its opponent"
     );
     assert_eq!(map.levels(1., 0.), [(17, 1.)], "W is its own Forward key");
+
+    let mut sideways = robot.clone();
+    sideways.heading = std::f32::consts::FRAC_PI_2;
+    let rig = garage.rig.as_ref().unwrap();
+    let mut map = crate::touch::DriveMap::new(&sideways, rig).expect("it still drives");
+    assert!(!map.levels(1., 0.).is_empty());
 }
 
 #[test]

@@ -34,7 +34,13 @@ pub(super) struct Reversed {
 impl DriveMap {
     /// `None` when no key moves the robot (no wheels or no keyboard binding).
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Option<Self> {
-        let analysis = WiringAnalysis::new(robot, rig);
+        // An arrow set across the wheels names a side that nothing can drive towards.
+        let front = if WiringAnalysis::new(robot, rig).drives() {
+            robot.front()
+        } else {
+            0.
+        };
+        let analysis = WiringAnalysis::facing(robot, rig, front);
         let steering = analysis.has_steering();
         let mut probe = AiControls::new(analysis.clone());
         let mut used: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -81,7 +87,7 @@ impl DriveMap {
             ai: probe,
             slots,
             steering,
-            front: robot.front(),
+            front,
             reversed_arrows: Reversed::default(),
         };
         // Only correct an unambiguous pair. Tank controls and mixed-key

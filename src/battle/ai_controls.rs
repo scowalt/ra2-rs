@@ -198,11 +198,16 @@ impl WiringAnalysis {
     pub fn usable_nose(robot: &RobotDefinition, rig: &Rig, nose: f32) -> f32 {
         let backwards = nose.cos() < -0.99;
         let own = Self::facing(robot, rig, 0.0);
-        if !backwards && !(own.wheels.is_empty() && own.hovers.is_empty()) {
+        if !backwards && own.drives() {
             0.0
         } else {
             nose
         }
+    }
+
+    /// Whether a wheel or a hovercraft engine can move the robot along its front.
+    pub fn drives(&self) -> bool {
+        !(self.wheels.is_empty() && self.hovers.is_empty())
     }
 
     /// Car-like chassis: turning needs the wheels to roll.
