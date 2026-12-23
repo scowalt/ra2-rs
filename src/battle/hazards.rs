@@ -553,7 +553,7 @@ mod tests {
         damage::{BodyParts, Solid},
         surface::Shell,
     };
-    use arena_core::{Face, Model, Object};
+    use arena_core::{Face, Model, Object, effects::Mark};
 
     /// A 2 m square skin at y = 0.25 and a box that is both the trap zone and the hull.
     fn model() -> Model {
