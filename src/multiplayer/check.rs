@@ -493,9 +493,9 @@ fn inspect(world: &mut World) {
             assert!(state.dialogs.is_empty(), "Refresh opened a modal");
             let rows = &state.cells["server listbox"];
             assert_eq!(rows[0].label, "Axle's Lobby");
-            assert_eq!(rows[4].label, "Rivet's Lobby");
-            if let Some(progress) = rows.get(8) {
-                assert_eq!(rows.len(), 9);
+            assert_eq!(rows[5].label, "Rivet's Lobby");
+            if let Some(progress) = rows.get(10) {
+                assert_eq!(rows.len(), 11);
                 assert!(progress.key.is_empty());
                 if h.search_labels.last() != Some(&progress.label) {
                     h.search_labels.push(progress.label.clone());
@@ -506,8 +506,8 @@ fn inspect(world: &mut World) {
                 world.insert_non_send(h);
                 return;
             }
-            assert_eq!(rows.len(), 8);
-            for row in rows.chunks_exact(4) {
+            assert_eq!(rows.len(), 10);
+            for row in rows.chunks_exact(5) {
                 assert_eq!(row[0].label, Settings::lobby_name(&row[1].label));
                 assert_eq!(
                     row[3].label,
@@ -827,6 +827,7 @@ fn inspect(world: &mut World) {
                 .press(KeyCode::KeyW);
             world.resource_mut::<Multiplayer>().diagnostics = true;
             shot(world, &h, "client-battle");
+            tap(world, KeyCode::F1, None);
             h.stage = 13;
         }
         13 => {
@@ -834,6 +835,12 @@ fn inspect(world: &mut World) {
             assert!(
                 stats.steps > 20 && stats.pending > 0,
                 "Client did not predict unacknowledged inputs"
+            );
+            assert!(
+                world
+                    .resource::<crate::controls_reminder::ControlsReminder>()
+                    .is_open(),
+                "F1 did not open the controls reminder over a network match"
             );
             let e = world.resource::<battle::Session>().robots[1].bodies[0];
             assert!(

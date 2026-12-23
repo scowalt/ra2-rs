@@ -324,6 +324,15 @@ enum Fate {
 mod tests {
     use super::*;
 
+    fn direct<const N: usize>(
+        left: [(usize, f32); N],
+    ) -> std::collections::BTreeMap<usize, arena_core::repair::PartWear> {
+        left.map(|(component, left)| {
+            let internal = 0.;
+            (component, arena_core::repair::PartWear { left, internal })
+        })
+        .into()
+    }
     fn ai() -> Vec<(usize, usize)> {
         (0..15).map(|team| (team, team % 3)).collect()
     }
@@ -517,7 +526,7 @@ mod tests {
         let mut run = run(2, 4, 5);
         assert!(run.repair(1).is_err());
         run.finish_match(win());
-        run.wear.parts = [(0, 0.75), (1, 0.), (4, 0.25)].into();
+        run.wear.parts = direct([(0, 0.75), (1, 0.), (4, 0.25)]);
         run.repair(1).unwrap();
         assert_eq!(run.bench, Some(600));
         let before = run.clone();
@@ -529,7 +538,7 @@ mod tests {
         assert_eq!(run, before);
         run.repair(0).unwrap();
         assert_eq!(run.bench, Some(300));
-        assert_eq!(run.wear.parts, [(4, 0.25)].into());
+        assert_eq!(run.wear.parts, direct([(4, 0.25)]));
         run.forfeit();
         assert_eq!(run.bench, None);
     }

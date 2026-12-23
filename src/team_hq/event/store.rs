@@ -2,7 +2,7 @@
 use super::run::{Entrant, EventRun, FIELD, Round, Stage, Tally, round_points};
 use arena_core::{
     Vec3,
-    repair::{BENCH_SECONDS, Wear},
+    repair::{BENCH_SECONDS, PartWear, Wear},
 };
 use std::path::{Path, PathBuf};
 
@@ -64,8 +64,8 @@ pub fn encode(run: &EventRun) -> String {
     if let Some(seconds) = run.bench {
         text += &format!("bench {seconds}\n");
     }
-    for (component, left) in &run.wear.parts {
-        text += &format!("part {component} {left}\n");
+    for (component, part) in &run.wear.parts {
+        text += &format!("part {component} {} {}\n", part.left, part.internal);
     }
     for (vertex, p) in &run.wear.dents {
         text += &format!("dent {vertex} {} {} {}\n", p.x, p.y, p.z);
@@ -87,7 +87,7 @@ pub fn encode(run: &EventRun) -> String {
     text
 }
 
-/// The numbers of an optional damage line, such as `part 3 0.25`.
+/// The numbers of an optional damage line, such as `part 3 0.25 0`.
 fn damage_line<const N: usize>(line: &str) -> Result<(usize, [f32; N]), String> {
     let invalid = "Invalid damage in the saved event";
     let mut numbers = line.split(' ').skip(1);
@@ -156,8 +156,8 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
                 continue;
             }
             Some("part") => {
-                let (component, [left]) = damage_line(line)?;
-                wear.parts.insert(component, left);
+                let (component, [left, internal]) = damage_line(line)?;
+                wear.parts.insert(component, PartWear { left, internal });
                 continue;
             }
             Some("dent") => {
@@ -242,11 +242,10 @@ fn validate(run: &EventRun) -> Result<(), String> {
     if run
         .bench
         .is_some_and(|seconds| !between_rounds || seconds > BENCH_SECONDS)
-        || run
-            .wear
-            .parts
-            .values()
-            .any(|left| !(0. ..1.).contains(left))
+        || run.wear.parts.values().any(|part| {
+            let share = 0. ..=1.;
+            !share.contains(&part.left) || !share.contains(&part.internal)
+        })
     {
         return Err("The saved event does not describe a valid repair bench".into());
     }
@@ -348,7 +347,9 @@ mod tests {
             seconds: 87.25,
         });
         run.wear = Wear {
-            parts: [(0, 1. / 3.), (2, 0.), (11, 0.999_999_9)].into(),
+            parts: [(0, 1. / 3., 0.), (2, 0., 0.25), (11, 0.999_999_9, 1.)]
+                .map(|(component, left, internal)| (component, PartWear { left, internal }))
+                .into(),
             dents: [
                 (0, Vec3::new(-0.1, 1e-7, 0.333_333_34)),
                 (941, Vec3::new(2.5, -0., 7.)),
@@ -372,7 +373,11 @@ mod tests {
             kills: 0,
             seconds: 1.,
         });
-        run.wear.parts.insert(3, 0.5);
+        let half = PartWear {
+            left: 0.5,
+            internal: 0.,
+        };
+        run.wear.parts.insert(3, half);
         run.wear.dents.insert(4, Vec3::ONE);
         let text = encode(&run);
         assert!(decode(&text).is_ok());
@@ -382,11 +387,12 @@ mod tests {
             ("bench 1800", "bench 1800 1"),
             ("bench 1800", "bench"),
             ("in_match 0", "in_match 1"),
-            ("part 3 0.5", "part 3 1"),
-            ("part 3 0.5", "part 3 -0.5"),
-            ("part 3 0.5", "part 3 NaN"),
-            ("part 3 0.5", "part 3"),
-            ("part 3 0.5", "part x 0.5"),
+            ("part 3 0.5 0", "part 3 1.5 0"),
+            ("part 3 0.5 0", "part 3 -0.5 0"),
+            ("part 3 0.5 0", "part 3 0.5 -1"),
+            ("part 3 0.5 0", "part 3 NaN 0"),
+            ("part 3 0.5 0", "part 3 0.5"),
+            ("part 3 0.5 0", "part x 0.5 0"),
             ("dent 4 1 1 1", "dent 4 1 1"),
             ("dent 4 1 1 1", "dent 4 1 inf 1"),
         ] {

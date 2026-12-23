@@ -84,6 +84,7 @@ pub(crate) fn robot(
         .filter(|&i| !garage.damage.health.parts[i].attached)
         .collect();
     let mut empty_bodies = BTreeSet::new();
+    garage.damage.internals = ra2_formats::health::internals(robot, &assembly, &models);
     garage.damage.shell = Some(super::surface::Shell::new(&models[0].model)?);
     garage.damage.supplies = definitions
         .iter()

@@ -9,12 +9,26 @@ pub const BENCH_SECONDS: u32 = 30 * 60;
 /// this time, as in the original (`0x4d671b`). See docs/COMPETITION_EVENTS.md.
 pub const FULL_REPAIR_SECONDS: u32 = 20 * 60;
 
+/// Shares of a part's full HP. The two are apart because only direct hits can break a part off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartWear {
+    /// Left after direct hits. A part breaks off its mount when this reaches zero.
+    pub left: f32,
+    /// Lost to chassis hits nearby.
+    pub internal: f32,
+}
+impl PartWear {
+    pub fn destroyed(&self) -> bool {
+        self.left <= 0.
+    }
+}
+
 /// Everything here is damage: an undamaged robot has an empty `Wear`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wear {
-    /// Share of its HP each damaged component has left. A part breaks off its mount when it
-    /// reaches zero, so zero means knocked off (the chassis, component 0, has no mount).
-    pub parts: BTreeMap<usize, f32>,
+    /// The damaged components. A destroyed one was knocked off, except the chassis, component 0,
+    /// which has no mount.
+    pub parts: BTreeMap<usize, PartWear>,
     /// Chassis skin vertices that were pushed away from the design, by index.
     pub dents: BTreeMap<usize, Vec3>,
 }
@@ -32,9 +46,12 @@ impl Wear {
             parts: health
                 .parts
                 .iter()
-                .map(|part| part.fraction())
+                .map(|part| PartWear {
+                    left: part.current / part.maximum,
+                    internal: part.internal / part.maximum,
+                })
                 .enumerate()
-                .filter(|&(_, left)| left < 1.)
+                .filter(|(_, part)| part.left < 1. || part.internal > 0.)
                 .collect(),
             dents,
         }
@@ -46,10 +63,13 @@ impl Wear {
         let mut repairs: Vec<_> = self
             .parts
             .iter()
-            .map(|(&component, &left)| Repair {
-                component,
-                seconds: ((FULL_REPAIR_SECONDS as f32 * (1. - left)).round() as u32).max(1),
-                knocked_off: component > 0 && left <= 0.,
+            .map(|(&component, part)| {
+                let lost = (1. - part.left + part.internal).min(1.);
+                Repair {
+                    component,
+                    seconds: ((FULL_REPAIR_SECONDS as f32 * lost).round() as u32).max(1),
+                    knocked_off: component > 0 && part.destroyed(),
+                }
             })
             .collect();
         repairs.sort_by_key(|repair| !repair.knocked_off);
@@ -64,9 +84,10 @@ impl Wear {
     /// Takes the damage out of fresh health and disconnects what was knocked off. Returns the
     /// mounts that are broken.
     pub fn apply(&self, health: &mut Health, robot: &RobotDefinition) -> Vec<usize> {
-        for (&component, &left) in &self.parts {
+        for (&component, wear) in &self.parts {
             if let Some(part) = health.parts.get_mut(component) {
-                part.current = part.maximum * left;
+                part.current = part.maximum * wear.left;
+                part.internal = part.maximum * wear.internal;
             }
         }
         let broken: Vec<_> = self
@@ -163,6 +184,32 @@ mod tests {
             next.parts.iter().map(|p| p.current).collect::<Vec<_>>(),
             [400., 400., 300., 0., 400.]
         );
+    }
+
+    #[test]
+    fn a_part_worn_out_by_chassis_hits_takes_the_full_time_but_stays_mounted() {
+        let design = robot(&[0, 1]);
+        let mut worn = health(3);
+        worn.apply(1, 100., Vec3::ZERO);
+        worn.parts[1].internal = 400.;
+        worn.parts[2].internal = 100.;
+        let mut wear = Wear::new(&worn, BTreeMap::new());
+        assert_eq!(
+            wear.repairs()
+                .into_iter()
+                .map(|r| (r.component, r.seconds, r.knocked_off))
+                .collect::<Vec<_>>(),
+            [(1, 1200, false), (2, 300, false)]
+        );
+        let mut next = health(3);
+        assert!(wear.apply(&mut next, &design).is_empty());
+        for (part, was) in next.parts.iter().zip(&worn.parts) {
+            assert!(part.attached);
+            assert_eq!((part.current, part.internal), (was.current, was.internal));
+        }
+        wear.repair(1);
+        wear.repair(2);
+        assert_eq!(wear, Wear::default());
     }
 
     #[test]

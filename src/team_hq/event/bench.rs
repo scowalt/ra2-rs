@@ -141,7 +141,7 @@ pub fn view(
             let mut wear = run.wear.clone();
             // Picking a part shows where it belongs, also when it was knocked off.
             if event.selected.is_some() {
-                wear.parts.retain(|_, left| *left > 0.);
+                wear.parts.retain(|_, part| !part.destroyed());
             }
             (event.team, run.slot, wear)
         });
@@ -592,6 +592,9 @@ mod tests {
         let [lost, repaired] = wheels[..2] else {
             unreachable!()
         };
+        let battery = (0..design.components.len())
+            .find(|&i| design.components[i].class == "Battery")
+            .unwrap();
         let whole = mass(&mut app);
         let hull = app
             .world()
@@ -601,6 +604,8 @@ mod tests {
         let mut session = app.world_mut().resource_mut::<Session>();
         let damage = &mut session.robots[0].damage;
         let quarter = damage.health.parts[0].maximum * 0.25;
+        // Chassis hits wore the battery out. It still sits on its mount.
+        damage.health.parts[battery].internal = damage.health.parts[battery].maximum;
         damage.pending.extend([
             (lost, 1e6, hull),
             (repaired, 1e6, hull),
@@ -629,7 +634,12 @@ mod tests {
                 .into_iter()
                 .map(|r| (r.component, r.seconds, r.knocked_off))
                 .collect::<Vec<_>>(),
-            [(lost, 1200, true), (repaired, 1200, true), (0, 300, false)]
+            [
+                (lost, 1200, true),
+                (repaired, 1200, true),
+                (0, 300, false),
+                (battery, 1200, false)
+            ]
         );
         let catalog = app.world().resource::<Catalog>();
         assert_eq!(part_name(&design, catalog, 0), "Chassis");
@@ -655,6 +665,8 @@ mod tests {
         assert_eq!(health.parts[0].fraction(), 0.75);
         assert_eq!(health.parts[repaired].fraction(), 1.);
         assert!(health.operational(repaired) && !health.operational(lost));
+        assert!(health.operational(battery));
+        assert_eq!(health.parts[battery].fraction(), 0.);
         assert_eq!(robot.damage.detached_roots, [lost]);
         assert!(
             robot.damage.fragments.is_empty(),
@@ -712,8 +724,8 @@ mod tests {
             (run.stage, run.bench),
             (Stage::Round { round: 2 }, Some(1800))
         );
-        assert_eq!(run.wear.parts[&lost], 0.);
-        assert!(run.wear.parts[&0] <= 0.75);
+        assert!(run.wear.parts[&lost].destroyed());
+        assert!(run.wear.parts[&0].left <= 0.75);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

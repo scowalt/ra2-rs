@@ -77,9 +77,10 @@ These rules are ours:
 * Leaving the game does not give time back. The unpatched original did, by
   [Korium9's FAQ](https://gamefaqs.gamespot.com/pc/589525-robot-arena-design-and-destroy/faqs/36292).
 
-`Wear` in `arena_core::repair` holds the damage: the share of HP left per damaged component, and the
-chassis vertices that were dented. A part breaks off exactly when its HP reaches zero, so what is
-missing follows from the HP. `gameplay::spawn` applies it when a match starts.
+`Wear` in `arena_core::repair` holds the damage: the share of HP each damaged component has left
+after direct hits, the share it lost to [chassis hits](NATIVE_INTERNAL_DAMAGE_AUDIT.md), and the
+chassis vertices that were dented. Both shares count toward the repair time. A part breaks off
+exactly when direct hits take all its HP, so what is missing follows from the HP. `gameplay::spawn` applies it when a match starts.
 
 ## Results window
 
@@ -170,7 +171,7 @@ Damage is stored in optional lines before the bracket, so files from earlier ver
 | Line | Meaning |
 | --- | --- |
 | `bench 600` | the bench is open with 600 seconds left |
-| `part 3 0.25` | component 3 has 25% of its HP left; 0 means knocked off |
+| `part 3 0.25 0.1` | direct hits left component 3 with 25% of its HP (0 means knocked off), and chassis hits took another 10% |
 | `dent 41 0.1 0.2 0.3` | where chassis vertex 41 was pushed to |
 
 The file is written after the match, after each repair and when the bench closes.

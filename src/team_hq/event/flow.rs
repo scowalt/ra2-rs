@@ -650,6 +650,15 @@ pub(super) mod tests {
         assert!(!store::path(&sandbox.0, 0).exists());
     }
 
+    fn direct<const N: usize>(
+        left: [(usize, f32); N],
+    ) -> std::collections::BTreeMap<usize, arena_core::repair::PartWear> {
+        left.map(|(component, left)| {
+            let internal = 0.;
+            (component, arena_core::repair::PartWear { left, internal })
+        })
+        .into()
+    }
     fn fight(event: &mut Event, hq: &Headquarters, winner: Option<usize>, left: &[f32]) -> Session {
         let run = event.run.as_mut().unwrap();
         run.begin_match().unwrap();
@@ -689,7 +698,7 @@ pub(super) mod tests {
         let mut event = restart(&mut hq);
         let run = event.run.as_ref().unwrap();
         assert_eq!(run.bench, Some(1800));
-        assert_eq!(run.wear.parts, [(0, 0.5), (1, 0.), (3, 0.25)].into());
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (1, 0.), (3, 0.25)]));
 
         event.selected = Some(1);
         repair(&mut hq, &data, &mut event).unwrap();
@@ -703,14 +712,14 @@ pub(super) mod tests {
         let mut event = restart(&mut hq);
         let run = event.run.as_ref().unwrap();
         assert_eq!((run.bench, run.in_match), (None, false));
-        assert_eq!(run.wear.parts, [(0, 0.5), (3, 0.25)].into());
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
 
         // A drawn round is replayed with the damage the robot entered it with.
         let session = fight(&mut event, &hq, None, &[0.1, 0., 0., 0.]);
         capture(&mut hq, &data, &mut event, &session).unwrap();
         let run = restart(&mut hq).run.unwrap();
         assert_eq!((run.stage, run.bench), (Stage::Round { round: 1 }, None));
-        assert_eq!(run.wear.parts, [(0, 0.5), (3, 0.25)].into());
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
     }
 
     #[test]
