@@ -1,11 +1,9 @@
 //! What an impact looks like. The host reports each accepted impact once as a [`Strike`];
 //! every machine turns the same strike into the same sparks, shrapnel and chassis mark.
 //! Nothing here changes HP, scoring or physics.
-use crate::{Vec3, health::ContactMaterial};
+use crate::{Vec3, commentary::HEAVY_HIT, health::ContactMaterial};
 use serde::{Deserialize, Serialize};
 
-/// Hits at or above this HP play the original `critical_hit.wav` and throw shrapnel.
-pub const CRITICAL_HP: f32 = 35.;
 /// Below this HP a hit leaves no chassis mark, as it leaves no dent.
 pub const MARK_HP: f32 = 1.;
 /// Strikes one robot can queue, or one network message can carry, before the oldest are dropped.
@@ -77,7 +75,7 @@ impl Strike {
     }
     /// Particle counts for a full-detail scene.
     pub fn burst(&self) -> Burst {
-        let critical = self.hp >= CRITICAL_HP;
+        let critical = self.hp >= HEAVY_HIT;
         Burst {
             sparks: if self.sparks {
                 (4. * self.hp.max(0.).sqrt()).round().clamp(2., 48.) as usize
@@ -146,8 +144,8 @@ mod tests {
     }
     #[test]
     fn shrapnel_needs_a_critical_hit_or_a_break() {
-        assert_eq!(strike(CRITICAL_HP - 0.1).burst().shrapnel, 0);
-        assert!(strike(CRITICAL_HP).burst().shrapnel > 0);
+        assert_eq!(strike(HEAVY_HIT - 0.1).burst().shrapnel, 0);
+        assert!(strike(HEAVY_HIT).burst().shrapnel > 0);
         let broke = Strike {
             broke: true,
             ..strike(2.)

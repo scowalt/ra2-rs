@@ -2,8 +2,9 @@
 //! later dents without repainting or re-uploading the robot's own textures.
 use super::art::Sprite;
 use arena_core::{
+    commentary::HEAVY_HIT,
     damage::{DentMesh, SurfaceHit},
-    effects::{CRITICAL_HP, Mark, Strike},
+    effects::{Mark, Strike},
 };
 use bevy::prelude::{Vec2, Vec3};
 use std::collections::VecDeque;
@@ -96,7 +97,7 @@ impl Marks {
         let sprite = match mark {
             Mark::Batter if second => Sprite::Batter2,
             Mark::Batter => Sprite::Batter1,
-            Mark::Slash if strike.hp >= CRITICAL_HP => Sprite::DoubleSlash,
+            Mark::Slash if strike.hp >= HEAVY_HIT => Sprite::DoubleSlash,
             Mark::Slash => Sprite::SingleSlash,
             Mark::Pierce if second => Sprite::Pierce2,
             Mark::Pierce => Sprite::Pierce1,
