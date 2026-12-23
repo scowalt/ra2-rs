@@ -76,6 +76,7 @@ fn device(
         outlet: frame.transform_point3(outlet),
         axis: frame.transform_vector3(Vec3::Z).normalize_or(Vec3::Z),
         up: frame.transform_vector3(Vec3::Y).normalize_or(Vec3::Y),
+        depth: (outlet.z - (min.z + max.z) * 0.5).max(0.),
         half_face: (high.y - low.y) * 0.5,
         electricity: (-number("elecmaxinoutrate")).max(0.),
         air: (-number("airmaxinoutrate")).max(0.),
@@ -517,6 +518,7 @@ mod tests {
         let cannon = |m: &Model| device(3, DeviceKind::Cannon, m, &d, Mat4::IDENTITY, 0).unwrap();
         let armed = cannon(&part(true));
         assert!(armed.outlet.abs_diff_eq(Vec3::new(0., 0.25, 0.9), 1e-5));
+        assert!((armed.depth - 0.6).abs() < 1e-5);
         let ball = armed.ball.unwrap();
         assert!((ball.radius - 0.1).abs() < 1e-5 && ball.mass == 25.);
         assert_eq!(

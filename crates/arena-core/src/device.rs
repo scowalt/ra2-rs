@@ -44,6 +44,9 @@ pub struct RigDevice {
     pub outlet: Vec3,
     pub axis: Vec3,
     pub up: Vec3,
+    /// From the middle of the part forward to its outlet. A cannon's ball waits in
+    /// front of the solid barrel, so the outlet itself can be behind a wall.
+    pub depth: f32,
     /// Half the height of the front face along `up`. The stock magnet's pole plate is
     /// almost as tall as a robot.
     pub half_face: f32,
@@ -245,6 +248,7 @@ mod tests {
             outlet: Vec3::ZERO,
             axis: Vec3::Z,
             up: Vec3::Y,
+            depth: 0.,
             half_face: 0.,
             electricity: 0.,
             air: 100.,

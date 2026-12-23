@@ -568,6 +568,53 @@ fn point_blank_cannon_shot_still_hurts() {
     assert!(damage > 20., "{damage}");
 }
 
+#[test]
+#[ignore = "requires original parts, robots and garage (RA2_GAME_DIR)"]
+fn a_cannon_against_a_wall_does_not_shoot_through_it() {
+    // The ball waits 0.19 m in front of the solid barrel, so a barrel that touches a
+    // wall has the resting ball inside or behind it.
+    for behind in [-0.1, 0.05, 0.17] {
+        let (robot_, cannon) = armed(TARGET, "Components\\cannon1.txt");
+        let mut app = garage_with(robot_);
+        run(&mut app, SECOND);
+        let g = app.world().resource::<Garage>();
+        let device = g.rig.as_ref().unwrap().devices[0].clone();
+        let bodies = g.bodies.clone();
+        let ball = g.devices[0].ball.unwrap();
+        let pose = garage_root(&app).0;
+        let axis = pose.rotation * device.axis;
+        let middle = pose.transform_point(device.outlet) - axis * device.depth;
+        let wall = app
+            .world_mut()
+            .query::<(&Name, &Collider)>()
+            .iter(app.world())
+            .find(|(name, _)| name.as_str() == "Garage walls and floor")
+            .unwrap()
+            .1
+            .cast_ray(Vec3::ZERO, Quat::IDENTITY, middle, axis, 100., false)
+            .expect("the garage has walls");
+        for body in bodies {
+            let mut world = app.world_mut().entity_mut(body);
+            world.get_mut::<Transform>().unwrap().translation +=
+                axis * (wall - device.depth + behind);
+            *world.get_mut::<Velocity>().unwrap() = Velocity::zero();
+        }
+        drive_garage(&mut app, cannon, FIRE, 1);
+        assert!(app.world().resource::<Garage>().devices[0].flying());
+        let mut furthest = f32::MIN;
+        for _ in 0..SECOND {
+            app.update();
+            let at = app.world().get::<Transform>(ball).unwrap().translation;
+            furthest = furthest.max((at - middle).dot(axis) - wall);
+        }
+        println!(
+            "CANNON AT WALL {behind}: ball's centre came within {:.3} m",
+            -furthest
+        );
+        assert!(furthest < 0., "the ball passed the wall by {furthest}");
+    }
+}
+
 fn hover_app(center: bool) -> (App, usize) {
     let (robot, engine) = hover_robot(&catalog(), center);
     let mut app = garage_with(robot);

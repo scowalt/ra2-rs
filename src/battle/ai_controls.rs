@@ -880,6 +880,7 @@ mod tests {
                     outlet: Vec3::ZERO,
                     axis: Vec3::Z,
                     up: Vec3::Y,
+                    depth: 0.,
                     half_face: 0.,
                     electricity: 0.,
                     air: 20.,

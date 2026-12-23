@@ -139,6 +139,12 @@ pub(crate) fn fire(
         With<RobotBody>,
     >,
     mut impulses: Query<&mut ExternalImpulse>,
+    contexts: Query<(
+        &RapierContextSimulation,
+        &RapierContextColliders,
+        &RapierRigidBodySet,
+    )>,
+    robots: Query<(), With<RobotOwner>>,
 ) {
     let client = battle.as_ref().is_some_and(|s| s.network && !s.authority);
     let dt = crate::STEP as f32;
@@ -150,6 +156,7 @@ pub(crate) fn fire(
             rig: Some(rig),
             devices,
             bodies: owned,
+            context,
             ..
         } = robot
         else {
@@ -181,6 +188,30 @@ pub(crate) fn fire(
                 if let Some((mut at, mut motion, mut gravity, mut properties)) =
                     device.ball.and_then(|e| balls.get_mut(e).ok())
                 {
+                    // A barrel against a wall has its muzzle behind that wall.
+                    let middle = muzzle - axis * spec.depth;
+                    let free = contexts
+                        .get(*context)
+                        .ok()
+                        .and_then(|(sim, colliders, rigids)| {
+                            let predicate = |e, _: &bevy_rapier3d::rapier::geometry::Collider| {
+                                !robots.contains(e)
+                            };
+                            RapierQueryPipeline::new_scoped(
+                                &sim.broad_phase,
+                                colliders,
+                                rigids,
+                                &QueryFilter::default()
+                                    .exclude_sensors()
+                                    .predicate(&predicate),
+                                sim.query_dispatcher(),
+                                |world| {
+                                    world.cast_ray(middle, axis, spec.depth + ball.radius, true)
+                                },
+                            )
+                        })
+                        .map_or(spec.depth, |(_, wall)| (wall - ball.radius).max(0.));
+                    let muzzle = middle + axis * free;
                     *at = Transform::from_translation(muzzle);
                     // Physics updates this only after the step. Damage reads it now,
                     // and a kilometre of lever arm would make the ball weightless.
