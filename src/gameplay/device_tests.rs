@@ -539,6 +539,70 @@ fn worn_parts_work_at_half_output_and_waste_no_air_per_shot() {
 
 #[test]
 #[ignore = "requires original parts, robots and garage (RA2_GAME_DIR)"]
+fn parts_lost_in_an_earlier_event_round_stay_dead() {
+    let (robot_, cannon) = armed("AI/Team13/Bot2.bot", "Components\\cannon1.txt");
+    let zone = robot_
+        .components
+        .iter()
+        .position(|c| c.class == "SmartZone")
+        .unwrap();
+    let mut app = garage_with(robot_);
+    run(&mut app, 2);
+    // Carry the losses into a new spawn, as the next round does.
+    app.world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut garage: ResMut<Garage>,
+                  catalog: Res<Catalog>,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>,
+                  mut images: ResMut<Assets<Image>>| {
+                for part in [cannon, zone] {
+                    garage.damage.health.parts[part].current = 0.;
+                }
+                let document = garage.document.clone().unwrap();
+                garage.wear = garage.worn();
+                garage.clear(&mut commands);
+                spawn::robot(
+                    &mut commands,
+                    &mut garage,
+                    &document,
+                    &catalog,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                )
+                .unwrap();
+                garage.active = true;
+                garage.running = true;
+            },
+        )
+        .unwrap();
+    let position = garage_root(&app).0.translation;
+    let context = app.world().resource::<Garage>().context;
+    app.world_mut().spawn((
+        RigidBody::Dynamic,
+        Collider::ball(3.),
+        GravityScale(0.),
+        CollisionGroups::new(Group::NONE, Group::NONE),
+        Transform::from_translation(position),
+        RapierContextEntityLink(context),
+    ));
+    drive_garage(&mut app, cannon, FIRE, SECOND);
+    let garage = app.world().resource::<Garage>();
+    assert!(
+        garage.damage.fragments.is_empty(),
+        "a ball without a cannon"
+    );
+    let device = &garage.devices[0];
+    assert!(device.ball.is_none() && !device.state.shot && device.shots == 0);
+    assert_eq!(device.shown, 0.);
+    assert!(!garage.zones[0].occupied, "a lost zone still reacts");
+    assert!(garage_root(&app).0.is_finite());
+}
+
+#[test]
+#[ignore = "requires original parts, robots and garage (RA2_GAME_DIR)"]
 fn point_blank_cannon_shot_still_hurts() {
     let (robot_, cannon) = armed(TARGET, "Components\\cannon1.txt");
     let mut app = duel(robot_, test_assets::robot(TARGET), 3.);

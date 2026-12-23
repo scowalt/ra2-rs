@@ -77,7 +77,11 @@ pub(crate) fn spawn(
             materials,
             images,
         );
-        let Some(ball) = spec.ball else {
+        // A cannon lost in an earlier event round has no ball either.
+        let Some(ball) = spec
+            .ball
+            .filter(|_| garage.damage.health.operational(spec.component))
+        else {
             continue;
         };
         let entity = commands

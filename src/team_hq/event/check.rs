@@ -317,7 +317,7 @@ fn win_damaged() -> Action {
         let damage = &mut s.robots[0].damage;
         for (part, share) in [(lost, 2.), (worn, 0.5), (0, 0.25)] {
             let amount = damage.health.parts[part].maximum * share;
-            damage.pending.push((part, amount, hull + Vec3::Y));
+            damage.pending.push((part, amount, hull + Vec3::Y, None));
         }
     })
 }
