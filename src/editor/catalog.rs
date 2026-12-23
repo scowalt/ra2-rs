@@ -1,5 +1,5 @@
 use crate::legacy_ui::assets::{LegacyAssets, decode_image};
-use arena_core::Model;
+use arena_core::{Model, device::DeviceKind};
 use bevy::prelude::*;
 use ra2_formats::{
     ModelImporters,
@@ -39,6 +39,11 @@ impl ComponentAsset {
 
     pub fn mounts_under_floor(&self) -> bool {
         self.definition.value("dir").eq_ignore_ascii_case("caster")
+            || self.device() == Some(DeviceKind::Hovercraft)
+    }
+
+    pub fn device(&self) -> Option<DeviceKind> {
+        DeviceKind::of(self.definition.value("base"))
     }
 
     pub fn name(&self) -> &str {
