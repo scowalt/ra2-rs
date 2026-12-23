@@ -546,3 +546,137 @@ pub(crate) fn animate(
         }
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gameplay::{
+        damage::{BodyParts, Solid},
+        surface::Shell,
+    };
+    use arena_core::{Face, Model, Object};
+
+    /// A 2 m square skin at y = 0.25 and a box that is both the trap zone and the hull.
+    fn model() -> Model {
+        let corner = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let object = |name: &str, vertices: Vec<Vec3>, faces| Object {
+            name: name.into(),
+            visible: true,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices,
+            faces,
+            material: 0,
+            uv_channels: Default::default(),
+        };
+        let face = |vertices| Face {
+            vertices,
+            material: 0,
+            uv: [[0.; 2]; 3],
+            normals: [Vec3::Y; 3],
+        };
+        Model {
+            objects: vec![
+                object(
+                    "zone",
+                    vec![corner(-5., -5., -5.), corner(5., 5., 5.)],
+                    vec![],
+                ),
+                object(
+                    "skin",
+                    vec![
+                        corner(-1., 0.25, -1.),
+                        corner(1., 0.25, -1.),
+                        corner(1., 0.25, 1.),
+                        corner(-1., 0.25, 1.),
+                    ],
+                    vec![face([0, 2, 1]), face([0, 3, 2])],
+                ),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn strikes_after_a_second_in(kind: Kind) -> Vec<Strike> {
+        let mut app = App::new();
+        app.add_systems(Update, tick);
+        let body = app.world_mut().spawn(Transform::default()).id();
+        let context = app.world_mut().spawn_empty().id();
+        let model = model();
+        let mut robot = RobotInstance::new(1, context, Default::default());
+        robot.running = true;
+        robot.bodies = vec![body];
+        robot.damage.shell = Some(Shell::new(&model).unwrap());
+        robot.damage.bodies = vec![BodyParts {
+            solids: vec![Solid {
+                component: 0,
+                tool: false,
+                profile: Default::default(),
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                collider: Collider::cuboid(1., 0.25, 1.),
+            }],
+            ..Default::default()
+        }];
+        let trap = Trap::new(
+            Hazard {
+                key: "trap".into(),
+                kind,
+                joints: vec![],
+                zones: vec![],
+                buttons: vec![],
+                power: 0.,
+                delay: 0.,
+                speed: 0.,
+                location: Vec3::new(0., 0., -2.),
+                velocity: Vec3::Z * 4.,
+                ray_offset: 0.,
+            },
+            vec![],
+            vec![Zone::from_object(&model, "zone").unwrap()],
+            vec![],
+            Vec3::ZERO,
+            String::new(),
+            0,
+        );
+        app.insert_resource(Session {
+            robots: vec![robot],
+            hazards_runtime: vec![trap],
+            phase: Phase::Playing,
+            context,
+            ..Default::default()
+        });
+        for _ in 0..120 {
+            app.update();
+        }
+        app.world().resource::<Session>().robots[0]
+            .damage
+            .strikes
+            .clone()
+    }
+
+    #[test]
+    fn flames_scorch_the_side_they_lick_and_electricity_sparks_across_the_roof() {
+        let flames = strikes_after_a_second_in(Kind::Flame);
+        assert!(!flames.is_empty());
+        for s in &flames {
+            assert!(
+                s.valid() && !s.sparks && s.mark == Some(Mark::Fire),
+                "{s:?}"
+            );
+            assert!(
+                (s.point.z + 1.).abs() < 1e-3 && s.outward.z < -0.99,
+                "{s:?}"
+            );
+        }
+        let zaps = strikes_after_a_second_in(Kind::Electricity);
+        assert!(zaps.len() >= 3);
+        for s in &zaps {
+            assert!(s.valid() && s.sparks && s.mark.is_none(), "{s:?}");
+            assert!(
+                (s.point.y - 0.25).abs() < 1e-6 && s.outward == Vec3::Y,
+                "{s:?}"
+            );
+        }
+        assert_ne!(zaps[0].point, zaps[1].point);
+    }
+}
