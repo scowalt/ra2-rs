@@ -138,9 +138,11 @@ impl Pixels {
             return;
         }
         let clip = rect.intersect(clip).intersect(self.bounds());
-        let mut y = rect.min.y;
+        // Whole-pixel tiles: at a fractional origin each seam would leave a line unpainted.
+        let origin = rect.min.floor();
+        let mut y = origin.y;
         while y < clip.max.y {
-            let mut x = rect.min.x;
+            let mut x = origin.x;
             while x < clip.max.x {
                 self.image(
                     source,
@@ -235,5 +237,18 @@ mod tests {
             assert!(opaque(at, 2) && opaque(at, 11) && opaque(2, at) && opaque(11, at));
         }
         assert!(!opaque(7, 7));
+    }
+    #[test]
+    fn tiles_at_a_fractional_origin_leave_no_gap_at_their_seams() {
+        let mut pixels = Pixels::blank(16, 16);
+        let mut tile = Pixels::blank(4, 4);
+        tile.rgba.fill(255);
+        let rect = Rect::from_corners(Vec2::new(1.2, 1.2), Vec2::new(14., 14.));
+        pixels.tiled(&tile, rect, [1.; 4], true, pixels.bounds());
+        for y in 2..14 {
+            for x in 2..14 {
+                assert_eq!(pixels.rgba[(y * 16 + x) * 4 + 3], 255, "{x},{y}");
+            }
+        }
     }
 }

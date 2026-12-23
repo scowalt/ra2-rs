@@ -12,7 +12,7 @@ use crate::{
     frontend::{Navigation, Page},
     team_hq::{Dialog, Headquarters, data::NativeData, robot_path},
 };
-use arena_core::match_rules::Mode;
+use arena_core::{match_rules::Mode, robot::RobotDefinition};
 use bevy::prelude::*;
 use ra2_formats::teams::Team;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,8 @@ pub struct Event {
     pub forfeiting: bool,
     pub unsaved: bool,
     pub help: bool,
+    /// The component picked on the repair bench.
+    pub selected: Option<usize>,
     pub message: Option<String>,
     pub revision: u64,
     /// The round the announcer has already opened since the bracket was entered.
@@ -104,10 +106,14 @@ pub fn active_run(root: &Path, team: usize, record: &Team, catalogue: usize) -> 
     offered.then_some(run)
 }
 
-pub fn robot_name(root: &Path, team: usize, slot: usize) -> String {
+pub fn robot(root: &Path, team: usize, slot: usize) -> Result<RobotDefinition, String> {
     std::fs::read(robot_path(root, team, slot))
-        .ok()
-        .and_then(|bytes| ra2_formats::bot::decode(&bytes).ok())
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| ra2_formats::bot::decode(&bytes))
+}
+
+pub fn robot_name(root: &Path, team: usize, slot: usize) -> String {
+    robot(root, team, slot)
         .map(|robot| robot.name)
         .unwrap_or_default()
 }
@@ -184,9 +190,7 @@ pub fn enter(
     if !calendar.contains(&(id, Availability::Open)) {
         return Err("This event is not on your schedule".into());
     }
-    let robot = std::fs::read(robot_path(&hq.root, team, hq.slot))
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| ra2_formats::bot::decode(&bytes))?;
+    let robot = robot(&hq.root, team, hq.slot)?;
     let ai = ai_bots(data, &session.library, &hq.root, robot.weight_class)?;
     let run = EventRun::start(id, hq.slot, spec.bots, spec.rounds, &ai, seed())?;
     let mut db = hq.teams.clone();
@@ -385,6 +389,7 @@ pub fn play(
     };
     let run = event.run.as_mut().ok_or("No event is in progress")?;
     run.begin_match()?;
+    let wear = run.wear.clone();
     if let Err(error) = store::save(&hq.root, team, run) {
         run.in_match = false;
         return Err(error);
@@ -398,6 +403,7 @@ pub fn play(
     session.arena = arena;
     session.mode = mode;
     session.selected = selected;
+    session.wear = wear;
     session.minutes = EVENT_MINUTES;
     session.weight = None;
     session.hazards = true;
@@ -446,7 +452,32 @@ pub fn capture(
         return Ok(());
     };
     run.finish_match(finish_match(session));
+    // A drawn round is replayed as if it never happened, so only a won one leaves its damage.
+    if run.bench.is_some()
+        && let Some(robot) = session.robots.iter().find(|robot| robot.id == 1)
+    {
+        run.wear = robot.worn();
+    }
     event.touch();
+    save_or_settle(hq, data, event)
+}
+
+/// The result reaches the sidecar at once, so leaving the game never gives time back.
+pub fn repair(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Result<(), String> {
+    let component = event.selected.ok_or("Select a part to repair")?;
+    let run = event.run.as_mut().ok_or("No event is in progress")?;
+    run.repair(component)?;
+    event.selected = None;
+    save_or_settle(hq, data, event)
+}
+
+pub fn finish_repairs(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    event: &mut Event,
+) -> Result<(), String> {
+    event.selected = None;
+    event.run.as_mut().ok_or("No event is in progress")?.bench = None;
     save_or_settle(hq, data, event)
 }
 
@@ -534,16 +565,18 @@ pub(super) mod tests {
         }
     }
 
-    fn events(count: usize, rounds: usize, bots: usize) -> Vec<EventSpec> {
+    fn events_text(count: usize, rounds: usize, bots: usize) -> String {
         let prizes: String = (0..=rounds)
             .map(|won| format!("m.gmf\n{won}/{rounds}\n"))
             .collect();
-        let text: String = (0..count)
+        (0..count)
             .map(|id| format!(
                 "{id}\nEvent {id}\n<text font fg_mcn14>About</text>\n{rounds}\n{prizes}UI\\t.tga\nUI\\e.bmp\nBox\nArenas\\box\\b.bmp\n{bots}\n1\n0\n"
             ))
-            .collect();
-        spec::parse(text.as_bytes()).unwrap()
+            .collect()
+    }
+    fn events(count: usize, rounds: usize, bots: usize) -> Vec<EventSpec> {
+        spec::parse(events_text(count, rounds, bots).as_bytes()).unwrap()
     }
     pub fn data(count: usize) -> NativeData {
         NativeData {
@@ -627,6 +660,114 @@ pub(super) mod tests {
         assert_eq!(season.prizes.len(), 1);
         assert_eq!(sandbox.hq(9).teams.records[0].robot_in_event(), None);
         assert!(!store::path(&sandbox.0, 0).exists());
+    }
+
+    fn direct<const N: usize>(
+        left: [(usize, f32); N],
+    ) -> std::collections::BTreeMap<usize, arena_core::repair::PartWear> {
+        left.map(|(component, left)| {
+            let internal = 0.;
+            (component, arena_core::repair::PartWear { left, internal })
+        })
+        .into()
+    }
+    fn fight(event: &mut Event, hq: &Headquarters, winner: Option<usize>, left: &[f32]) -> Session {
+        let run = event.run.as_mut().unwrap();
+        run.begin_match().unwrap();
+        store::save(&hq.root, 0, run).unwrap();
+        let mut robot =
+            crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, Default::default());
+        robot.damage.health.parts = left
+            .iter()
+            .map(|share| {
+                let mut part = arena_core::health::PartHealth::new(400., true);
+                part.current *= share;
+                part
+            })
+            .collect();
+        Session {
+            phase: Phase::Finished(winner),
+            robots: vec![robot],
+            ..default()
+        }
+    }
+
+    #[test]
+    fn damage_and_the_repair_clock_survive_leaving_the_game_at_every_step() {
+        let sandbox = Sandbox::new("repairs");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        let restart = |hq: &mut Headquarters| {
+            let mut event = Event::default();
+            event.show(0, hq.active_event(0).unwrap());
+            arrive(hq, &data, &mut event, false).unwrap();
+            event
+        };
+
+        let session = fight(&mut event, &hq, Some(0), &[0.5, 0., 1., 0.25]);
+        capture(&mut hq, &data, &mut event, &session).unwrap();
+        let mut event = restart(&mut hq);
+        let run = event.run.as_ref().unwrap();
+        assert_eq!(run.bench, Some(1800));
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (1, 0.), (3, 0.25)]));
+
+        event.selected = Some(1);
+        repair(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(event.selected, None);
+        let mut event = restart(&mut hq);
+        assert_eq!(event.run.as_ref().unwrap().bench, Some(600));
+
+        event.selected = Some(3);
+        assert!(repair(&mut hq, &data, &mut event).is_err());
+        finish_repairs(&mut hq, &data, &mut event).unwrap();
+        let mut event = restart(&mut hq);
+        let run = event.run.as_ref().unwrap();
+        assert_eq!((run.bench, run.in_match), (None, false));
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
+
+        // A drawn round is replayed with the damage the robot entered it with.
+        let session = fight(&mut event, &hq, None, &[0.1, 0., 0., 0.]);
+        capture(&mut hq, &data, &mut event, &session).unwrap();
+        let run = restart(&mut hq).run.unwrap();
+        assert_eq!((run.stage, run.bench), (Stage::Round { round: 1 }, None));
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
+    }
+
+    #[test]
+    fn a_robot_cannot_be_rebuilt_in_the_workshop_during_its_event() {
+        let sandbox = Sandbox::new("workshop");
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        assert!(hq.ensure_robot_free().is_err());
+        let settings = crate::settings::EngineSettings::default();
+        let mut nav = nav();
+        let opened = hq.activate(
+            "workshop button",
+            "",
+            &mut crate::legacy_ui::State::default(),
+            &mut crate::editor::Editor::default(),
+            &mut nav,
+            &mut crate::frontend::Draft(settings.clone()),
+            &settings,
+        );
+        assert!(opened.is_err_and(|e| e.contains("competition event")));
+        assert_eq!(nav.page, Page::TeamHQ);
+
+        // A multiplayer room opens the same file in the workshop, so saving is refused as well.
+        std::fs::write(sandbox.0.join("Events.txt"), events_text(9, 2, 4)).unwrap();
+        let save = |slot| {
+            crate::editor::controls::save(
+                &mut crate::editor::Editor::default(),
+                &robot_path(&sandbox.0, 0, slot),
+            )
+            .unwrap_err()
+        };
+        assert!(save(0).contains("competition event"));
+        assert!(save(1).contains("chassis"));
+        event.run.as_mut().unwrap().forfeit();
+        save_or_settle(&mut hq, &data(9), &mut event).unwrap();
+        assert!(save(0).contains("chassis"));
     }
 
     #[test]

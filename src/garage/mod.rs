@@ -80,7 +80,7 @@ impl Plugin for GaragePlugin {
         );
     }
 }
-fn setup(
+pub(crate) fn setup(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     config: Res<crate::config::Config>,

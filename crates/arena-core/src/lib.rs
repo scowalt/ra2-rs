@@ -6,6 +6,7 @@ pub mod commentary;
 pub mod damage;
 pub mod editor;
 pub mod mechanism;
+pub mod repair;
 pub mod robot;
 use std::collections::BTreeMap;
 

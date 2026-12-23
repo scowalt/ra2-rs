@@ -48,6 +48,45 @@ executable never plays them.
 
 Rounds won pick the prize: the event lists `rounds + 1` prizes, the last for winning the event.
 
+## Repairs between rounds
+
+The player's robot keeps its damage for the whole event. Winning any round but the last opens the
+original repair bench (`repairs.gib`, `team_hq/event/bench.rs`) before the bracket. The bench
+shows the damaged robot, a clock and the damaged parts with the time each repair takes. Drag to
+turn the robot, and use the wheel to zoom. **Repair Item** fixes the selected part and spends its
+time. **Finished** closes the bench until the next win, and unspent time is lost.
+
+The original's executable gives these rules:
+
+| Rule | Original code |
+| --- | --- |
+| The clock starts at 30 minutes and only repairs spend it. | `0x4d5e11`, `0x4d6f7b` |
+| A repair takes 20 minutes times the lost HP divided by the full HP. A part at 75% takes 5 minutes. | `0x4d671b` to `0x4d676c` |
+| A repair restores all the HP and is refused when the clock shows less time than it takes. | `0x4d6f1b`, `0x4d6f3d` |
+| A part that broke off comes first in the list, with the `damage.tga` icon. Parts that came off together with it are not listed: they return with it. | `0x4d6521`, `0x45f631`, `0x45f736` |
+| A part that broke off stays off the robot in the next round until it is repaired. | `0x4dd3c3` to `0x4dd422` |
+| Repairing the chassis also removes its dents. | `0x4d6e78` |
+| Selecting a part makes the rest of the robot 80% transparent and shows the part where it belongs. | `0x4d5e62`, `0x4d6b20` |
+
+The addresses are from `RA2CF.exe` of a fan-made edition (SHA-256
+`1637233da9370366d09463bfc36f3648a94967c56dce8066d4df022bf582ad5e`), read by disassembly.
+
+These rules are ours:
+
+* The bench shows the robot with its parts missing until you select one. The original shows it
+  whole and transparent from the start.
+* A draw is replayed with the damage the robot started that round with.
+* Batteries and air tanks are full again for every match, and AI robots start every match undamaged.
+* The robot cannot be edited in the workshop during its event, also not from a multiplayer room,
+  because that would repair it for free. It could already not be replaced or scrapped.
+* Leaving the game does not give time back. The unpatched original did, by
+  [Korium9's FAQ](https://gamefaqs.gamespot.com/pc/589525-robot-arena-design-and-destroy/faqs/36292).
+
+`Wear` in `arena_core::repair` holds the damage: the share of HP each damaged component has left
+after direct hits, the share it lost to [chassis hits](NATIVE_INTERNAL_DAMAGE_AUDIT.md), and the
+chassis vertices that were dented. Both shares count toward the repair time. A part breaks off
+exactly when direct hits take all its HP, so what is missing follows from the HP. `gameplay::spawn` applies it when a match starts.
+
 ## Results window
 
 The results window (`event_winner.gib`) stands in front of the original `event_results` arena with
@@ -131,6 +170,16 @@ The run in progress lives in `Teams/Team{id}/Event.txt`, a versioned text file
 (`team_hq/event/store.rs`). While it exists the team's `Robot In Event:` holds the robot's slot, and
 that robot cannot be scrapped or replaced. A sidecar whose slot does not match `Robot In Event:` is
 stale and ignored.
+
+Damage is stored in optional lines before the bracket, so files from earlier versions still load:
+
+| Line | Meaning |
+| --- | --- |
+| `bench 600` | the bench is open with 600 seconds left |
+| `part 3 0.25 0.1` | direct hits left component 3 with 25% of its HP (0 means knocked off), and chassis hits took another 10% |
+| `dent 41 0.1 0.2 0.3` | where chassis vertex 41 was pushed to |
+
+The file is written after the match, after each repair and when the bench closes.
 
 When a run ends, the team record in Teams.txt changes (`team_hq/event/settle.rs`):
 

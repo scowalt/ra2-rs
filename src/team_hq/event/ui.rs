@@ -1,5 +1,6 @@
 //! Event bracket and results screens, bound onto the original event_bracket and event_winner windows.
 use super::{
+    bench,
     bracket::{self, Tone},
     flow::{self, Event},
     run::Entrant,
@@ -157,6 +158,8 @@ pub fn input(
                 return_to_hq(&mut hq, &mut event, &mut nav);
                 Ok(())
             }
+            "repair button" => flow::repair(&mut hq, &data, &mut event),
+            "finished button" => flow::finish_repairs(&mut hq, &data, &mut event),
             "later button" => {
                 let left = flow::leave(&mut hq, &data, &mut event);
                 if left.is_ok() && event.finished.is_none() {
@@ -178,7 +181,12 @@ pub fn input(
                 }
                 flow::save_or_settle(&mut hq, &data, &mut event)
             }
-            _ => Ok(()),
+            _ => {
+                if let Some(component) = name.strip_prefix("repair:") {
+                    event.selected = component.parse().ok();
+                }
+                Ok(())
+            }
         };
         if let Err(error) = result {
             event.message = Some(error);
@@ -329,6 +337,7 @@ pub fn bind(
     session: Res<Session>,
     nav: Res<Navigation>,
     data: Option<Res<NativeData>>,
+    catalog: Res<crate::editor::catalog::Catalog>,
     assets: Res<LegacyAssets>,
     mut state: ResMut<State>,
     mut last: Local<Option<(Page, u64, u64)>>,
@@ -379,7 +388,13 @@ pub fn bind(
         let Some(spec) = data.events.of_run(run) else {
             return;
         };
-        let Some(mut window) = widget(&assets, "teamhq/event_bracket.gib") else {
+        let window = match run.bench {
+            Some(remaining) => {
+                bench::window(&assets, &catalog, &hq, &event, run, remaining, &mut state)
+            }
+            None => widget(&assets, "teamhq/event_bracket.gib"),
+        };
+        let Some(mut window) = window else {
             return;
         };
         image(&mut window, "event graphic", &spec.preview);
@@ -404,12 +419,12 @@ pub fn bind(
         }
     }
     if event.help {
-        legacy_ui::widgets::help(
-            &mut state,
-            &assets,
-            "Event Help",
-            "help/help_eventbracket.gib",
-        );
+        let (title, page) = if event.run.as_ref().is_some_and(|run| run.bench.is_some()) {
+            ("Repairs Help", "help/help_repairs.gib")
+        } else {
+            ("Event Help", "help/help_eventbracket.gib")
+        };
+        legacy_ui::widgets::help(&mut state, &assets, title, page);
     }
     if event.forfeiting {
         dialog(

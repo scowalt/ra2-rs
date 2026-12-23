@@ -10,7 +10,7 @@ pub(crate) mod spawn;
 pub(crate) mod surface;
 pub(crate) mod tyres;
 use arena_core::mechanism::Command;
-use arena_core::{mechanism::*, robot::RobotDefinition};
+use arena_core::{mechanism::*, repair::Wear, robot::RobotDefinition};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 #[derive(Component)]
@@ -30,8 +30,12 @@ pub(crate) struct RobotInstance {
     pub active: bool,
     pub running: bool,
     pub damage: damage::State,
+    /// Damage from earlier matches; the robot spawns with it.
+    pub wear: Wear,
     /// Ground frame in the scene; spawning offsets the assembly bounds above it.
     pub placement: Option<Transform>,
+    /// The assembly's own frame in the scene, set by spawning.
+    pub origin: Mat4,
     pub group: Group,
     pub layer: usize,
 }
@@ -50,10 +54,20 @@ impl RobotInstance {
             active: false,
             running: false,
             damage: damage::State::default(),
+            wear: Wear::default(),
             placement: None,
+            origin: Mat4::IDENTITY,
             group: Group::GROUP_2,
             layer: 9,
         }
+    }
+    /// Everything this robot has suffered, including what it spawned with.
+    pub fn worn(&self) -> Wear {
+        let shell = self.damage.shell.as_ref();
+        Wear::new(
+            &self.damage.health,
+            shell.map(surface::Shell::dents).unwrap_or_default(),
+        )
     }
     pub fn clear(&mut self, commands: &mut Commands) {
         for e in self.damage.fragments.drain(..).chain(self.bodies.drain(..)) {

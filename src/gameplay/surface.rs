@@ -79,6 +79,30 @@ impl Shell {
         self.revision = revision;
         Ok(())
     }
+    /// Vertices pushed away from the design, for a robot that carries its dents to another match.
+    pub fn dents(&self) -> std::collections::BTreeMap<usize, Vec3> {
+        let g = &self.geometry;
+        (0..g.rest.len())
+            .filter(|&i| g.positions[i] != g.rest[i])
+            .map(|i| (i, g.positions[i]))
+            .collect()
+    }
+    pub fn restore_dents(
+        &mut self,
+        dents: &std::collections::BTreeMap<usize, Vec3>,
+        meshes: &mut Assets<Mesh>,
+    ) -> Result<(), String> {
+        if dents.is_empty() {
+            return Ok(());
+        }
+        let mut positions: Vec<_> = self.geometry.positions.iter().map(Vec3::to_array).collect();
+        for (&i, dent) in dents {
+            *positions
+                .get_mut(i)
+                .ok_or("The saved dents belong to another chassis")? = dent.to_array();
+        }
+        self.restore_positions(self.revision + 1, &positions, meshes)
+    }
     pub fn impact(
         &mut self,
         point: Vec3,
