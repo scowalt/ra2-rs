@@ -96,6 +96,15 @@ pub struct RobotDefinition {
 }
 
 impl RobotDefinition {
+    /// Yaw of the robot's front from its chassis's -Z side, where the Workshop's
+    /// heading arrow points. The robot enters the arena with that side forward.
+    pub fn front(&self) -> f32 {
+        if self.heading.is_finite() {
+            -self.heading
+        } else {
+            0.
+        }
+    }
     /// Whether any control reaches this component.
     pub fn wired(&self, component: usize) -> bool {
         self.bindings.iter().any(|b| b.component == component)

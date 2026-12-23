@@ -366,10 +366,10 @@ fn weapon_intent(
     (distance <= 2.5 && facing >= 0.35, distance <= 6.0)
 }
 
-/// Yaw of the combat-facing side from the chassis's own front, in radians.
+/// Yaw of the combat-facing side from the chassis's -Z side, in radians.
 /// Native bindings explicitly specify it for stock robots. For custom designs,
 /// infer front/back only from a clearly offset weapon; a central or sideways
-/// weapon leaves the editor's forward direction unchanged.
+/// weapon leaves the front at the Workshop's heading arrow.
 fn combat_nose(
     robot: &arena_core::robot::RobotDefinition,
     catalog: &crate::editor::catalog::Catalog,
@@ -380,7 +380,7 @@ fn combat_nose(
         return nose;
     }
     let Ok(frozen) = catalog.freeze(robot) else {
-        return 0.0;
+        return robot.front();
     };
     let mut sum = 0.0;
     let mut count = 0;
@@ -398,10 +398,13 @@ fn combat_nose(
             count += 1;
         }
     }
-    if count > 0 && sum / count as f32 > 0.12 {
+    let offset = if count > 0 { sum / count as f32 } else { 0.0 };
+    if offset > 0.12 {
         PI
-    } else {
+    } else if offset < -0.12 {
         0.0
+    } else {
+        robot.front()
     }
 }
 

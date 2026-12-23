@@ -60,19 +60,13 @@ impl WiringAnalysis {
     /// Analyze actual component bindings and rigid bodies. Invalid bindings and
     /// degenerate joint axes are ignored, as in the native control evaluator.
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Self {
-        Self::facing(robot, rig, 0.0)
+        Self::facing(robot, rig, robot.front())
     }
 
     /// As [`Self::new`], for a robot that drives and fights with another side of
-    /// its chassis in front: `nose` is that side's yaw from the chassis's front.
+    /// its chassis in front: `nose` is that side's yaw from the chassis's -Z side.
     pub fn facing(robot: &RobotDefinition, rig: &Rig, nose: f32) -> Self {
-        let heading = if robot.heading.is_finite() {
-            robot.heading
-        } else {
-            0.0
-        };
-        let rotation = arena_core::Quat::from_rotation_y(heading);
-        let forward = rotation * arena_core::Quat::from_rotation_y(nose) * Vec3::NEG_Z;
+        let forward = arena_core::Quat::from_rotation_y(nose) * Vec3::NEG_Z;
         let left = Vec3::Y.cross(forward);
         let mut wheels = Vec::new();
         let mut steering = Vec::new();
@@ -111,13 +105,13 @@ impl WiringAnalysis {
                 // Rolling without slip makes the centre velocity opposite to
                 // the contact point velocity ω × (-up): v = ω × up.
                 // The tyre solver uses the same axle × ground-normal direction.
-                let tangent = (rotation * joint.axis).cross(Vec3::Y).dot(forward);
+                let tangent = joint.axis.cross(Vec3::Y).dot(forward);
                 if tangent.is_finite() && tangent.abs() > 0.05 {
                     let position = rig
                         .bodies
                         .get(body)
                         .map_or(joint.anchor, |b| b.frame.w_axis.truncate());
-                    let side = (rotation * position).dot(left);
+                    let side = position.dot(left);
                     wheels.push(Wheel {
                         component: joint.component,
                         forward_sign: tangent.signum(),
@@ -203,7 +197,7 @@ impl WiringAnalysis {
     /// with one built sideways. Turn sideways only if nothing drives it otherwise.
     pub fn usable_nose(robot: &RobotDefinition, rig: &Rig, nose: f32) -> f32 {
         let backwards = nose.cos() < -0.99;
-        let own = Self::new(robot, rig);
+        let own = Self::facing(robot, rig, 0.0);
         if !backwards && !(own.wheels.is_empty() && own.hovers.is_empty()) {
             0.0
         } else {
@@ -690,9 +684,9 @@ mod tests {
         assert_eq!((out[1].drive, out[3].drive), (0.0, 0.0));
     }
     #[test]
-    fn heading_rotates_geometry_and_invalid_bindings_are_ignored() {
+    fn heading_picks_the_front_and_invalid_bindings_are_ignored() {
         let (mut r, rig) = fixture();
-        r.heading = std::f32::consts::FRAC_PI_2;
+        r.heading = PI;
         r.bindings.push(ControlBinding {
             component: 999,
             controller: [99, 99],
@@ -708,7 +702,7 @@ mod tests {
                 fire: false,
             }),
         );
-        assert_eq!((out[1].drive, out[3].drive), (-1.0, 1.0));
+        assert_eq!((out[1].drive, out[3].drive), (1.0, -1.0));
     }
     /// Run with RA2_GAME_DIR pointing at the original game data.
     #[test]
