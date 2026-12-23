@@ -79,12 +79,17 @@ pub(crate) struct State {
     pub supplies: Vec<Supply>,
     /// Parts bolted to the chassis, which share the damage of nearby chassis hits.
     pub internals: Vec<arena_core::health::InternalPart>,
-    /// Other damage sources (hazards, scripted weapons) use the same HP path.
-    pub pending: Vec<(usize, f32, Vec3)>,
+    /// Other damage sources (hazards, flamethrowers) use the same HP path. The last
+    /// field is the attacker's root body; hazards have none and score for nobody.
+    pub pending: Vec<(usize, f32, Vec3, Option<Entity>)>,
     /// Credited attacker (PLACEHOLDER for recoil/environment), hit part, applied HP, position.
     pub impacts: Vec<(Entity, usize, f32, Vec3)>,
     pub bodies: Vec<BodyParts>,
+    /// Loose bodies owned by this robot: parked or flying cannonballs in device
+    /// order, then detached assemblies. The network identifies them by index.
     pub fragments: Vec<Entity>,
+    /// Plastic armour gives a magnet nothing to hold.
+    pub plastic_hull: bool,
     pub detached_roots: Vec<usize>,
     before: BTreeMap<Entity, ImpactBody>,
     touching: BTreeSet<(Entity, [i8; 3])>,
@@ -237,7 +242,13 @@ pub(crate) fn contacts(
         })
         .collect::<BTreeMap<_, _>>();
     let source_ids = instances(&host, battle.as_deref())
-        .flat_map(|r| r.bodies.iter().map(move |e| (*e, r.id)))
+        .flat_map(|r| {
+            r.bodies
+                .iter()
+                .copied()
+                .chain(r.devices.iter().filter_map(|d| d.ball))
+                .map(move |e| (e, r.id))
+        })
         .collect::<BTreeMap<_, _>>();
     let client = battle.as_ref().is_some_and(|s| s.network && !s.authority);
     for garage in instances_mut(&mut host, battle.as_deref_mut())
@@ -372,18 +383,21 @@ pub(crate) fn contacts(
             .and_then(|root| poses.get(*root).ok())
             .map(|(pose, _, _)| pose.to_matrix().inverse());
         let mut broken = vec![];
-        for (component, amount, point) in std::mem::take(&mut garage.damage.pending) {
+        for (component, amount, point, source) in std::mem::take(&mut garage.damage.pending) {
+            let attacker = source.and_then(|e| source_ids.get(&e).copied());
             if let Some(e) = garage
                 .damage
-                .hurt(component, amount, point, None, to_chassis)
+                .hurt(component, amount, point, attacker, to_chassis)
             {
                 if e.destroyed && component > 0 {
                     broken.push(component);
                 }
-                garage
-                    .damage
-                    .impacts
-                    .push((Entity::PLACEHOLDER, component, e.amount, point));
+                garage.damage.impacts.push((
+                    source.unwrap_or(Entity::PLACEHOLDER),
+                    component,
+                    e.amount,
+                    point,
+                ));
                 if component == 0
                     && let Some(root) = garage.bodies.first()
                     && let Ok((pose, _, _)) = poses.get(*root)

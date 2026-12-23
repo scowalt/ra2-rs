@@ -4,18 +4,22 @@ use bevy::time::TimeUpdateStrategy;
 use std::time::Duration;
 
 pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
+    let robot = crate::test_assets::robot(path);
+    (garage_with(robot.clone()), robot)
+}
+/// The same garage for a robot that a test has rebuilt or wired differently.
+pub(crate) fn garage_with(robot: RobotDefinition) -> App {
     let root = crate::test_assets::game_dir();
     let catalog = crate::editor::catalog::Catalog::load(
         &root,
         &mut legacy_ui::assets::LegacyAssets::default(),
     )
     .unwrap();
-    let robot = crate::test_assets::robot(path);
     let mut editor = Editor {
         mode: Mode::Test,
         ..Default::default()
     };
-    editor.document.load(robot.clone());
+    editor.document.load(robot);
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin));
     app.insert_resource(Time::<Fixed>::from_seconds(crate::STEP))
@@ -96,12 +100,19 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
     )
     .add_systems(
         FixedUpdate,
-        (drive::motors, damage::capture, tyres::contacts)
+        (
+            smart_zones::update,
+            drive::motors,
+            devices::fire,
+            damage::capture,
+            tyres::contacts,
+            devices::forces,
+        )
             .chain()
             .before(PhysicsSet::SyncBackend),
     )
     .add_systems(FixedUpdate, damage::contacts.after(PhysicsSet::Writeback));
-    (app, robot)
+    app
 }
 
 #[test]
@@ -1047,7 +1058,7 @@ fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
             .resource_mut::<Garage>()
             .damage
             .pending
-            .push((wheel, 100000., Vec3::ZERO));
+            .push((wheel, 100000., Vec3::ZERO, None));
         for _ in 0..10 {
             app.update();
         }
@@ -1124,7 +1135,7 @@ fn garage_broken_motor_drops_its_whole_branch_and_preserves_other_joints() {
         .resource_mut::<Garage>()
         .damage
         .pending
-        .push((root, 10000., Vec3::ZERO));
+        .push((root, 10000., Vec3::ZERO, None));
     app.update();
     {
         let fragment = app.world().resource::<Garage>().damage.fragments[0];

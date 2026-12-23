@@ -193,7 +193,12 @@ fn remove_selected(editor: &mut Editor) -> Result<(), String> {
     Ok(())
 }
 
-pub fn actions(class: &str) -> &'static [&'static str] {
+/// Typed as the robot's name, this reveals the experimental parts, as in the
+/// original workshop.
+const EXPERIMENTAL_NAME: &str = "cheatbot2";
+/// `kind` is the control being wired: 1 analog, 2 switch, 4 button. Both native
+/// flamethrower strings stay available, so existing wiring opens unchanged.
+pub fn actions(class: &str, kind: u32) -> &'static [&'static str] {
     match class {
         "SpinMotor" | "ServoMotor" => &[
             "None",
@@ -204,7 +209,10 @@ pub fn actions(class: &str) -> &'static [&'static str] {
         ],
         "ServoPiston" => &["None", "Extend", "Retract"],
         "BurstMotor" | "BurstPiston" | "Cannon" => &["None", "Fire"],
-        "Steering" => &["None", "Forward", "Backward", "Left", "Right"],
+        "Steering" | "Hovercraft" => &["None", "Forward", "Backward", "Left", "Right"],
+        "Flamethrower" if kind == 1 => &["None", "Fire", "Fire burst"],
+        "Flamethrower" => &["None", "Fire burst", "Fire"],
+        "Magnet" => &["None", "Activate", "Fire"],
         _ => &["None", "Activate"],
     }
 }
@@ -217,11 +225,21 @@ pub(super) fn begin_connection(editor: &mut Editor, index: usize) -> Result<(), 
         .ok_or("Select a controller from the grid first")?;
     if !matches!(
         part.class.as_str(),
-        "SpinMotor" | "ServoMotor" | "BurstMotor" | "BurstPiston" | "ServoPiston" | "Steering"
+        "SpinMotor"
+            | "ServoMotor"
+            | "BurstMotor"
+            | "BurstPiston"
+            | "ServoPiston"
+            | "Steering"
+            | "Flamethrower"
+            | "Cannon"
+            | "Hovercraft"
+            | "Magnet"
+            | "SmartZone"
     ) {
         return Err("This component has no controllable actions".into());
     }
-    let choices = actions(&part.class);
+    let choices = actions(&part.class, controller.kind);
     let mut maps = [0; 2];
     for binding in robot
         .bindings
@@ -594,7 +612,10 @@ fn dialog_ok(
                 .get(editor.selected_controller.ok_or("Select a control")?)
                 .ok_or("Missing controller")?
                 .clone();
-            let choices = actions(&editor.document.robot.components[index].class);
+            let choices = actions(
+                &editor.document.robot.components[index].class,
+                controller.kind,
+            );
             let maps = editor.binding_actions;
             editor.document.edit("Wire component", |robot| {
                 robot
@@ -1122,6 +1143,10 @@ fn activate(
                     view.placement_pick(point, *rect, editor, catalog)
                 } else {
                     view.pick(point, *rect, true)
+                        .or_else(|| {
+                            (editor.mode == Mode::Wiring)
+                                .then(|| view.pick_zone(&editor.document.robot, point, *rect))?
+                        })
                         .or_else(|| view.pick(point, *rect, false))
                 }
             {
@@ -1165,6 +1190,7 @@ fn value(editor: &mut Editor, name: &str, text: &str) -> Result<(), String> {
     match name {
         "bot name textbox" => {
             let name = text.to_string();
+            editor.experimental |= name.trim().eq_ignore_ascii_case(EXPERIMENTAL_NAME);
             editor.document.edit("Robot name", |r| {
                 r.name = name;
                 Ok(())
@@ -2333,6 +2359,112 @@ mod slot_tests {
             );
             std::fs::remove_file(path).unwrap();
         }
+    }
+    #[test]
+    fn devices_and_zones_can_be_wired_and_native_flame_actions_survive_editing() {
+        let mut editor = Editor::default();
+        for class in [
+            "Flamethrower",
+            "Cannon",
+            "Hovercraft",
+            "Magnet",
+            "SmartZone",
+            "Wheel",
+        ] {
+            editor.document.robot.components.push(RobotComponent {
+                parent: Some(0),
+                class: class.into(),
+                definition: String::new(),
+                parent_mount: 0,
+                own_mount: 0,
+                mounting: Default::default(),
+                settings: Default::default(),
+            });
+        }
+        let first = editor.document.robot.components.len() - 6;
+        for (i, kind) in [1, 4].into_iter().enumerate() {
+            editor.document.robot.controllers.push(Controller {
+                name: "Name: Fire".into(),
+                position: [i as i32, 0],
+                kind,
+                keys: vec![vec![0, 0, 57, 0]; if kind == 1 { 2 } else { 1 }],
+            });
+        }
+        let ui = legacy_ui::State::default();
+        let mut nav = Navigation {
+            page: Page::Workshop,
+            back: Page::TeamHQ,
+        };
+        let mut choose = |editor: &mut Editor, component: usize, control: usize| {
+            editor.selected_controller = Some(control);
+            begin_connection(editor, component).unwrap();
+            editor.binding_actions[0] = 1;
+            dialog_ok(editor, &ui, &Catalog::default(), &mut nav).unwrap();
+            let position = editor.document.robot.controllers[control].position;
+            editor
+                .document
+                .robot
+                .bindings
+                .iter()
+                .find(|b| b.component == component && b.controller == position)
+                .unwrap()
+                .action
+                .clone()
+        };
+        // The original writes one flamethrower action for analog controls and
+        // another for buttons.
+        assert_eq!(choose(&mut editor, first, 0), "Fire");
+        assert_eq!(choose(&mut editor, first, 1), "Fire burst");
+        assert_eq!(choose(&mut editor, first + 1, 1), "Fire");
+        assert_eq!(choose(&mut editor, first + 2, 0), "Forward");
+        assert_eq!(choose(&mut editor, first + 3, 1), "Activate");
+        assert_eq!(choose(&mut editor, first + 4, 1), "Activate");
+        editor.selected_controller = Some(1);
+        assert!(begin_connection(&mut editor, first + 5).is_err());
+        // Wiring from elsewhere opens and is saved back unchanged.
+        for binding in &mut editor.document.robot.bindings {
+            if binding.component == first {
+                binding.action = "Fire burst".into();
+            }
+        }
+        let saved = bindings(&editor);
+        for control in [0, 1] {
+            editor.selected_controller = Some(control);
+            begin_connection(&mut editor, first).unwrap();
+            dialog_ok(&mut editor, &ui, &Catalog::default(), &mut nav).unwrap();
+        }
+        assert_eq!(bindings(&editor), saved);
+    }
+    #[test]
+    fn the_cheat_name_reveals_experimental_parts_for_the_session() {
+        use super::super::catalog::ComponentAsset;
+        let asset = |hidden: &str| ComponentAsset {
+            key: format!("components/part{hidden}.txt"),
+            reference: String::new(),
+            definition: ra2_formats::components::ComponentDefinition::parse(&format!(
+                "type=mechanics\nhidden={hidden}"
+            )),
+            model: std::sync::Arc::new(Model::default()),
+            source: Default::default(),
+            preview: String::new(),
+        };
+        let catalog = Catalog {
+            components: ["", "0", "1", "2"]
+                .map(|h| (asset(h).key.clone(), asset(h)))
+                .into(),
+            ..Default::default()
+        };
+        let offered = |editor: &Editor| catalog.browse("mechanics", editor.experimental).len();
+        let mut editor = Editor::default();
+        assert_eq!(offered(&editor), 2);
+        assert_eq!(catalog.browser("mechanics").len(), 2);
+        value(&mut editor, "bot name textbox", "cheatbot").unwrap();
+        assert_eq!(offered(&editor), 2);
+        value(&mut editor, "bot name textbox", " CheatBot2").unwrap();
+        assert_eq!(offered(&editor), 3, "hidden = 1 stays hidden");
+        value(&mut editor, "bot name textbox", "Razer").unwrap();
+        assert_eq!(offered(&editor), 3);
+        assert_eq!(editor.document.robot.name, "Razer");
     }
     #[test]
     fn exporting_and_importing_designs_keep_team_slot_save_state() {

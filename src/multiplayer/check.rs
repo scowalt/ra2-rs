@@ -1153,7 +1153,7 @@ fn inspect(world: &mut World) {
             world.resource_mut::<battle::Session>().robots[1]
                 .damage
                 .pending
-                .push((0, 25., Vec3::ZERO));
+                .push((0, 25., Vec3::ZERO, None));
             h.stage = 8;
         }
         8 => {

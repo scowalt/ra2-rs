@@ -5,10 +5,12 @@ pub mod camera;
 pub mod chat;
 pub mod commentary;
 pub mod damage;
+pub mod device;
 pub mod editor;
 pub mod mechanism;
 pub mod repair;
 pub mod robot;
+pub mod smart_zone;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]

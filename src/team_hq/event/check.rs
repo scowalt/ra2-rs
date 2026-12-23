@@ -301,7 +301,7 @@ fn knock_out_opponents() -> Action {
     Arc::new(|w| {
         let mut s = w.resource_mut::<Session>();
         for robot in s.robots.iter_mut().skip(1) {
-            robot.damage.pending.push((0, 100_000., Vec3::ZERO));
+            robot.damage.pending.push((0, 100_000., Vec3::ZERO, None));
         }
     })
 }
@@ -317,7 +317,7 @@ fn win_damaged() -> Action {
         let damage = &mut s.robots[0].damage;
         for (part, share) in [(lost, 2.), (worn, 0.5), (0, 0.25)] {
             let amount = damage.health.parts[part].maximum * share;
-            damage.pending.push((part, amount, hull + Vec3::Y));
+            damage.pending.push((part, amount, hull + Vec3::Y, None));
         }
     })
 }
@@ -717,7 +717,10 @@ fn script() -> Vec<Step> {
         None,
         Arc::new(|w| {
             let mut s = w.resource_mut::<Session>();
-            s.robots[0].damage.pending.push((0, 100_000., Vec3::ZERO));
+            s.robots[0]
+                .damage
+                .pending
+                .push((0, 100_000., Vec3::ZERO, None));
         }),
     ));
     s.extend(look("19-match-lost"));

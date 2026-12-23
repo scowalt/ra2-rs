@@ -571,6 +571,20 @@ pub fn update(
                         [0.7, 0.7, 0.7],
                     );
                 }
+                if editor.mode == Mode::Wiring {
+                    let edges =
+                        super::zones::outlines(&editor.document.robot, &assembly, &view.models);
+                    if !edges.is_empty() {
+                        spawn_lines(
+                            &mut commands,
+                            &mut meshes,
+                            &mut materials,
+                            root,
+                            edges,
+                            super::zones::COLOR,
+                        );
+                    }
+                }
                 for part in assembly.parts.iter().filter(|p| p.visible) {
                     if editor.moving_contains(part.component) {
                         continue;

@@ -198,9 +198,9 @@ pub(super) fn capture(
                     ]
                 })
                 .collect(),
-            commands: r
-                .commands
-                .iter()
+            // Clients cannot know what a SmartZone pressed on the host.
+            commands: (0..r.commands.len())
+                .map(|i| r.command(i))
                 .map(|c| [c.drive, c.steer, f32::from(c.fire)])
                 .collect(),
             detached: r.damage.detached_roots.iter().map(|n| *n as u16).collect(),
@@ -508,6 +508,7 @@ pub(super) fn apply(
                     fire: c[2] > 0.,
                 })
                 .collect();
+            robot.show_zones(net.is_local(state.slot as usize));
             robot.damage.health.numbers = state
                 .numbers
                 .iter()

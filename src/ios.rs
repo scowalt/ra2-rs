@@ -45,6 +45,7 @@ pub fn ios_main() {
         workshop_check: false,
         exhibition_check: false,
         event_check: false,
+        device_check: false,
         multiplayer_check: false,
         destruction: false,
         destruction_check: false,

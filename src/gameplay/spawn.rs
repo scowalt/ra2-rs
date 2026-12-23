@@ -85,6 +85,7 @@ pub(crate) fn robot(
         .collect();
     let mut empty_bodies = BTreeSet::new();
     garage.damage.internals = ra2_formats::health::internals(robot, &assembly, &models);
+    garage.damage.plastic_hull = catalog.plastic_armour.contains(&robot.chassis.armour);
     garage.damage.shell = Some(super::surface::Shell::new(&models[0].model)?);
     garage.damage.supplies = definitions
         .iter()
@@ -368,6 +369,7 @@ pub(crate) fn robot(
             ReadWorldMassProperties::default(),
             treads,
             RobotOwner(garage.id),
+            ExternalImpulse::default(),
         ));
         if empty {
             empty_bodies.insert(body_index);
@@ -514,6 +516,9 @@ pub(crate) fn robot(
         .map(|_| ActuatorState::default())
         .collect();
     garage.commands = vec![Command::default(); robot.components.len()];
+    garage.automatic.clear();
+    garage.zones = smart_zones::build(robot, &rig, &assembly, &models, catalog);
+    devices::spawn(commands, garage, &rig, catalog, meshes, materials, images);
     garage.controls = Controls::default();
     garage.document = Some(robot.clone());
     garage.rig = Some(rig);

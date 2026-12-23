@@ -265,7 +265,7 @@ impl Plugin for BattlePlugin {
                 FixedUpdate,
                 ai::update
                     .after(crate::multiplayer::world::controls)
-                    .before(crate::gameplay::drive::motors),
+                    .before(crate::gameplay::smart_zones::update),
             )
             .add_systems(
                 FixedUpdate,

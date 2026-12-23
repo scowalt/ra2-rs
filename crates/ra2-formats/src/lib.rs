@@ -1,5 +1,6 @@
 //! RA2 import boundary: bytes -> validated engine-independent assets + diagnostics.
 //! No Bevy/Rapier dependency and no renderer-specific handles.
+pub mod ai_scripts;
 pub mod archive;
 mod ascii;
 pub mod assembly;
