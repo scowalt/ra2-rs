@@ -1,7 +1,7 @@
 //! Application navigation; game simulation, preferences, artwork and audio stay separate.
 mod art;
 mod music;
-pub(crate) use music::WorkshopMusic;
+pub(crate) use music::Track;
 pub(crate) mod options;
 pub(crate) mod pause;
 mod shell;

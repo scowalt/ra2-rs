@@ -155,6 +155,21 @@ impl EventRun {
             Stage::Won => "EVENT WON".into(),
         }
     }
+    /// What the announcer says when the bracket opens on the current round. The "head to" lines
+    /// are about the match ahead: "The winner of this match will head to round two!"
+    pub fn announcement(&self) -> Vec<String> {
+        let Stage::Round { round } = self.stage else {
+            return vec![];
+        };
+        let number = round + 1;
+        let mut lines = vec![format!("Event_Round{number}")];
+        if number + 1 == self.total_rounds {
+            lines.push("Event_HeadToFinal".into());
+        } else if number < self.total_rounds {
+            lines.push(format!("Event_HeadToRound{}", number + 1));
+        }
+        lines
+    }
     pub fn begin_match(&mut self) -> Result<(), String> {
         if self.round().is_none() {
             return Err("This event is over".into());
@@ -385,6 +400,33 @@ mod tests {
             .collect();
         assert_eq!(winners, [8, 4, 2, 1]);
         assert_eq!(run.rounds[3].winners[0], Some(Entrant::Player));
+    }
+
+    #[test]
+    fn the_announcer_opens_each_round_and_names_the_one_after_it() {
+        let rounds = |bots, total| {
+            let mut run = run(bots, total, 5);
+            let mut heard = vec![];
+            for _ in 0..total {
+                heard.push(run.announcement().join(" "));
+                run.finish_match(win());
+            }
+            assert!(run.announcement().is_empty());
+            heard
+        };
+        assert_eq!(
+            rounds(2, 4),
+            [
+                "Event_Round1 Event_HeadToRound2",
+                "Event_Round2 Event_HeadToRound3",
+                "Event_Round3 Event_HeadToFinal",
+                "Event_Round4",
+            ]
+        );
+        assert_eq!(
+            rounds(4, 2),
+            ["Event_Round1 Event_HeadToFinal", "Event_Round2"]
+        );
     }
 
     #[test]

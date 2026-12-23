@@ -3,13 +3,14 @@ use super::*;
 use arena_core::mechanism::ActuatorKind;
 use bevy::audio::{SpatialScale, Volume};
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) const VOICE_VOLUME: f32 = 0.7;
 #[derive(Resource, Default)]
-struct Bank {
+pub(super) struct Bank {
     sources: BTreeMap<String, Option<Handle<crate::ui_sound::Pcm>>>,
     firing: BTreeSet<(u32, usize)>,
 }
 impl Bank {
-    fn get(
+    pub(super) fn get(
         &mut self,
         name: &str,
         catalog: &crate::editor::catalog::Catalog,
@@ -37,15 +38,17 @@ impl Bank {
 #[derive(Component)]
 struct BattleVoice;
 #[derive(Component)]
-struct IntroVoice;
-#[derive(Component)]
 struct LoopVoice(u32, usize);
 pub(crate) struct MatchAudioPlugin;
 impl Plugin for MatchAudioPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Bank>()
+            .init_resource::<announcer::Announcer>()
             .add_systems(Startup, listener)
-            .add_systems(Update, play.after(super::lifecycle))
+            .add_systems(
+                Update,
+                (play, announcer::speak).chain().after(super::lifecycle),
+            )
             .add_systems(Update, listen.after(Presentation));
     }
 }
@@ -120,7 +123,7 @@ fn play(
     )>,
     poses: Query<&Transform, (With<RobotBody>, Without<LoopVoice>)>,
     nav: Res<Navigation>,
-    intro_voices: Query<Entity, With<IntroVoice>>,
+    mut announcer: ResMut<announcer::Announcer>,
     levels: Res<crate::frontend::AudioLevels>,
     mut network: ResMut<crate::multiplayer::Multiplayer>,
 ) {
@@ -128,21 +131,16 @@ fn play(
     if levels.is_changed() {
         for (_, plain, spatial) in &mut voices {
             if let Some(mut sink) = plain {
-                sink.set_volume(Volume::Linear(0.7 * game_volume));
+                sink.set_volume(Volume::Linear(VOICE_VOLUME * game_volume));
             }
             if let Some(mut sink) = spatial {
-                sink.set_volume(Volume::Linear(0.7 * game_volume));
+                sink.set_volume(Volume::Linear(VOICE_VOLUME * game_volume));
             }
         }
     }
     let audible = matches!(nav.page, Page::Match | Page::Results);
     let running = nav.page == Page::Match && matches!(session.phase, Phase::Playing);
     let intro = matches!(session.phase, Phase::Introduction(_));
-    if !intro && audible {
-        for entity in &intro_voices {
-            commands.entity(entity).despawn();
-        }
-    }
     let intro_volume = if let Phase::Introduction(age) = session.phase {
         (age / 0.25).clamp(0., 1.)
             * ((session.presentation.duration - age) / session.presentation.fade_out.max(0.01))
@@ -270,7 +268,7 @@ fn play(
                 .into(),
             position,
         ));
-        if amount >= 35. {
+        if amount >= arena_core::commentary::HEAVY_HIT {
             events.push(("Sounds/critical_hit.wav".into(), position));
         }
     }
@@ -330,26 +328,33 @@ fn play(
                 .collect(),
         );
     }
+    let (lines, events): (Vec<_>, Vec<_>) = events
+        .into_iter()
+        .partition(|(path, _)| path.to_ascii_lowercase().contains("announcers/"));
+    let scene = if intro {
+        announcer::Scene::Introduction
+    } else {
+        announcer::Scene::Arena
+    };
+    for (path, _) in lines {
+        announcer.say(scene, path);
+    }
     for (path, position) in events
         .into_iter()
         .take(24usize.saturating_sub(voices.iter().count()))
     {
         if let Some(handle) = bank.get(&path, &catalog, &mut assets) {
-            let mut entity = commands.spawn((
+            commands.spawn((
                 BattleVoice,
                 Transform::from_translation(position),
                 AudioPlayer(handle),
                 settings(
-                    !path.to_ascii_lowercase().contains("announcers/")
-                        && !path.ends_with("match_countdown.wav")
+                    !path.ends_with("match_countdown.wav")
                         && !path.ends_with("immobile_countdown.wav"),
                     false,
-                    0.7 * game_volume,
+                    VOICE_VOLUME * game_volume,
                 ),
             ));
-            if intro {
-                entity.insert(IntroVoice);
-            }
         }
     }
 }
