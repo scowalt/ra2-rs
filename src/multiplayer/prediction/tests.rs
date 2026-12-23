@@ -45,7 +45,10 @@ pub(super) fn source(name: &str) -> (Blueprint, Frame) {
         .iter()
         .find(|e| e.robot.name.to_uppercase().contains(&name.to_uppercase()))
         .unwrap();
-    let (mut app, _) = crate::garage::tests::native_garage(entry.path.to_str().unwrap());
+    source_of((*entry.robot).clone())
+}
+fn source_of(robot: arena_core::robot::RobotDefinition) -> (Blueprint, Frame) {
+    let mut app = crate::garage::tests::garage_with(robot);
     for _ in 0..180 {
         app.update();
     }
@@ -326,6 +329,77 @@ fn native_prediction_matrix_real_burst_and_piston_bots() {
     }
     std::fs::create_dir_all("logs").unwrap();
     std::fs::write("logs/native-prediction.csv", csv).unwrap();
+}
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_covers_hovering_and_cannon_recoil() {
+    use crate::device_check::{arm, hover_robot, wire_button, wire_hover};
+    let root = crate::test_assets::game_dir();
+    let catalog = crate::editor::catalog::Catalog::load(&root, &mut Default::default()).unwrap();
+    let (mut hover, engine) = hover_robot(&catalog, true);
+    wire_hover(&mut hover, engine);
+    let mut gun = crate::test_assets::robot("AI/Team2/Bot0.bot");
+    gun.bindings.clear();
+    gun.controllers.clear();
+    let cannon = arm(&mut gun, &catalog, "Components\\cannon1.txt");
+    wire_button(&mut gun, cannon, "Fire");
+    for (name, robot) in [("hover", hover), ("cannon", gun)] {
+        const DELAY: u64 = 12;
+        let (source, initial) = source_of(robot);
+        let mut host = Scene::new(source.clone()).unwrap();
+        host.restore(&initial).unwrap();
+        let mut p = Prediction::default();
+        let mut stats = Stats::default();
+        p.confirm(Some(source), &initial, 0, &mut stats).unwrap();
+        let mut frames = VecDeque::new();
+        let (mut travel, mut speed) = (0_f32, 0_f32);
+        for tick in 1..=480 {
+            let levels = if name == "hover" {
+                input(p.scene.as_ref().unwrap(), tick)
+            } else {
+                // Shorter than the recharge in the middle: that press does nothing.
+                vec![if [1, 60, 200, 330].contains(&tick) {
+                    255
+                } else {
+                    0
+                }]
+            };
+            p.advance(levels, &mut stats);
+            if tick > DELAY {
+                let c = p
+                    .pending
+                    .iter()
+                    .find(|c| c.sequence == tick - DELAY)
+                    .unwrap()
+                    .clone();
+                host.step(&c);
+                let body = &host.poses()[0];
+                travel = travel.max(
+                    Vec3::from_array(body.position)
+                        .distance(Vec3::from_array(initial.bodies[0].position)),
+                );
+                speed = speed.max(Vec3::from_array(body.linear).length());
+                if tick % 4 == 0 {
+                    frames.push_back((tick + DELAY, frame(&host, c.sequence, tick)));
+                }
+            }
+            if frames.front().is_some_and(|(at, _)| *at <= tick) {
+                let (_, f) = frames.pop_front().unwrap();
+                p.confirm(None, &f, 0, &mut stats).unwrap();
+            }
+        }
+        println!(
+            "PREDICTION {name}: travel {travel:.2} m, speed {speed:.2} m/s, p95 {:.4} m, max {:.4} m",
+            stats.p95(),
+            stats.maximum
+        );
+        assert!(travel > if name == "hover" { 1. } else { 0.2 }, "{travel}");
+        assert!(speed > 0.5, "{speed}");
+        assert!(
+            stats.p95() < 0.05 && stats.maximum < 0.15,
+            "{name} rubber-bands"
+        );
+    }
 }
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]

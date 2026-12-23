@@ -3,8 +3,8 @@ use super::arena::{Joint, Zone};
 use super::*;
 use crate::content::arenas::Hazard;
 pub(crate) use crate::content::arenas::HazardKind as Kind;
+use crate::gameplay::device_effects::{flame_material, flame_texture, glow};
 use arena_core::commentary::Moment;
-use bevy::asset::RenderAssetUsages;
 #[derive(Component)]
 pub(crate) struct HazardVisual;
 pub(crate) struct Trap {
@@ -92,24 +92,7 @@ pub(crate) fn effects(
 ) -> Result<(), String> {
     let flame = trap.kind == Kind::Flame;
     let texture = if flame {
-        let path = catalog
-            .index
-            .get("arenas/particles/flame.tga")
-            .ok_or("Missing original flame texture")?;
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        Some(
-            images.add(
-                Image::from_buffer(
-                    &bytes,
-                    bevy::image::ImageType::Extension("tga"),
-                    bevy::image::CompressedImageFormats::NONE,
-                    true,
-                    bevy::image::ImageSampler::linear(),
-                    RenderAssetUsages::default(),
-                )
-                .map_err(|e| e.to_string())?,
-            ),
-        )
+        Some(flame_texture(catalog, images)?)
     } else {
         None
     };
@@ -118,22 +101,14 @@ pub(crate) fn effects(
     } else {
         meshes.add(Cylinder::new(0.025, 1.).mesh().resolution(5))
     };
-    let material = materials.add(StandardMaterial {
-        base_color: if flame {
-            Color::WHITE
-        } else {
-            Color::srgb(0.15, 0.5, 1.)
-        },
-        base_color_texture: texture,
-        alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        cull_mode: None,
-        emissive: if flame {
-            LinearRgba::rgb(0.25, 0.1, 0.)
-        } else {
-            LinearRgba::rgb(0.4, 0.8, 3.)
-        },
-        ..default()
+    let material = materials.add(if flame {
+        flame_material(texture)
+    } else {
+        glow(
+            Color::srgb(0.15, 0.5, 1.),
+            LinearRgba::rgb(0.4, 0.8, 3.),
+            None,
+        )
     });
     for _ in 0..16 {
         trap.fx.push(
@@ -168,35 +143,6 @@ fn motor(joint: &Joint, query: &mut Query<&mut ImpulseJoint>, speed: f32, force:
         }
         data.set_motor_max_force(axis, force * joint.force_scale);
     }
-}
-fn flame_hit(
-    robots: &[RobotInstance],
-    poses: &Query<&Transform>,
-    origin: Vec3,
-    direction: Vec3,
-    distance: f32,
-) -> Option<(usize, usize, Vec3)> {
-    let mut nearest = None;
-    let mut best = distance;
-    for (robot, r) in robots.iter().enumerate().filter(|(_, r)| r.running) {
-        for (body, parts) in r.damage.bodies.iter().enumerate() {
-            let Some(pose) = r.bodies.get(body).and_then(|e| poses.get(*e).ok()) else {
-                continue;
-            };
-            for solid in &parts.solids {
-                let position = pose.transform_point(solid.position);
-                let rotation = pose.rotation * solid.rotation;
-                if let Some(distance) = solid
-                    .collider
-                    .cast_ray(position, rotation, origin, direction, best, false)
-                {
-                    best = distance;
-                    nearest = Some((robot, solid.component, origin + direction * distance));
-                }
-            }
-        }
-    }
-    nearest
 }
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn tick(
@@ -411,14 +357,14 @@ pub(crate) fn tick(
                 trap.active = occupied;
                 if occupied && trap.damage_clock >= 0.25 {
                     let origin = trap.spec.location + Vec3::Y * trap.spec.ray_offset;
-                    if let Some((robot, part, point)) = flame_hit(
-                        robots,
+                    if let Some((robot, part, point)) = crate::gameplay::devices::nearest_solid(
+                        robots.iter(),
                         &poses,
                         origin,
                         trap.spec.velocity.normalize_or_zero(),
                         trap.spec.velocity.length() * trap.clock.min(1.),
                     ) {
-                        robots[robot].damage.pending.push((part, 25., point));
+                        robots[robot].damage.pending.push((part, 25., point, None));
                         commentary.commentator.notice(Moment::Burned);
                     }
                 }
@@ -443,7 +389,7 @@ pub(crate) fn tick(
                         if let Some(&body) = r.bodies.first()
                             && let Ok(p) = poses.get(body)
                         {
-                            r.damage.pending.push((0, 25., p.translation));
+                            r.damage.pending.push((0, 25., p.translation, None));
                             commentary.commentator.notice(Moment::Shocked);
                             if members.contains(&r.id)
                                 && let Ok(mut impulse) = impulses.get_mut(body)
@@ -496,7 +442,7 @@ pub(crate) fn tick(
                             .map(|p| p.translation - Vec3::Y * 0.3)
                     {
                         if matches!(trap.kind, Kind::Saw | Kind::Rotator) {
-                            r.damage.pending.push((0, 3., point));
+                            r.damage.pending.push((0, 3., point, None));
                         }
                         let moment = match (trap.kind, trap.phase) {
                             (Kind::Hammer, 1) => Some(Moment::Hammered),

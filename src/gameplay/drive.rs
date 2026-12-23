@@ -1,5 +1,6 @@
 //! Fixed-step actuation, electricity and pneumatic budgets. No edits to the workshop robot.
 use super::*;
+use arena_core::device::DeviceKind;
 #[derive(Component)]
 pub(crate) struct Motor(pub usize);
 pub(crate) fn motors(
@@ -20,14 +21,18 @@ pub(crate) fn motors_for(
     joints: &mut Query<(Entity, &Motor, &mut ImpulseJoint)>,
     poses: &Query<&Transform, With<RobotBody>>,
 ) {
+    let requested: Vec<_> = (0..garage.commands.len())
+        .map(|i| garage.command(i))
+        .collect();
+    let controllable = garage.running && garage.controllable();
     let RobotInstance {
         tuning,
         bodies,
         rig,
         states,
+        devices,
         commands,
         damage,
-        document,
         ..
     } = garage;
     let Some(rig) = rig else {
@@ -63,15 +68,7 @@ pub(crate) fn motors_for(
             ));
         }
     }
-    let board_alive = document.as_ref().is_some_and(|robot| {
-        robot
-            .components
-            .iter()
-            .enumerate()
-            .any(|(i, c)| c.class == "ControlBoard" && damage.health.operational(i))
-    });
-    let has_control =
-        garage.running && rig.control_board && board_alive && damage.health.operational(0);
+    let has_control = controllable;
     let targets = rig
         .joints
         .iter()
@@ -83,7 +80,7 @@ pub(crate) fn motors_for(
             let output = damage.health.parts[j.component].effectiveness();
             let (position, velocity, activity) = states[i].step(
                 &j.slowed(output),
-                commands.get(j.component).copied().unwrap_or_default(),
+                requested.get(j.component).copied().unwrap_or_default(),
                 dt,
                 measured[i],
             );
@@ -97,18 +94,35 @@ pub(crate) fn motors_for(
             (position, velocity, activity * share)
         })
         .collect::<Vec<_>>();
-    let electric: f32 = rig
+    let mut electric: f32 = rig
         .joints
         .iter()
         .zip(&targets)
         .map(|(j, t)| j.electricity * t.2)
         .sum();
-    let air: f32 = rig
+    let mut air: f32 = rig
         .joints
         .iter()
         .zip(&targets)
         .map(|(j, t)| j.air * t.2)
         .sum();
+    // Powered parts without joints compete for the same battery and air tank.
+    let works = |component| has_control && damage.health.operational(component);
+    for (spec, device) in rig.devices.iter().zip(devices.iter_mut()) {
+        if works(spec.component) {
+            let command = requested.get(spec.component).copied().unwrap_or_default();
+            // A worn cannon refills slower, but uses no more air for a shot.
+            let share = match spec.kind {
+                DeviceKind::Cannon => damage.health.parts[spec.component].effectiveness(),
+                _ => 1.,
+            };
+            let demand = device.state.step(spec, command, dt) * share;
+            electric += spec.electricity * demand;
+            air += spec.air * demand;
+        } else {
+            device.state.idle();
+        }
+    }
     // Demand above the rated output never slows a robot with intact supplies. Worn
     // ones deliver less than rated, and then the motors share what is left.
     let e = if electric > 0. && rig.electrical.max_rate <= 0. {
@@ -126,6 +140,14 @@ pub(crate) fn motors_for(
     } else {
         f32::from(rig.pneumatic.remaining > 0.0 && rig.pneumatic.max_rate > 0.0)
     };
+    for (spec, device) in rig.devices.iter().zip(devices.iter_mut()) {
+        if works(spec.component) {
+            let supply =
+                if spec.electricity > 0. { e } else { 1. } * if spec.air > 0. { a } else { 1. };
+            let output = damage.health.parts[spec.component].effectiveness();
+            device.state.supply(spec, supply * output, dt);
+        }
+    }
     for command in commands.iter_mut() {
         command.fire = false;
     }

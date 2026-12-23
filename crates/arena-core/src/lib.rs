@@ -4,10 +4,12 @@ pub use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 pub mod camera;
 pub mod commentary;
 pub mod damage;
+pub mod device;
 pub mod editor;
 pub mod mechanism;
 pub mod repair;
 pub mod robot;
+pub mod smart_zone;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]

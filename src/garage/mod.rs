@@ -3,7 +3,7 @@ use crate::gameplay::RobotInstance;
 mod environment;
 pub(crate) use crate::gameplay::{RobotBody as GarageBody, spawn};
 #[cfg(test)]
-use crate::gameplay::{damage, drive, tyres};
+use crate::gameplay::{damage, devices, drive, smart_zones, tyres};
 #[cfg(test)]
 pub(crate) mod tests;
 use crate::{
@@ -143,11 +143,13 @@ pub(crate) fn setup(
         hud_time: 0.0,
     });
 }
+/// The only practice obstacles that a magnet attracts.
+const METAL_OBSTACLES: &str = "Arenas/barrels/barrels.gmf";
 const OBSTACLES: [(&str, &str); 6] = [
     ("none cb", ""),
     ("crates cb", "Arenas/crates/crates.gmf"),
     ("blocks cb", "Arenas/cinderblocks/blocks.gmf"),
-    ("barrels cb", "Arenas/barrels/barrels.gmf"),
+    ("barrels cb", METAL_OBSTACLES),
     ("cones cb", "Arenas/cones/cones.gmf"),
     ("ramps cb", "Arenas/ramps/ramps.gmf"),
 ];

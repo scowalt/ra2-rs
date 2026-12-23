@@ -21,6 +21,8 @@ pub(super) fn may_extend_outside(asset: &super::catalog::ComponentAsset, class: 
         || class.to_ascii_lowercase().contains("caster")
         || asset.name().to_ascii_lowercase().contains("caster")
         || asset.key.contains("caster")
+        // Listed as mechanics, but they aim, float or pull outside the hull.
+        || asset.device().is_some()
 }
 fn has_kind(list: &str, kind: &str) -> bool {
     list.split(',')
@@ -1024,7 +1026,7 @@ mod tests {
         for asset in catalog
             .components
             .values()
-            .filter(|a| a.mounts_under_floor())
+            .filter(|a| a.mounts_under_floor() && a.device().is_none())
         {
             editor.pending = Some(asset.key.clone());
             editor.selected_socket = default_socket(&asset.model);
@@ -1070,6 +1072,35 @@ mod tests {
             casters += 1;
         }
         assert!(casters >= 4);
+        // A stock hovercraft engine hangs under the floor of any hull.
+        let engine = find("components/hovercraft.txt");
+        editor.pending = Some(engine.key.clone());
+        editor.selected_socket = default_socket(&engine.model);
+        let mut part = candidate(&editor, &catalog, &pick, None).unwrap();
+        let (pose, model) = resolved_pose(&editor, &catalog, &mut part, true).unwrap();
+        assert_eq!(
+            validate(&editor, &catalog, &part, pose, Some(&hollow)),
+            Ok(())
+        );
+        let (_, high) = super::super::interior::visible_bounds(&model.model).unwrap();
+        assert!(pose.transform_point3(high).y < 0., "it must hang outside");
+        assert!(pose.y_axis.y > 0.99, "it must blow downwards");
+        // The others sit on connectors and may rise above a low roof like a weapon.
+        for name in ["cannon1", "flamethrower", "magnet"] {
+            let asset = find(&format!("components/{name}.txt"));
+            let mut part = part.clone();
+            part.definition = asset.key.clone();
+            part.class = asset.definition.value("base").into();
+            part.parent = Some(1);
+            part.mounting = Default::default();
+            let pose =
+                Mat4::from_translation(Vec3::Y * (editor.document.robot.chassis.height + 0.1));
+            assert_eq!(
+                validate(&editor, &catalog, &part, pose, Some(&hollow)),
+                Ok(()),
+                "{name}"
+            );
+        }
         editor.floor_snap = false;
         editor.pending = Some(board.key.clone());
         editor.selected_socket = default_socket(&board.model);

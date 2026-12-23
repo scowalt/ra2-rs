@@ -457,6 +457,7 @@ mod tests {
                 workshop_check: false,
                 exhibition_check: false,
                 event_check: false,
+                device_check: false,
                 multiplayer_check: false,
                 destruction: false,
                 destruction_check: false,
@@ -607,9 +608,9 @@ mod tests {
         // Chassis hits wore the battery out. It still sits on its mount.
         damage.health.parts[battery].internal = damage.health.parts[battery].maximum;
         damage.pending.extend([
-            (lost, 1e6, hull),
-            (repaired, 1e6, hull),
-            (0, quarter, hull + Vec3::Y),
+            (lost, 1e6, hull, None),
+            (repaired, 1e6, hull, None),
+            (0, quarter, hull + Vec3::Y, None),
         ]);
         app.update();
         let robot = player(&app);

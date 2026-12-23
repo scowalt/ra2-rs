@@ -14,6 +14,7 @@ mod preview;
 mod smoke;
 pub(crate) mod viewport;
 mod wiring;
+mod zones;
 use crate::{
     Options,
     frontend::{Navigation, Page},
@@ -22,6 +23,7 @@ use crate::{
 use arena_core::editor::Workshop;
 use bevy::prelude::*;
 use catalog::Catalog;
+pub(crate) use placement::default_socket;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -60,6 +62,8 @@ pub struct Editor {
     pub exit_page: Page,
     pub mode: Mode,
     pub category: String,
+    /// Parts with `hidden = 2` are offered until the game is closed.
+    pub experimental: bool,
     pub component: String,
     pub(crate) catalog_selection: bool,
     pub selected: Option<usize>,
@@ -133,6 +137,7 @@ impl Default for Editor {
             exit_page: Page::Main,
             mode: Mode::Overview,
             category: "power".into(),
+            experimental: false,
             component: String::new(),
             catalog_selection: false,
             selected: None,
@@ -501,7 +506,7 @@ fn sync(
         ui.cells.insert(
             "components grid".into(),
             catalog
-                .browser(&editor.category)
+                .browse(&editor.category, editor.experimental)
                 .iter()
                 .map(|a| Cell {
                     key: format!("component:{}", a.key),

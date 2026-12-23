@@ -529,7 +529,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
             session.robots[1]
                 .damage
                 .pending
-                .push((part, 100000., Vec3::ZERO));
+                .push((part, 100000., Vec3::ZERO, None));
         }
         16 => {
             expect_reminder(world, true);
@@ -543,7 +543,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
             world.resource_mut::<Session>().robots[1]
                 .damage
                 .pending
-                .push((0, 100000., Vec3::ZERO));
+                .push((0, 100000., Vec3::ZERO, None));
         }
         17 => {
             assert_eq!(world.resource::<Session>().phase, Phase::Finished(Some(0)));
@@ -746,7 +746,7 @@ fn hit_both(world: &mut World) {
         world.resource_mut::<Session>().robots[slot]
             .damage
             .pending
-            .push((0, 25., point));
+            .push((0, 25., point, None));
     }
 }
 
@@ -954,7 +954,7 @@ fn modes(world: &mut World, check: &mut Check) {
                 let mut s = world.resource_mut::<Session>();
                 let start = if mode == Mode::Teams { 2 } else { 1 };
                 for r in s.robots.iter_mut().skip(start) {
-                    r.damage.pending.push((0, 100000., Vec3::ZERO));
+                    r.damage.pending.push((0, 100000., Vec3::ZERO, None));
                 }
             }
         }
