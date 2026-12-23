@@ -912,11 +912,12 @@ fn inspect(world: &mut World) {
             h.wait = 0;
         }
         7 => {
-            if h.frames % 120 > 16 {
+            // Robots take no damage in the first 0.6 s, so an early ram would leave no mark.
+            let s = world.resource::<battle::Session>();
+            if h.frames % 120 > 16 || s.minutes as f32 * 60. - s.remaining < 1. {
                 world.insert_non_send(h);
                 return;
             }
-            let s = world.resource::<battle::Session>();
             let e = s.robots[1].bodies[0];
             assert!(
                 world
