@@ -49,6 +49,8 @@ pub(super) fn update(
     mut cameras: Query<(&Camera, &mut Transform, &mut Projection), With<MatchCamera>>,
     poses: Query<(&Transform, &Velocity), (With<RobotBody>, Without<MatchCamera>)>,
     context: ReadRapierContext<With<MatchContext>>,
+    network: Res<crate::multiplayer::Multiplayer>,
+    pads: Query<&Gamepad>,
 ) {
     if let Phase::Introduction(age) = s.phase {
         wheel.clear();
@@ -65,6 +67,17 @@ pub(super) fn update(
     }
     if nav.page == Page::Match {
         hotkeys(&mut s, &keys);
+        if s.local_slot.is_none() {
+            let keys = network.chat.driving(&keys);
+            let pressed = |key, button| {
+                keys.just_pressed(key) || pads.iter().any(|pad| pad.just_pressed(button))
+            };
+            if pressed(KeyCode::ArrowRight, GamepadButton::DPadRight) {
+                s.watch_next(false);
+            } else if pressed(KeyCode::ArrowLeft, GamepadButton::DPadLeft) {
+                s.watch_next(true);
+            }
+        }
     }
     if nav.page == Page::Match && s.cameras.view() == View::Player {
         if buttons.pressed(MouseButton::Right) {
@@ -77,7 +90,7 @@ pub(super) fn update(
         wheel.clear();
     }
     let robot = s
-        .local_robot()
+        .robot(s.camera_slot())
         .and_then(|r| poses.get(*r.bodies.first()?).ok());
     let shot = match s.cameras.view() {
         View::Player => None,
@@ -245,6 +258,7 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
             .init_resource::<Time>()
+            .init_resource::<crate::multiplayer::Multiplayer>()
             .add_message::<bevy::input::mouse::MouseWheel>()
             .add_systems(Update, update);
             Self { app, camera, body }
@@ -310,6 +324,31 @@ mod tests {
         assert_eq!(m.pose().translation, Vec3::new(0., 0.45, 0.));
         assert!(m.pose().forward().abs_diff_eq(Vec3::Z, 1e-5));
         assert!((m.fov() - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn watch_camera_turns_to_the_robot_a_spectator_picks() {
+        let mut m = Match::new();
+        let world = m.app.world_mut();
+        let body = world
+            .spawn((
+                RobotBody,
+                Transform::from_xyz(0., 0., 10.),
+                Velocity::zero(),
+            ))
+            .id();
+        let mut robot = RobotInstance::new(2, Entity::PLACEHOLDER, default());
+        robot.bodies.push(body);
+        let mut session = world.resource_mut::<Session>();
+        session.robots.push(robot);
+        session.local_slot = None;
+        m.press(KeyCode::F4);
+        assert!(m.pose().forward().abs_diff_eq(Vec3::X, 1e-5));
+        assert_eq!(m.press(KeyCode::ArrowRight), "Pole");
+        assert!(m.pose().forward().abs_diff_eq(Vec3::Z, 1e-5));
+        m.app.world_mut().resource_mut::<Session>().watch(0);
+        m.app.update();
+        assert!(m.pose().forward().abs_diff_eq(Vec3::X, 1e-5));
     }
 
     #[test]

@@ -17,11 +17,15 @@ fn a_client_sends_its_bound_pad_inputs_and_the_automatic_mapping() {
     let mut instance =
         crate::gameplay::RobotInstance::new(1, context, crate::config::GarageConfig::default());
     instance.document = Some(robot);
+    let mut network = Multiplayer::default();
+    network
+        .seats
+        .insert(network.peer, arena_net::session::Seat::Robot(0));
     app.insert_resource(battle::Session {
         robots: vec![instance],
         ..default()
     })
-    .insert_resource(Multiplayer::default())
+    .insert_resource(network)
     .insert_resource(ButtonInput::<KeyCode>::default())
     .insert_resource(Navigation {
         page: Page::Match,

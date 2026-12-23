@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     legacy_ui::widgets::{patch, text},
-    legacy_ui::{Cell, State, UiEvent, assets::LegacyAssets, widgets::*},
+    legacy_ui::{Cell, State, UiEvent, assets::LegacyAssets, controls::set, widgets::*},
 };
 use arena_core::match_rules::Mode;
 use arena_net::password::MAX_PASSWORD_CHARS;
@@ -49,7 +49,7 @@ pub(super) fn input(
                 entry.robot = Arc::new(robot);
             }
         }
-        let result = if slot == net.local {
+        let result = if net.is_local(slot) {
             net.choose(&battle, &catalog, index)
         } else {
             net.choose_computer(&battle, &catalog, slot, index)
@@ -59,10 +59,8 @@ pub(super) fn input(
     for event in std::mem::take(&mut events.0) {
         let event = match event {
             UiEvent::Submit(field) if field == "chat textbox" && net.screen == Screen::Lobby => {
-                let message = std::mem::take(&mut net.chat_input);
-                if !message.is_empty() {
-                    net.send(Request::Chat(message));
-                }
+                let message = std::mem::take(&mut net.chat.draft);
+                net.say(message);
                 state.focused = field;
                 net.revision += 1;
                 continue;
@@ -311,6 +309,7 @@ pub(super) fn input(
                             net.disconnect();
                             battle.network = false;
                         }
+                        "spectate button" => net.send(Request::Sit(None)),
                         "begin match button" => net.send(Request::Start),
                         "accept button" => {
                             let settings = net.settings.clone();
@@ -335,6 +334,7 @@ pub(super) fn input(
                             if key.ends_with("eject button") {
                                 if let Some(slot) = slot
                                     && net.host
+                                    && !net.is_local(slot)
                                     && net.screen == Screen::Lobby
                                 {
                                     if net.computer_slot(slot) {
@@ -344,7 +344,8 @@ pub(super) fn input(
                                     }
                                 }
                             } else if let Some(slot) = slot
-                                && (slot == net.local
+                                && (net.is_local(slot)
+                                    || (net.spectating() && name.ends_with("human player button"))
                                     || (net.host
                                         && (net.computer_slot(slot)
                                             || !net
@@ -352,7 +353,11 @@ pub(super) fn input(
                                                 .iter()
                                                 .any(|p| p.slot as usize == slot))))
                             {
-                                if key.ends_with("bot name") || key.ends_with("bot img") {
+                                if key.ends_with("human player button") {
+                                    if net.spectating() {
+                                        net.send(Request::Sit(Some(slot as u8)));
+                                    }
+                                } else if key.ends_with("bot name") || key.ends_with("bot img") {
                                     let player =
                                         net.players.iter().find(|p| p.slot as usize == slot);
                                     let index = player.and_then(|p| {
@@ -398,7 +403,7 @@ pub(super) fn input(
                                     || key.ends_with("team name")
                                 {
                                     net.picker = true;
-                                    net.picker_slot = (slot != net.local).then_some(slot);
+                                    net.picker_slot = (!net.is_local(slot)).then_some(slot);
                                     net.picker_bot = net
                                         .players
                                         .iter()
@@ -454,7 +459,7 @@ fn value(n: &mut Multiplayer, b: &battle::Session, state: &mut State, key: &str,
             }
         }
         "password textbox" => n.password_draft = password(v),
-        "chat textbox" => n.chat_input = v[..v.floor_char_boundary(256.min(v.len()))].into(),
+        "chat textbox" => n.chat.draft = v[..v.floor_char_boundary(256.min(v.len()))].into(),
         "team dropdown" => {
             if let Some((team, _)) = crate::content::robots::teams(&b.library)
                 .into_iter()
@@ -517,7 +522,7 @@ pub(super) fn bind(
             }
         }
         Screen::Create => {
-            let layout = if net.players.is_empty() {
+            let layout = if net.seats.is_empty() {
                 "multiplayer/mp_create.gib"
             } else {
                 "multiplayer/changeoptions.gib"
@@ -626,18 +631,41 @@ pub(super) fn bind(
         }
         Screen::Lobby | Screen::Loading | Screen::Playing => {
             if let Some(mut root) = widget(&assets, "multiplayer/prematch.gib") {
-                // The stock prematch sidebar reserves a full panel for spectators.
-                if (net.host || net.players.is_empty())
-                    && let Some(sidebar) = find_parent_of(&mut root, "spectators label")
-                {
-                    sidebar.children.clear();
+                if net.host {
+                    // The host's sidebar holds the invitation as well: the chat below gives up
+                    // the empty space under its text field.
+                    patch(&mut root, "lower group", "Position", "8 0 310 0");
+                    patch(&mut root, "lower group", "Size", "0.9 1 204 0");
+                }
+                if let Some(sidebar) = find_parent_of(&mut root, "spectators label") {
                     if net.host {
-                        invite_controls(sidebar, &assets, &net, 5, 18);
-                        if !net.room_password.trim().is_empty() {
-                            let line = invite_text("Password required", 5, 110, "fg_mcn14");
+                        let locked = !net.room_password.trim().is_empty();
+                        let list = if locked { "0.95 1 74 0" } else { "0.95 1 90 0" };
+                        shrink_list(sidebar, "spectator list", list);
+                        if locked {
+                            let line = invite_text("Password required", 5, 120, "fg_mcn14");
                             sidebar.children.push(line);
                         }
-                    } else {
+                        invite_controls(sidebar, &assets, &net, 5, 140);
+                        set(sidebar, "Size", "0.9 1 220 0");
+                    }
+                    if net.slot().is_some()
+                        && net.screen == Screen::Lobby
+                        && let Ok(dialog) = assets.widget("multiplayer/ip_connect.gib")
+                        && let Some(button) = action_button(
+                            &dialog,
+                            "connect button",
+                            "spectate button",
+                            "Spectate",
+                            84,
+                            4,
+                            72,
+                        )
+                    {
+                        sidebar.children.push(button);
+                    }
+                    if net.seats.is_empty() {
+                        sidebar.children.clear();
                         let lines = if net.join_iroh
                             && net
                                 .join_input
@@ -660,6 +688,15 @@ pub(super) fn bind(
                 }
                 state.root = Some(Arc::new(root));
             }
+            state.cells.insert(
+                "spectator list".into(),
+                net.spectators()
+                    .map(|(_, alias)| Cell {
+                        label: alias.into(),
+                        ..default()
+                    })
+                    .collect(),
+            );
             state.values.insert("screen name".into(), net.name.clone());
             state.values.insert(
                 "arena name".into(),
@@ -674,14 +711,15 @@ pub(super) fn bind(
                 .insert("game type".into(), mode(net.settings.mode).tag().into());
             state.values.insert(
                 "chat messages".into(),
-                format!(
-                    "<text font fg_mcn14>{}</text>",
-                    net.chat.iter().cloned().collect::<Vec<_>>().join("\n")
-                ),
+                assets.font("fg_mcn14").map_or_else(String::new, |font| {
+                    // The inside of "chat messages": relative to the sidebar, so not in the file.
+                    let size = Vec2::new(152., 133.);
+                    super::chat::display(font, size, net.chat.log.all().map(|text| (text, 1.)))
+                }),
             );
             state
                 .values
-                .insert("chat textbox".into(), net.chat_input.clone());
+                .insert("chat textbox".into(), net.chat.draft.clone());
             for slot in net.settings.capacity()..arena_net::MAX_PLAYERS {
                 if let Some(mut card) = widget(&assets, "multiplayer/closedplayer.gib") {
                     rename(&mut card, &format!("p{slot}/"));
@@ -712,19 +750,19 @@ pub(super) fn bind(
                         visible(
                             &mut card,
                             "eject button",
-                            net.host && slot != net.local && net.screen == Screen::Lobby,
+                            net.host && !net.is_local(slot) && net.screen == Screen::Lobby,
                         );
                         visible(
                             &mut card,
                             "change robot button",
-                            slot == net.local || (net.host && p.computer),
+                            net.is_local(slot) || (net.host && p.computer),
                         );
                         image(
                             &mut card,
                             "player icon img",
                             if p.computer {
                                 "multiplayer/computer_player_icon.bmp"
-                            } else if slot == net.local {
+                            } else if net.is_local(slot) {
                                 "multiplayer/local_player_icon.bmp"
                             } else {
                                 "multiplayer/remote_player_icon.bmp"
@@ -738,7 +776,12 @@ pub(super) fn bind(
                             let _ = bytes;
                         }
                     }
-                    if slot == net.local || (net.host && p.is_some_and(|p| p.computer)) {
+                    if p.is_none() && !net.spectating() {
+                        state
+                            .disabled
+                            .insert(format!("p{slot}/human player button"));
+                    }
+                    if net.is_local(slot) || (net.host && p.is_some_and(|p| p.computer)) {
                         state.lines.push(legacy_ui::Lines {
                             region: format!("p{slot}/name group"),
                             points: vec![Vec2::new(0.02, 0.46), Vec2::new(0.98, 0.46)],
@@ -761,13 +804,13 @@ pub(super) fn bind(
                         .insert(format!("player{} group", slot + 1), Arc::new(card));
                     state.checked.insert(
                         format!("p{slot}/ready checkbox"),
-                        if slot == net.local {
+                        if net.is_local(slot) {
                             net.local_ready()
                         } else {
                             p.is_some_and(|p| p.ready)
                         },
                     );
-                    if slot != net.local {
+                    if !net.is_local(slot) {
                         state.read_only.insert(format!("p{slot}/ready checkbox"));
                     } else if p.is_none_or(|p| {
                         net.bots.get(&p.digest).is_none_or(|b| {
@@ -914,7 +957,7 @@ pub(super) fn bind(
                 "Choose your arena and rules, then open your lobby. Friends on your network can join immediately. Use Generate Invite in the lobby to invite others."
             }
             _ => {
-                "Choose your robot and click Ready. When all players are ready, the host can begin the match."
+                "Choose your robot and click Ready. When all players are ready, the host can begin the match. Click Spectate to give up your robot slot and watch, or the player button of an open slot to compete. In the match, press \\ to chat. Spectators change robots with the left and right arrow keys."
             }
         };
         help(
@@ -995,6 +1038,20 @@ fn find_parent_of<'a>(w: &'a mut Widget, name: &str) -> Option<&'a mut Widget> {
         })
 }
 
+/// A scrolling list and the scroller around it each have their own size.
+fn shrink_list(parent: &mut Widget, name: &str, size: &str) {
+    for child in &mut parent.children {
+        if child.find(name).is_none() {
+            continue;
+        }
+        let mut layer = Some(child);
+        while let Some(w) = layer {
+            set(w, "Size", size);
+            layer = w.wrapped.as_deref_mut();
+        }
+    }
+}
+
 fn action_button(
     root: &Widget,
     original: &str,
@@ -1047,8 +1104,15 @@ fn link_quality(rtt: Option<u64>, stale: bool) -> (usize, [f32; 4]) {
     }
 }
 fn connection_badge(card: &mut Widget, state: &mut State, net: &Multiplayer, player: &Player) {
-    let peer = net.peers.get(&player.slot).copied().unwrap_or_default();
-    let local = player.slot as usize == net.local;
+    let seat = Seat::Robot(player.slot);
+    let peer = net
+        .seats
+        .iter()
+        .find(|(_, other)| **other == seat)
+        .and_then(|(peer, _)| net.peers.get(&(peer.0 as u8)))
+        .copied()
+        .unwrap_or_default();
+    let local = net.is_local(player.slot as usize);
     let (bars, color) = link_quality(peer.rtt, peer.stale);
     let (caption, color) = if player.computer {
         ("CPU".into(), [0.6, 0.72, 0.8, 1.])

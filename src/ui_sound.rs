@@ -143,6 +143,8 @@ pub(crate) fn setup(
         "sounds/cmp_removal.wav".into(),
         "sounds/cmp_generic.wav".into(),
         "sounds/snapshot.wav".into(),
+        "sounds/chat.wav".into(),
+        "sounds/spectator_joined.wav".into(),
     ]);
     needed.extend(
         catalog

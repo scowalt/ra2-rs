@@ -71,7 +71,7 @@ fn listen(
     };
     *ears = *camera;
     if session.cameras.view() != arena_core::camera::View::Player
-        && let Some(robot) = session.local_robot()
+        && let Some(robot) = session.robot(session.camera_slot())
         && let Some(body) = robot.bodies.first()
         && let Ok(body) = bodies.get(*body)
     {

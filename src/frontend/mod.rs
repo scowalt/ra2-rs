@@ -156,7 +156,17 @@ impl Plugin for FrontendPlugin {
                 .chain()
                 .in_set(FrontendSetup),
         )
-        .add_systems(PreUpdate, (keyboard, synchronize, volume::preview).chain())
+        .add_systems(
+            PreUpdate,
+            (
+                // Escape that leaves a text field must not also count as pressed on the next
+                // frame, when the field no longer has focus.
+                keyboard.after(bevy::input::InputSystems),
+                synchronize,
+                volume::preview,
+            )
+                .chain(),
+        )
         .add_systems(
             Update,
             (settings::apply, music::synchronize, ui::refresh).chain(),

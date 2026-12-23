@@ -28,7 +28,7 @@ pub(super) fn input(
     mut settings: ResMut<EngineSettings>,
     mut status: ResMut<Status>,
     mut net: ResMut<crate::multiplayer::Multiplayer>,
-    battle: Res<crate::battle::Session>,
+    mut battle: ResMut<crate::battle::Session>,
     mut exit: MessageWriter<crate::shutdown::ExitRequest>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
 ) {
@@ -42,7 +42,10 @@ pub(super) fn input(
                 "options button" => Action::Settings,
                 "quit button" => Action::Quit,
                 "end match button" => {
-                    if battle.network {
+                    if battle.network && net.spectating() && !net.host {
+                        net.stop_watching(&mut battle);
+                        nav.page = Page::Multiplayer;
+                    } else if battle.network {
                         net.return_lobby();
                         nav.page = Page::Multiplayer;
                     } else {

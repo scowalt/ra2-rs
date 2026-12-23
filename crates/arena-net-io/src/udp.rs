@@ -45,7 +45,7 @@ impl UdpIo {
     /// Admission/identity belongs to the session handshake, never to untrusted packet bytes.
     pub fn add_route(&mut self, peer: PeerId, address: SocketAddr) -> Result<()> {
         if peer == self.local
-            || self.routes.len() >= MAX_PLAYERS
+            || self.routes.len() >= MAX_PEERS
             || self.routes.values().any(|a| *a == address)
         {
             return Err(Error::Conflict);

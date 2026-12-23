@@ -50,7 +50,10 @@ pub(crate) struct Commentary {
 pub(crate) struct Session {
     pub network: bool,
     pub authority: bool,
-    pub local_slot: usize,
+    /// The robot slot driven here, or `None` for a multiplayer spectator.
+    pub local_slot: Option<usize>,
+    /// The slot a spectator's camera follows.
+    pub watched: usize,
     pub net_waiting: bool,
     pub net_paused: bool,
     pub robots: Vec<RobotInstance>,
@@ -100,7 +103,8 @@ impl Default for Session {
         Self {
             network: false,
             authority: true,
-            local_slot: 0,
+            local_slot: Some(0),
+            watched: 0,
             net_waiting: false,
             net_paused: false,
             robots: vec![],
@@ -205,13 +209,33 @@ impl Session {
             }
         }
     }
-    pub fn local_robot(&self) -> Option<&RobotInstance> {
-        self.robots
-            .iter()
-            .find(|r| r.id as usize == self.local_slot + 1)
+    /// The slot the match camera follows.
+    pub(crate) fn camera_slot(&self) -> usize {
+        self.local_slot.unwrap_or(self.watched)
+    }
+    /// Spectators move on to another robot, or straight to the one they picked.
+    pub(crate) fn watch_next(&mut self, back: bool) {
+        let active = std::array::from_fn(|slot| self.robot(slot).is_some());
+        self.watch(arena_core::match_rules::next_watched(
+            self.watched,
+            active,
+            self.eliminated,
+            back,
+        ));
+    }
+    pub(crate) fn watch(&mut self, slot: usize) {
+        if self.local_slot.is_none() && slot != self.watched && self.robot(slot).is_some() {
+            self.watched = slot;
+            self.follow.retarget();
+            self.revision += 1;
+        }
+    }
+    pub(crate) fn robot(&self, slot: usize) -> Option<&RobotInstance> {
+        self.robots.iter().find(|r| r.id as usize == slot + 1)
     }
     pub fn ready(&self) -> bool {
-        self.selected[0].is_some()
+        // A multiplayer host can watch, which leaves the first slot free.
+        (self.network || self.selected[0].is_some())
             && self.selected[..self.mode.slots()].iter().flatten().count() >= self.mode.minimum()
             && self
                 .arenas
@@ -232,7 +256,7 @@ impl Plugin for BattlePlugin {
             .add_systems(Startup, setup.after(crate::editor::setup))
             .add_systems(
                 Update,
-                (ui::input, lifecycle, ui::bind)
+                (ui::input, ui::chat_keys, lifecycle, ui::bind)
                     .chain()
                     .after(legacy_ui::Input)
                     .before(legacy_ui::Paint),
@@ -393,7 +417,7 @@ pub(crate) fn refresh(
     if nav.page == Page::Exhibition && *previous != Some(Page::Exhibition) {
         s.network = false;
         s.authority = true;
-        s.local_slot = 0;
+        s.local_slot = Some(0);
         s.net_waiting = false;
         s.net_paused = false;
         s.after_match = Page::Exhibition;

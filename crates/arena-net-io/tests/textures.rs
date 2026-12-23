@@ -61,6 +61,8 @@ struct Machine {
     bot: u8,
     files: BTreeMap<Digest, Arc<[u8]>>,
     downloaded: Vec<Digest>,
+    /// A choice made before the host's first roster gave this guest a slot.
+    waiting: Option<Request>,
 }
 impl Machine {
     fn new(peer: PeerId, files: &[&Arc<[u8]>]) -> Self {
@@ -69,15 +71,24 @@ impl Machine {
             bot: peer.0 as u8,
             files: files.iter().map(|f| (digest(f), (*f).clone())).collect(),
             downloaded: vec![],
+            waiting: None,
         }
     }
     fn choose(&mut self, slot: u8, paint: Paint) {
-        self.node
-            .request(Request::Select(player(slot), vec![self.bot; 20_000], paint))
-            .unwrap();
+        let select = Request::Select(player(slot), vec![self.bot; 20_000], paint);
+        if self.node.slot(self.node.local).is_some() {
+            self.node.request(select).unwrap();
+        } else {
+            self.waiting = Some(select);
+        }
     }
     fn step(&mut self, now: u64, wire: &mut VirtualWire) {
         self.node.pump(now, wire).unwrap();
+        if self.node.slot(self.node.local).is_some()
+            && let Some(select) = self.waiting.take()
+        {
+            self.node.request(select).unwrap();
+        }
         for notice in std::mem::take(&mut self.node.notices) {
             match notice {
                 Notice::Textures(slot, textures) => {
@@ -114,12 +125,16 @@ impl Lobby {
             host.node.add_peer(g.node.local, session, 0).unwrap();
             g.node.add_peer(HOST, session, 0).unwrap();
         }
-        Self {
+        let mut lobby = Self {
             wire: VirtualWire::new(profile, 41),
             ticks: 0,
             machines,
             hangs: BTreeMap::new(),
-        }
+        };
+        lobby.until(5, "A slot for everybody", |m| {
+            m.iter().all(|m| m.node.slot(m.node.local).is_some())
+        });
+        lobby
     }
     fn step(&mut self) {
         self.ticks += 1;
@@ -192,6 +207,50 @@ fn custom_textures_reach_every_player_over_a_lossy_link_before_the_match_can_sta
         assert_eq!(got, custom, "only files that differ are sent");
     }
     assert!(m[1].downloaded.is_empty());
+}
+
+#[test]
+fn textures_follow_people_between_slots_and_reach_spectators() {
+    let skin = image(4, 60_000);
+    let mut lobby = Lobby::new(
+        ideal(),
+        vec![
+            Machine::new(HOST, &[]),
+            Machine::new(PeerId(1), &[&skin]),
+            Machine::new(PeerId(2), &[]),
+        ],
+    );
+    fn sit(lobby: &mut Lobby, person: usize, slot: Option<u8>) {
+        lobby.machines[person]
+            .node
+            .request(Request::Sit(slot))
+            .unwrap();
+        lobby.until(5, "A new seat", |m| {
+            m.iter().all(|m| m.node.slot(PeerId(person as u64)) == slot)
+        });
+    }
+    // The host watches while guest 1 drives slot 0, so no slot matches a connection number.
+    sit(&mut lobby, 0, None);
+    sit(&mut lobby, 1, None);
+    lobby.machines[2].choose(2, vec![]);
+    for slot in [0, 3] {
+        sit(&mut lobby, 1, Some(slot));
+        lobby.machines[1].choose(slot, paint(&[("axe.bmp", &skin)]));
+        for _ in 0..HZ {
+            lobby.step();
+        }
+        for guest in &mut lobby.machines[1..] {
+            guest.node.request(Request::Ready(true)).unwrap();
+        }
+        lobby.until(20, "Start", |m| m[0].node.can_start());
+        assert!(lobby.machines.iter().all(|m| m.has(&skin)));
+        // Giving up the robot frees its images everywhere.
+        sit(&mut lobby, 1, None);
+        assert!(!lobby.machines.iter().any(|m| m.has(&skin)));
+    }
+    for watcher in [0, 2] {
+        assert_eq!(lobby.machines[watcher].downloaded, [digest(&skin); 2]);
+    }
 }
 
 #[test]

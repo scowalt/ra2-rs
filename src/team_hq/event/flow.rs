@@ -397,7 +397,7 @@ pub fn play(
     event.exhibition.get_or_insert(saved);
     session.network = false;
     session.authority = true;
-    session.local_slot = 0;
+    session.local_slot = Some(0);
     session.net_waiting = false;
     session.net_paused = false;
     session.arena = arena;

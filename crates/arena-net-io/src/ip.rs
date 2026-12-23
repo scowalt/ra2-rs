@@ -58,7 +58,7 @@ pub struct Connection<T: SocketIo = UdpIo> {
     started: u64,
     last_hello: u64,
     pub(crate) discovery: Option<(Discovery, u16)>,
-    admissions: BTreeMap<T::Address, (u64, u8, SessionId)>,
+    admissions: BTreeMap<T::Address, (u64, PeerId, SessionId)>,
     /// Host: what a guest must know. Guest: what the player typed.
     password: Option<RoomPassword>,
     /// Host: the open challenge of each address that is joining. One challenge, one guess.
@@ -238,16 +238,16 @@ impl<T: SocketIo> Connection<T> {
                     manifest,
                     password,
                 } if self.node.local == HOST => {
-                    if let Some((old, slot, session)) = self.admissions.get(&address)
+                    if let Some((old, peer, session)) = self.admissions.get(&address)
                         && *old == nonce
-                        && self.node.linked(PeerId(*slot as u64))
+                        && self.node.linked(*peer)
                     {
                         self.io
                             .raw_send(
                                 address,
                                 &raw(&Control::Welcome {
                                     nonce,
-                                    slot: *slot,
+                                    peer: peer.0 as u8,
                                     session: session.0,
                                 })?,
                             )
@@ -258,7 +258,7 @@ impl<T: SocketIo> Connection<T> {
                         Some("Incompatible engine, game assets or physics settings")
                     } else if self.node.stage != Stage::Lobby {
                         Some("The match has already started")
-                    } else if self.node.players.len() >= self.node.settings.capacity() {
+                    } else if self.node.full() {
                         Some("The lobby is full")
                     } else {
                         None
@@ -287,10 +287,10 @@ impl<T: SocketIo> Connection<T> {
                             .map_err(io_error)?;
                         continue;
                     }
-                    let Some(slot) = (1..self.node.settings.capacity() as u8).find(|s| {
-                        !self.node.players.contains_key(s) && !self.node.linked(PeerId(*s as u64))
+                    let Some(peer) = (1..MAX_PEERS as u64).map(PeerId).find(|peer| {
+                        !self.node.seats.contains_key(peer) && !self.node.linked(*peer)
                     }) else {
-                        // The free slot still delivers a kick notice. The client asks again.
+                        // The free place still delivers a kick notice. The client asks again.
                         continue;
                     };
                     if let Some(refusal) = self.refuse(address, nonce, password) {
@@ -302,20 +302,16 @@ impl<T: SocketIo> Connection<T> {
                     let session = SessionId(
                         ((crate::ip::nonce() as u128) << 64) | crate::ip::nonce() as u128,
                     );
-                    self.io.add_route(PeerId(slot as u64), address)?;
-                    self.node.add_peer_with_mtu(
-                        PeerId(slot as u64),
-                        session,
-                        now,
-                        self.io.mtu(address),
-                    )?;
-                    self.admissions.insert(address, (nonce, slot, session));
+                    self.io.add_route(peer, address)?;
+                    self.node
+                        .add_peer_with_mtu(peer, session, now, self.io.mtu(address))?;
+                    self.admissions.insert(address, (nonce, peer, session));
                     self.io
                         .raw_send(
                             address,
                             &raw(&Control::Welcome {
                                 nonce,
-                                slot,
+                                peer: peer.0 as u8,
                                 session: session.0,
                             })?,
                         )
@@ -323,13 +319,13 @@ impl<T: SocketIo> Connection<T> {
                 }
                 Control::Welcome {
                     nonce,
-                    slot,
+                    peer,
                     session,
                 } if self.remote == Some(address)
                     && nonce == self.nonce
                     && self.node.links.is_empty() =>
                 {
-                    self.node.local = PeerId(slot as u64);
+                    self.node.local = PeerId(peer as u64);
                     self.io.set_local(self.node.local);
                     self.io.add_route(HOST, address)?;
                     self.node.add_peer_with_mtu(
@@ -378,15 +374,14 @@ impl<T: SocketIo> Connection<T> {
                 _ => {}
             }
         }
-        // Remove routes promptly, so a vacated lobby slot can reconnect from a new address.
-        for slot in 1..4 {
-            if !self.node.linked(PeerId(slot)) && self.node.local == HOST {
-                self.io.remove_route(PeerId(slot));
+        // Remove routes promptly, so somebody who left can reconnect from a new address.
+        for peer in (1..MAX_PEERS as u64).map(PeerId) {
+            if !self.node.linked(peer) && self.node.local == HOST {
+                self.io.remove_route(peer);
             }
         }
-        self.admissions.retain(|address, (_, slot, _)| {
-            self.node.linked(PeerId(*slot as u64))
-                && self.io.route(PeerId(*slot as u64)) == Some(*address)
+        self.admissions.retain(|address, (_, peer, _)| {
+            self.node.linked(*peer) && self.io.route(*peer) == Some(*address)
         });
         if let Some((discovery, _)) = &self.discovery {
             discovery.answer_available(self.advertisement().as_ref())?;
@@ -396,15 +391,12 @@ impl<T: SocketIo> Connection<T> {
 
     pub(crate) fn advertisement(&self) -> Option<Advertisement> {
         let node = &self.node;
-        if node.local != HOST
-            || node.stage != Stage::Lobby
-            || node.players.len() >= node.settings.capacity()
-        {
+        if node.local != HOST || node.stage != Stage::Lobby || node.full() {
             return None;
         }
         Some(Advertisement {
             lobby_id: self.nonce,
-            host: node.players.get(&0)?.alias.clone(),
+            host: node.alias(HOST)?.to_owned(),
             name: node.settings.name.clone(),
             port: self.discovery.as_ref().map_or(GAME_PORT, |(_, port)| *port),
             occupied: node.players.len() as u8,
@@ -421,7 +413,7 @@ mod tests {
     fn admission_is_bounded_versioned_and_nonce_checked_before_session() {
         let c = Control::Welcome {
             nonce: 7,
-            slot: 1,
+            peer: 1,
             session: 9,
         };
         let b = raw(&c).unwrap();

@@ -12,7 +12,9 @@ pub mod textures;
 pub mod transport;
 
 pub type Tick = u64;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct PeerId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BodyId(pub u32);
@@ -22,9 +24,11 @@ pub const HOST: PeerId = PeerId(0);
 pub const HZ: u64 = 120;
 pub const DT: f32 = 1. / HZ as f32;
 pub const MAX_PLAYERS: usize = 4;
+/// Everybody in a lobby, host included. Those without a robot slot are spectators.
+pub const MAX_PEERS: usize = 8;
 pub const MAX_BODIES: usize = 128;
 pub const HISTORY: usize = 360;
-pub const PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

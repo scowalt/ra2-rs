@@ -15,8 +15,8 @@ use std::{
 };
 #[derive(Clone, Debug)]
 pub enum Notice {
-    Connected(u8),
-    Roster(Settings, Vec<Player>, u64),
+    Connected(PeerId),
+    Roster(Settings, Vec<Player>, Seats, u64),
     StartAvailable(bool),
     Bot(Digest, Vec<u8>),
     /// Textures of a robot from another machine. Answer with `Request::Textures`.
@@ -50,6 +50,8 @@ pub enum Request {
     Eject(u8),
     Alias(String),
     Ready(bool),
+    /// Take a free robot slot, or give up the robot and watch.
+    Sit(Option<u8>),
     Settings(Settings),
     Start,
     Loaded(u64),
@@ -83,6 +85,7 @@ pub struct Node {
     pub stage: Stage,
     pub settings: Settings,
     pub players: BTreeMap<u8, Player>,
+    pub seats: Seats,
     pub epoch: u64,
     pub links: BTreeMap<PeerId, LinkEndpoint>,
     pub bots: BTreeMap<Digest, Vec<u8>>,
@@ -143,6 +146,11 @@ impl Node {
             } else {
                 BTreeMap::new()
             },
+            seats: if local == HOST {
+                Seats::from([(HOST, Seat::Robot(0))])
+            } else {
+                Seats::new()
+            },
             epoch: 0,
             links: BTreeMap::new(),
             bots: BTreeMap::new(),
@@ -165,6 +173,60 @@ impl Node {
             start_available: false,
         })
     }
+    /// The robot slot this person drives, or `None` for a spectator.
+    pub fn slot(&self, peer: PeerId) -> Option<u8> {
+        match self.seats.get(&peer) {
+            Some(Seat::Robot(slot)) => Some(*slot),
+            _ => None,
+        }
+    }
+    pub fn alias(&self, peer: PeerId) -> Option<&str> {
+        match self.seats.get(&peer)? {
+            Seat::Robot(slot) => self.players.get(slot).map(|p| p.alias.as_str()),
+            Seat::Spectator { alias } => Some(alias),
+        }
+    }
+    fn set_alias(&mut self, peer: PeerId, new: String) -> Result<()> {
+        match self.seats.get_mut(&peer).ok_or(Error::Unauthorized)? {
+            Seat::Robot(slot) => self.players.get_mut(slot).ok_or(Error::Unauthorized)?.alias = new,
+            Seat::Spectator { alias } => *alias = new,
+        }
+        Ok(())
+    }
+    /// Moves a person between a robot slot and the spectators. A slot that somebody else took
+    /// first leaves them where they are; the roster they already have says so.
+    fn sit(&mut self, peer: PeerId, wanted: Option<u8>) -> Result<()> {
+        if self.stage != Stage::Lobby {
+            return Ok(());
+        }
+        let alias = self.alias(peer).ok_or(Error::Unauthorized)?.to_owned();
+        match (self.slot(peer), wanted) {
+            (Some(slot), None) => {
+                self.players.remove(&slot);
+                self.seats.insert(peer, Seat::Spectator { alias });
+                self.forget_textures();
+                self.update_transfers()?;
+            }
+            (None, Some(slot))
+                if (slot as usize) < self.settings.capacity()
+                    && !self.players.contains_key(&slot) =>
+            {
+                self.players.insert(
+                    slot,
+                    Player {
+                        alias,
+                        ..empty(slot)
+                    },
+                );
+                self.seats.insert(peer, Seat::Robot(slot));
+            }
+            _ => return Ok(()),
+        }
+        self.roster()
+    }
+    pub fn full(&self) -> bool {
+        self.seats.len() >= MAX_PEERS
+    }
     pub fn add_peer(&mut self, peer: PeerId, session: SessionId, now: u64) -> Result<()> {
         self.add_peer_with_mtu(peer, session, now, arena_net::transport::MTU)
     }
@@ -178,11 +240,7 @@ impl Node {
         if self.stage != Stage::Lobby || peer == self.local || self.linked(peer) {
             return Err(Error::Phase);
         }
-        if self.local == HOST
-            && (peer.0 >= self.settings.capacity() as u64
-                || self.players.len() >= self.settings.capacity()
-                || self.players.contains_key(&(peer.0 as u8)))
-        {
+        if self.local == HOST && peer.0 >= MAX_PEERS as u64 {
             return Err(Error::Limit);
         }
         self.links
@@ -190,12 +248,27 @@ impl Node {
         self.last_seen.insert(peer, now);
         self.installed.insert(peer, BTreeSet::new());
         if self.local == HOST {
-            self.players.insert(peer.0 as u8, empty(peer.0 as u8));
+            // Once every robot slot is taken, further guests watch.
+            let free = (0..self.settings.capacity() as u8).find(|s| !self.players.contains_key(s));
+            let alias = format!("Player {}", peer.0 + 1);
+            let seat = match free {
+                Some(slot) => {
+                    self.players.insert(
+                        slot,
+                        Player {
+                            alias,
+                            ..empty(slot)
+                        },
+                    );
+                    Seat::Robot(slot)
+                }
+                None => Seat::Spectator { alias },
+            };
+            self.seats.insert(peer, seat);
             self.roster()?;
         } else {
             self.send(HOST, Control::Connected)?;
-            self.notices
-                .push_back(Notice::Connected(self.local.0 as u8));
+            self.notices.push_back(Notice::Connected(self.local));
         }
         Ok(())
     }
@@ -222,10 +295,15 @@ impl Node {
         self.broadcast(Control::Roster {
             settings: self.settings.clone(),
             players: ps.clone(),
+            seats: self.seats.clone(),
             epoch: self.epoch,
         })?;
-        self.notices
-            .push_back(Notice::Roster(self.settings.clone(), ps, self.epoch));
+        self.notices.push_back(Notice::Roster(
+            self.settings.clone(),
+            ps,
+            self.seats.clone(),
+            self.epoch,
+        ));
         Ok(())
     }
     fn offer(&mut self, peer: PeerId, digest: Digest) -> Result<()> {
@@ -256,19 +334,19 @@ impl Node {
     /// The roster goes first: guests keep textures only for slots that are in it.
     fn announce_robot(&mut self, slot: u8) -> Result<()> {
         self.roster()?;
-        let owner = PeerId(u64::from(slot));
         for peer in self.links.keys().copied().collect::<Vec<_>>() {
-            if peer != owner {
+            // The owner told us what they are.
+            if self.slot(peer) != Some(slot) {
                 self.send(peer, self.textures_control(slot))?;
             }
         }
         Ok(())
     }
     fn selected(&mut self, peer: PeerId, mut p: Player) -> Result<()> {
-        if self.stage != Stage::Lobby || !self.players.contains_key(&(peer.0 as u8)) {
+        if self.stage != Stage::Lobby {
             return Err(Error::Phase);
         }
-        p.slot = peer.0 as u8;
+        p.slot = self.slot(peer).ok_or(Error::Phase)?;
         p.ready = false;
         p.computer = false;
         p.validate()?;
@@ -319,7 +397,7 @@ impl Node {
                 Control::Alias(alias.clone()).validate()?;
                 if self.local == HOST {
                     self.settings.name = Settings::lobby_name(&alias);
-                    self.players.get_mut(&0).ok_or(Error::Phase)?.alias = alias;
+                    self.set_alias(HOST, alias)?;
                     self.roster()?;
                 } else {
                     self.send(HOST, Control::Alias(alias))?;
@@ -332,8 +410,7 @@ impl Node {
                 if self.stage != Stage::Lobby {
                     return Err(Error::Phase);
                 }
-                if p.slot == 0
-                    || p.slot as usize >= self.settings.capacity()
+                if p.slot as usize >= self.settings.capacity()
                     || self.players.get(&p.slot).is_some_and(|p| !p.computer)
                     || bytes.is_empty()
                     || bytes.len() > MAX_BOT_BYTES
@@ -359,7 +436,7 @@ impl Node {
                 if self.local != HOST {
                     return Err(Error::Unauthorized);
                 }
-                if self.stage != Stage::Lobby || slot == 0 {
+                if self.stage != Stage::Lobby || self.slot(HOST) == Some(slot) {
                     return Err(Error::Phase);
                 }
                 match self.players.get(&slot) {
@@ -369,7 +446,12 @@ impl Node {
                         self.roster()?;
                     }
                     Some(_) => {
-                        let peer = PeerId(slot.into());
+                        let peer = self
+                            .seats
+                            .iter()
+                            .find(|(_, seat)| **seat == Seat::Robot(slot))
+                            .map(|(peer, _)| *peer)
+                            .ok_or(Error::Conflict)?;
                         self.send(peer, Control::Leave(KICKED.into()))?;
                         self.drop_peer(peer, Departure::Kicked)?;
                     }
@@ -383,7 +465,8 @@ impl Node {
                 }
                 p.digest = *blake3::hash(&bytes).as_bytes();
                 p.size = bytes.len() as u32;
-                p.slot = self.local.0 as u8;
+                // A guest learns their slot from the first roster.
+                p.slot = self.slot(self.local).ok_or(Error::Phase)?;
                 p.validate()?;
                 let textures = validate_paint(&paint)?;
                 self.bots.insert(p.digest, bytes);
@@ -406,6 +489,13 @@ impl Node {
                     self.set_ready(HOST, value)?;
                 } else {
                     self.send(HOST, Control::Ready(value))?;
+                }
+            }
+            Request::Sit(slot) => {
+                if self.local == HOST {
+                    self.sit(HOST, slot)?;
+                } else {
+                    self.send(HOST, Control::Sit(slot))?;
                 }
             }
             Request::Settings(settings) => {
@@ -450,7 +540,9 @@ impl Node {
             Request::Wiring(w) => {
                 w.validate()?;
                 if self.local == HOST {
-                    self.inputs.insert(0, w);
+                    if let Some(slot) = self.slot(HOST) {
+                        self.inputs.insert(slot, w);
+                    }
                 } else {
                     self.links
                         .get_mut(&HOST)
@@ -491,13 +583,9 @@ impl Node {
                 self.notices.push_back(Notice::Pause(tick, paused));
             }
             Request::Chat(text) => {
-                let text = text.chars().take(256).collect::<String>();
+                let text = text[..text.floor_char_boundary(256)].to_owned();
                 if self.local == HOST {
-                    let alias = self
-                        .players
-                        .get(&0)
-                        .map_or("Host", |p| &p.alias)
-                        .to_string();
+                    let alias = self.alias(HOST).unwrap_or("Host").to_owned();
                     self.broadcast(Control::Chat {
                         alias: alias.clone(),
                         text: text.clone(),
@@ -559,10 +647,8 @@ impl Node {
         if self.stage != Stage::Lobby {
             return Err(Error::Phase);
         }
-        let p = self
-            .players
-            .get_mut(&(peer.0 as u8))
-            .ok_or(Error::Unauthorized)?;
+        let slot = self.slot(peer).ok_or(Error::Unauthorized)?;
+        let p = self.players.get_mut(&slot).ok_or(Error::Unauthorized)?;
         // A player can confirm their selection while the BOT is uploading.
         // can_start separately requires its verified installation on every peer.
         if value && p.size == 0 {
@@ -584,12 +670,11 @@ impl Node {
         self.loaded.insert(peer);
         self.begin_when_loaded()
     }
+    /// Spectators load the arena too, so the match waits for everybody in the lobby.
     fn begin_when_loaded(&mut self) -> Result<()> {
-        if self.stage == Stage::Loading
-            && self.loaded.len() == self.players.values().filter(|p| !p.computer).count()
-        {
-            let epoch = self.epoch;
+        if self.stage == Stage::Loading && self.seats.keys().all(|p| self.loaded.contains(p)) {
             self.stage = Stage::Playing;
+            let epoch = self.epoch;
             self.broadcast(Control::Begin { epoch })?;
             self.notices.push_back(Notice::Begin(epoch));
         }
@@ -600,10 +685,7 @@ impl Node {
         if self.local == HOST {
             match c {
                 Control::Alias(alias) => {
-                    self.players
-                        .get_mut(&(from.0 as u8))
-                        .ok_or(Error::Unauthorized)?
-                        .alias = alias;
+                    self.set_alias(from, alias)?;
                     self.roster()?;
                 }
                 Control::Connected => {
@@ -621,10 +703,12 @@ impl Node {
                         self.send(from, self.textures_control(slot))?;
                     }
                 }
+                // A guest can lose their slot, or the match can start, before these arrive.
                 Control::Select(p, textures) => {
-                    if self.stage == Stage::Lobby {
-                        let slot = from.0 as u8;
-                        self.textures.declare(slot, textures.clone());
+                    if self.stage == Stage::Lobby
+                        && let Some(slot) = self.slot(from)
+                    {
+                        self.textures.declare(slot, from, textures.clone());
                         self.notices.push_back(Notice::Textures(slot, textures));
                         self.selected(from, p)?;
                     }
@@ -632,18 +716,14 @@ impl Node {
                 Control::NeedTexture(digest) => self.textures.needed_by(from, digest),
                 Control::HaveTextures(digests) => self.textures.held_by(from, digests),
                 Control::Ready(v) => {
-                    if self.stage == Stage::Lobby {
+                    if self.stage == Stage::Lobby && self.slot(from).is_some() {
                         self.set_ready(from, v)?;
                     }
                 }
+                Control::Sit(slot) => self.sit(from, slot)?,
                 Control::Loaded { epoch } => self.mark_loaded(from, epoch)?,
                 Control::Chat { text, .. } => {
-                    let alias = self
-                        .players
-                        .get(&(from.0 as u8))
-                        .ok_or(Error::Unauthorized)?
-                        .alias
-                        .clone();
+                    let alias = self.alias(from).ok_or(Error::Unauthorized)?.to_owned();
                     self.broadcast(Control::Chat {
                         alias: alias.clone(),
                         text: text.clone(),
@@ -658,9 +738,12 @@ impl Node {
                 }
                 Control::TransferReady(d) => self.enqueue_bot(from, d)?,
                 Control::Offer { digest, size } => {
-                    let player = self.players.get(&(from.0 as u8));
-                    // The offer of a player who has since changed robots is out of date.
-                    if player.is_some_and(|p| p.digest == digest && p.size == size) {
+                    // An offer for a robot this guest no longer has selected is out of date.
+                    if self
+                        .slot(from)
+                        .and_then(|slot| self.players.get(&slot))
+                        .is_some_and(|p| p.digest == digest && p.size == size)
+                    {
                         self.start_upload(from, digest, size)?;
                     }
                 }
@@ -677,15 +760,17 @@ impl Node {
                 Control::Roster {
                     settings,
                     players,
+                    seats,
                     epoch,
                 } => {
                     self.settings = settings.clone();
                     self.epoch = epoch;
                     self.players = players.iter().cloned().map(|p| (p.slot, p)).collect();
+                    self.seats = seats.clone();
                     self.forget_textures();
                     self.update_transfers()?;
                     self.notices
-                        .push_back(Notice::Roster(settings, players.clone(), epoch));
+                        .push_back(Notice::Roster(settings, players.clone(), seats, epoch));
                     for p in players {
                         if p.size > 0 && !self.bots.contains_key(&p.digest) {
                             self.send(HOST, Control::Need(p.digest))?;
@@ -693,8 +778,8 @@ impl Node {
                     }
                 }
                 Control::Textures { slot, textures } => {
-                    if u64::from(slot) != self.local.0 {
-                        self.textures.declare(slot, textures.clone());
+                    if self.slot(self.local) != Some(slot) {
+                        self.textures.declare(slot, HOST, textures.clone());
                         self.notices.push_back(Notice::Textures(slot, textures));
                     }
                 }
@@ -787,39 +872,35 @@ impl Node {
         if self.uploads.contains_key(&d) {
             return Ok(());
         }
-        if self.uploads.len() >= 8 {
-            return Err(Error::Limit);
-        }
         self.uploads
             .insert(d, (from, BotUpload::new(d, size as usize)?));
         self.send(from, Control::TransferReady(d))
     }
     /// Stops BOT transfers for robots that nobody has any more. The host then asks everyone
-    /// who can send a missing BOT; it takes the first offer and ignores the others.
+    /// who can send a missing BOT; it takes the first offer and ignores the others. Transfers
+    /// stay bounded by the robot slots, so their queues need no limit of their own.
     fn update_transfers(&mut self) -> Result<()> {
         let players = &self.players;
-        let has = |slot: u64, d: &Digest| {
-            let player = players.values().find(|p| u64::from(p.slot) == slot);
-            player.is_some_and(|p| p.digest == *d)
-        };
-        let used = |d: &Digest| players.values().any(|p| p.digest == *d);
+        let used = |d: &Digest| players.values().any(|p| p.size > 0 && p.digest == *d);
         if self.local != HOST {
             self.uploads.retain(|d, _| used(d));
             return Ok(());
         }
-        self.uploads.retain(|d, (from, _)| has(from.0, d));
-        self.outbound.retain(|(_, d, _)| used(d));
-        let missing = |p: &&Player| {
-            p.size > 0
-                && !self.bots.contains_key(&p.digest)
-                && !self.uploads.contains_key(&p.digest)
+        let robot = |peer: &PeerId| match self.seats.get(peer) {
+            Some(Seat::Robot(slot)) => players.get(slot).filter(|p| p.size > 0),
+            _ => None,
         };
-        let missing = players.values().filter(missing);
-        let missing = missing.map(|p| (PeerId(u64::from(p.slot)), p.digest));
-        for (peer, digest) in missing.collect::<Vec<_>>() {
-            if self.links.contains_key(&peer) {
-                self.send(peer, Control::Need(digest))?;
-            }
+        self.uploads
+            .retain(|d, (from, _)| robot(from).is_some_and(|p| p.digest == *d));
+        self.outbound.retain(|(_, d, _)| used(d));
+        let missing = self
+            .links
+            .keys()
+            .filter_map(|peer| Some((*peer, robot(peer)?.digest)))
+            .filter(|(_, d)| !self.bots.contains_key(d) && !self.uploads.contains_key(d))
+            .collect::<Vec<_>>();
+        for (peer, digest) in missing {
+            self.send(peer, Control::Need(digest))?;
         }
         Ok(())
     }
@@ -827,11 +908,8 @@ impl Node {
         if !self.bots.contains_key(&d) {
             return Err(Error::Incompatible);
         }
-        // A receiver asks again only when it starts from the first byte.
+        // The receiver starts from the first byte, even if an earlier attempt is still queued.
         self.outbound.retain(|(p, h, _)| *p != to || *h != d);
-        if self.outbound.len() >= 32 {
-            return Err(Error::Limit);
-        }
         self.outbound.push_back((to, d, 0));
         Ok(())
     }
@@ -849,15 +927,14 @@ impl Node {
         if how == Departure::Kicked {
             self.closing.insert(peer, Closing { link, since: None });
         }
-        let slot = peer.0 as u8;
         self.textures.drop_peer(peer);
-        self.peer_rtt_us.remove(&slot);
+        self.peer_rtt_us.remove(&(peer.0 as u8));
         self.last_seen.remove(&peer);
         self.installed.remove(&peer);
         self.loaded.remove(&peer);
-        self.inputs.remove(&slot);
-        self.input_sequences.remove(&slot);
         self.outbound.retain(|(p, _, _)| *p != peer);
+        let slot = self.slot(peer);
+        self.seats.remove(&peer);
         if peer == HOST {
             self.stage = Stage::Closed;
             let reason = match how {
@@ -865,24 +942,25 @@ impl Node {
                 Departure::Left | Departure::Kicked => "The host closed the game.",
             };
             self.notices.push_back(Notice::Disconnected(reason.into()));
+        }
+        if self.stage == Stage::Closed {
             return Ok(());
         }
-        match self.stage {
-            Stage::Closed => return Ok(()),
-            Stage::Lobby => {
+        // A spectator leaves nothing behind.
+        if let Some(slot) = slot {
+            self.inputs.remove(&slot);
+            self.input_sequences.remove(&slot);
+            if self.stage == Stage::Lobby {
                 self.players.remove(&slot);
                 self.forget_textures();
                 self.update_transfers()?;
+            } else if let Some(p) = self.players.get_mut(&slot) {
+                p.computer = true;
+                self.abandoned.insert(slot);
             }
-            Stage::Loading | Stage::Playing => {
-                if let Some(p) = self.players.get_mut(&slot) {
-                    p.computer = true;
-                    self.abandoned.insert(slot);
-                }
-            }
+            self.broadcast(Control::Departed { slot, how })?;
+            self.notices.push_back(Notice::Departed(slot, how));
         }
-        self.broadcast(Control::Departed { slot, how })?;
-        self.notices.push_back(Notice::Departed(slot, how));
         self.roster()?;
         self.begin_when_loaded()
     }
@@ -951,16 +1029,17 @@ impl Node {
                     Message::Wiring(bytes) if self.local == HOST => {
                         let w: Wiring = decode(&bytes)?;
                         w.validate()?;
-                        if w.epoch == self.epoch
+                        if let Some(slot) = self.slot(p)
+                            && w.epoch == self.epoch
                             && w.generation == self.input_generation
                             && self
                                 .input_sequences
-                                .get(&(p.0 as u8))
+                                .get(&slot)
                                 .is_none_or(|old| (w.generation, w.sequence) > *old)
                         {
                             self.input_sequences
-                                .insert(p.0 as u8, (w.generation, w.sequence));
-                            self.inputs.insert(p.0 as u8, w);
+                                .insert(slot, (w.generation, w.sequence));
+                            self.inputs.insert(slot, w);
                         }
                     }
                     Message::GameState(bytes) if p == HOST => {

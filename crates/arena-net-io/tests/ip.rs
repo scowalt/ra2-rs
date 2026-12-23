@@ -124,6 +124,44 @@ fn settings() -> Settings {
     }
 }
 #[test]
+fn a_lobby_admits_spectators_up_to_the_limit_and_then_rejects() {
+    let bus = Rc::new(RefCell::new(Bus {
+        wire: VirtualWire::new(NetworkProfile::ideal(), 3),
+        now: 0,
+    }));
+    let mut host =
+        Connection::host_with_io(settings(), manifest(), MemorySocket::new(bus.clone(), 0))
+            .unwrap();
+    let mut guests = (1..=MAX_PEERS as u16)
+        .map(|socket| {
+            let io = MemorySocket::new(bus.clone(), socket);
+            Connection::client_with_io(settings(), manifest(), io, addr(0)).unwrap()
+        })
+        .collect::<Vec<_>>();
+    for t in 1..=120 {
+        let now = t * 10_000;
+        bus.borrow_mut().now = now;
+        host.poll(now).unwrap();
+        for guest in &mut guests {
+            guest.poll(now).unwrap();
+        }
+    }
+    assert!(host.node.full());
+    assert_eq!(host.node.players.len(), 2);
+    let rejected = guests.pop().unwrap();
+    assert!(
+        rejected
+            .node
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::Disconnected(reason) if reason == "The lobby is full"))
+    );
+    for guest in &guests {
+        assert_eq!(guest.node.stage, Stage::Lobby);
+        assert_eq!(guest.node.seats, host.node.seats);
+    }
+}
+#[test]
 fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slot() {
     let mut p = NetworkProfile::ideal();
     p.upstream_ms = 100;
@@ -158,10 +196,10 @@ fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slo
             .node
             .notices
             .iter()
-            .any(|n| matches!(n, Notice::Connected(1)))
+            .any(|n| matches!(n, Notice::Connected(PeerId(1))))
     );
     assert_eq!(client.node.players.len(), 2);
-    // A third user is rejected as full, without mutating either admitted endpoint.
+    // Both robot slots are taken: the third user watches.
     let mut extra = Connection::client_with_io(
         settings(),
         manifest(),
@@ -176,8 +214,12 @@ fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slo
         client.poll(now).unwrap();
         extra.poll(now).unwrap();
     }
-    assert_eq!(extra.node.stage, Stage::Closed);
+    assert_eq!(extra.node.stage, Stage::Lobby);
+    assert_eq!(extra.node.local, PeerId(2));
+    assert_eq!(extra.node.slot(PeerId(2)), None);
+    assert_eq!(extra.node.seats, host.node.seats);
     assert_eq!(host.node.players.len(), 2);
+    host.node.drop_peer(PeerId(2), Departure::Left).unwrap();
     client.node.request(Request::Leave).unwrap();
     for t in 1441..=1560 {
         let now = t * 1_000_000 / HZ;
@@ -229,7 +271,7 @@ fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slo
 }
 
 #[test]
-fn a_kicked_client_sees_why_and_the_slot_takes_the_next_client_once_the_notice_is_out() {
+fn a_kicked_client_sees_why_while_the_next_client_takes_the_slot() {
     let mut p = NetworkProfile::ideal();
     p.upstream_ms = 100;
     p.downstream_ms = 100;
@@ -264,7 +306,7 @@ fn a_kicked_client_sees_why_and_the_slot_takes_the_next_client_once_the_notice_i
     run(5, &mut [&mut host, &mut kicked]);
     assert_eq!(kicked.node.players.len(), 2);
     host.node.request(Request::Eject(1)).unwrap();
-    // This two-player lobby has one guest slot, and somebody asks for it at once.
+    // This two-player lobby has one free robot slot, and somebody asks for it at once.
     let mut next = client(2);
     run(1, &mut [&mut host, &mut kicked, &mut next]);
     assert_eq!(kicked.node.stage, Stage::Closed);
@@ -273,7 +315,9 @@ fn a_kicked_client_sees_why_and_the_slot_takes_the_next_client_once_the_notice_i
     ));
     assert_eq!(next.node.stage, Stage::Lobby);
     run(5, &mut [&mut host, &mut next]);
-    assert_eq!(next.node.local, PeerId(1));
+    // The connection that still delivers the notice is not reused, but its robot slot is.
+    assert_eq!(next.node.local, PeerId(2));
+    assert_eq!(next.node.slot(next.node.local), Some(1));
     assert_eq!(next.node.players.len(), 2);
     assert_eq!(host.node.players.len(), 2);
 }
@@ -325,7 +369,7 @@ fn told(guest: &mut Client) -> Vec<String> {
         .filter_map(|n| match n {
             Notice::Password { refused: false } => Some("password?".into()),
             Notice::Password { refused: true } => Some("wrong password".into()),
-            Notice::Connected(slot) => Some(format!("connected {slot}")),
+            Notice::Connected(peer) => Some(format!("connected {}", peer.0)),
             Notice::Disconnected(reason) => Some(reason),
             _ => None,
         })
@@ -373,24 +417,30 @@ fn an_open_room_never_asks_and_a_full_locked_room_says_so_first() {
     let mut first = room.guest(1);
     room.run(2, &mut [&mut first]);
     assert_eq!(told(&mut first), ["connected 1"]);
-    // Locking the lobby later keeps the players who are already in.
+    // Two robot slots, and every other place is taken by spectators.
+    let last = MAX_PEERS as u16;
+    let mut guests = (2..last).map(|n| room.guest(n)).collect::<Vec<_>>();
+    guests.insert(0, first);
+    room.run(2, &mut guests.iter_mut().collect::<Vec<_>>());
+    // Locking the lobby later keeps the people who are already in.
     room.host.set_password(RoomPassword::new("late"));
-    room.run(2, &mut [&mut first]);
-    assert_eq!(room.host.node.players.len(), 2);
-    let mut second = room.guest(2);
-    room.run(2, &mut [&mut first, &mut second]);
-    assert_eq!(told(&mut second), ["The lobby is full"]);
+    let mut extra = room.guest(last);
+    guests.push(extra);
+    room.run(2, &mut guests.iter_mut().collect::<Vec<_>>());
+    extra = guests.pop().unwrap();
+    assert_eq!(room.host.node.seats.len(), MAX_PEERS);
+    assert_eq!(told(&mut extra), ["The lobby is full"]);
     room.host
         .node
         .drop_peer(PeerId(1), Departure::Left)
         .unwrap();
-    let mut third = room.guest(3);
-    room.run(2, &mut [&mut third]);
-    assert_eq!(told(&mut third), ["password?"]);
+    let mut next = room.guest(last + 1);
+    room.run(2, &mut [&mut next]);
+    assert_eq!(told(&mut next), ["password?"]);
     // Opening the room lets a player in who is still looking at the prompt.
     room.host.set_password(None);
-    room.run(2, &mut [&mut third]);
-    assert_eq!(told(&mut third), ["connected 1"]);
+    room.run(2, &mut [&mut next]);
+    assert_eq!(told(&mut next), ["connected 1"]);
 }
 
 #[test]

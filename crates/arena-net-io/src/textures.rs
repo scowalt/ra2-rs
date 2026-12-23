@@ -27,6 +27,8 @@ struct Push {
 pub struct TextureSync {
     host: bool,
     robots: BTreeMap<u8, Vec<TextureRef>>,
+    /// Who sends the textures of the robot in a slot. A guest gets all of them from the host.
+    sources: BTreeMap<u8, PeerId>,
     /// Slots whose list has been compared with the files on this machine.
     surveyed: BTreeSet<u8>,
     content: BTreeMap<Digest, Arc<[u8]>>,
@@ -42,6 +44,7 @@ impl TextureSync {
         Self {
             host,
             robots: BTreeMap::new(),
+            sources: BTreeMap::new(),
             surveyed: BTreeSet::new(),
             content: BTreeMap::new(),
             pulls: BTreeMap::new(),
@@ -65,21 +68,21 @@ impl TextureSync {
                 (t, (digest, bytes))
             })
             .unzip();
-        self.set_robot(slot, textures);
+        self.set_robot(slot, HOST, textures);
         self.survey(slot, content);
     }
-    /// A robot chosen by another player.
-    pub fn declare(&mut self, slot: u8, textures: Vec<TextureRef>) {
+    /// A robot chosen by another player, whose textures `source` can send.
+    pub fn declare(&mut self, slot: u8, source: PeerId, textures: Vec<TextureRef>) {
         let own = textures.iter().map(|t| t.digest).collect::<Vec<_>>();
-        self.set_robot(slot, textures);
+        self.set_robot(slot, source, textures);
         if self.host {
             // Its owner already has everything it uses and is not asked to report it.
-            let owner = PeerId(u64::from(slot));
-            self.held.entry(owner).or_default().extend(own);
+            self.held.entry(source).or_default().extend(own);
         }
     }
-    fn set_robot(&mut self, slot: u8, textures: Vec<TextureRef>) {
+    fn set_robot(&mut self, slot: u8, source: PeerId, textures: Vec<TextureRef>) {
         self.surveyed.remove(&slot);
+        self.sources.insert(slot, source);
         self.robots.insert(slot, textures);
         self.prune();
     }
@@ -105,6 +108,7 @@ impl TextureSync {
     /// Forgets robots that left the lobby.
     pub fn retain_slots(&mut self, keep: impl Fn(u8) -> bool) {
         self.robots.retain(|slot, _| keep(*slot));
+        self.sources.retain(|slot, _| keep(*slot));
         self.surveyed.retain(|slot| keep(*slot));
         self.prune();
     }
@@ -120,15 +124,16 @@ impl TextureSync {
     pub fn requests(&mut self) -> Result<Vec<(PeerId, Digest)>> {
         let mut wanted: BTreeMap<Digest, (u32, BTreeSet<PeerId>)> = BTreeMap::new();
         for slot in &self.surveyed {
-            let owner = PeerId(u64::from(*slot));
+            let Some(from) = self.sources.get(slot) else {
+                continue;
+            };
             for t in self.robots.get(slot).into_iter().flatten() {
                 if !self.content.contains_key(&t.digest) {
-                    let from = if self.host { owner } else { HOST };
                     wanted
                         .entry(t.digest)
                         .or_insert((t.size, BTreeSet::new()))
                         .1
-                        .insert(from);
+                        .insert(*from);
                 }
             }
         }
@@ -246,18 +251,15 @@ impl TextureSync {
         for held in self.held.values_mut() {
             held.retain(|d| used.contains(d));
         }
-        let robots = &self.robots;
+        // Only somebody with that robot can send it.
+        let (robots, sources) = (&self.robots, &self.sources);
         self.pulls.retain(|digest, pull| {
-            let uses = |t: &TextureRef| t.digest == *digest;
-            if self.host {
-                // Only the player with that robot can send it.
-                let robot = robots
-                    .iter()
-                    .find(|(slot, _)| pull.from.0 == u64::from(**slot));
-                robot.is_some_and(|(_, textures)| textures.iter().any(uses))
-            } else {
-                used.contains(digest)
-            }
+            sources
+                .iter()
+                .filter(|(_, source)| **source == pull.from)
+                .filter_map(|(slot, _)| robots.get(slot))
+                .flatten()
+                .any(|t| t.digest == *digest)
         });
     }
 }

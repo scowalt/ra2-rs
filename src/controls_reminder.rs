@@ -93,9 +93,8 @@ fn screen<'a>(
     };
     let robot = match page {
         Page::Match => session
-            .robots
-            .iter()
-            .find(|r| r.id as usize == session.local_slot + 1)
+            .local_slot
+            .and_then(|slot| session.robot(slot))
             .and_then(|r| r.document.as_ref()),
         Page::Workshop if editor.mode == Mode::Test => {
             garage.document.as_ref().filter(|_| editor.dialog.is_none())
@@ -203,7 +202,7 @@ mod tests {
             back: Page::Main,
         })
         .insert_resource(Session {
-            local_slot: 1,
+            local_slot: Some(1),
             robots: vec![
                 instance(1, robot("Opponent", &[])),
                 instance(
@@ -294,6 +293,13 @@ mod tests {
         ]
         .map(|(slot, image, name, keys)| (slot, image.into(), name.into(), keys.into()));
         assert_eq!(wired, expected);
+        assert!(!f1(&mut app));
+    }
+
+    #[test]
+    fn a_spectator_has_no_controls_to_show() {
+        let mut app = game(Page::Match);
+        app.world_mut().resource_mut::<Session>().local_slot = None;
         assert!(!f1(&mut app));
     }
 

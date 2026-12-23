@@ -6,6 +6,7 @@ use crate::battle::{
 };
 use service::PeerStatus;
 
+const GUEST: PeerId = PeerId(3);
 fn player(slot: u8, alias: &str, bot_name: &str) -> Player {
     Player {
         slot,
@@ -23,12 +24,14 @@ fn host() -> Multiplayer {
         host: true,
         screen: Screen::Playing,
         players: vec![player(0, "Host", "Rivet"), player(1, "Guest", "Scout")],
+        // The guest's connection number is not their slot.
+        seats: Seats::from([(HOST, Seat::Robot(0)), (GUEST, Seat::Robot(1))]),
         ..Default::default()
     }
 }
 fn set_silent(net: &mut Multiplayer, stale: bool) {
     net.peers = BTreeMap::from([(
-        1,
+        3,
         PeerStatus {
             stale,
             ..Default::default()
@@ -43,8 +46,8 @@ fn departure_lines_say_who_left_and_what_happens_to_the_robot() {
         ..default()
     };
     let line = |net: &mut Multiplayer, how, battle: &Session| {
-        net.announce_departure(1, how, battle, 10.);
-        net.chat.back().unwrap().clone()
+        net.announce_departure(1, how, battle, Duration::from_secs(10));
+        net.chat.log.all().next_back().unwrap().to_owned()
     };
     let mut net = host();
     assert_eq!(
@@ -67,8 +70,6 @@ fn departure_lines_say_who_left_and_what_happens_to_the_robot() {
         line(&mut net, Departure::Kicked, &battle),
         "Guest was removed by the host."
     );
-    assert_eq!(net.match_notices(17.9).lines().count(), 5);
-    assert_eq!(net.match_notices(18.), "");
 }
 
 #[test]
@@ -76,9 +77,11 @@ fn an_eject_prompt_closes_when_its_player_leaves_first() {
     let mut net = host();
     net.ejecting = Some(1);
     let (settings, players) = (net.settings.clone(), net.players.clone());
-    net.update_roster(settings.clone(), players.clone(), 0);
+    let mut seats = net.seats.clone();
+    net.update_roster(settings.clone(), players.clone(), seats.clone(), 0);
     assert_eq!(net.ejecting, Some(1));
-    net.update_roster(settings, players[..1].to_vec(), 0);
+    seats.remove(&GUEST);
+    net.update_roster(settings, players[..1].to_vec(), seats, 0);
     assert_eq!(net.ejecting, None);
 }
 
@@ -86,7 +89,7 @@ fn an_eject_prompt_closes_when_its_player_leaves_first() {
 fn a_guest_kicked_while_choosing_a_robot_lands_on_a_usable_browser() {
     let mut net = Multiplayer {
         host: false,
-        local: 1,
+        peer: GUEST,
         screen: Screen::Lobby,
         picker: true,
         ..host()
@@ -107,7 +110,7 @@ fn the_computer_drives_departed_and_silent_players_only_on_the_host() {
     assert!(net.computer_drives(1));
     // A guest whose own link stalls must not take the host's robot for a computer.
     let mut guest = Multiplayer {
-        local: 1,
+        peer: GUEST,
         host: false,
         ..host()
     };

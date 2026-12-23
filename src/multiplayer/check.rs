@@ -18,6 +18,11 @@ struct Harness {
     client_ready_sent: bool,
     host: Node,
     client: Node,
+    /// The client's robot, until the first roster gives it a slot.
+    client_robot: Option<Request>,
+    /// A second guest: the duel has no robot slot left for them.
+    watcher: Node,
+    heard: Vec<(String, String)>,
     wire: VirtualWire,
     commands: mpsc::Receiver<service::Command>,
     events: mpsc::SyncSender<service::Event>,
@@ -36,6 +41,7 @@ struct Harness {
     ended: Option<String>,
     /// What the other machine found for the robots in this lobby.
     client_textures: textures::Textures,
+    watcher_textures: textures::Textures,
     /// Strikes the guest endpoint really received over the wire.
     strikes: Vec<(u8, Strike)>,
     drawn: u64,
@@ -107,22 +113,24 @@ fn setup(world: &mut World) {
     let mut client = Node::new(PeerId(1), settings.clone()).unwrap();
     host.add_peer(PeerId(1), SessionId(777), 0).unwrap();
     client.add_peer(HOST, SessionId(777), 0).unwrap();
-    client
-        .request(Request::Select(
-            Player {
-                slot: 1,
-                computer: false,
-                alias: "Remote".into(),
-                team: "Варяг".into(),
-                bot_name: robot.name.clone(),
-                digest: [0; 32],
-                size: 0,
-                ready: false,
-            },
-            bytes,
-            paint,
-        ))
-        .unwrap();
+    let mut watcher = Node::new(PeerId(2), settings.clone()).unwrap();
+    host.add_peer(PeerId(2), SessionId(778), 0).unwrap();
+    watcher.add_peer(HOST, SessionId(778), 0).unwrap();
+    watcher.request(Request::Alias("Ann".into())).unwrap();
+    let client_robot = Request::Select(
+        Player {
+            slot: 1,
+            computer: false,
+            alias: "Remote".into(),
+            team: "Варяг".into(),
+            bot_name: robot.name.clone(),
+            digest: [0; 32],
+            size: 0,
+            ready: false,
+        },
+        bytes,
+        paint,
+    );
     let (tx, commands) = mpsc::sync_channel(256);
     let (events, rx) = mpsc::sync_channel(512);
     {
@@ -164,6 +172,9 @@ fn setup(world: &mut World) {
         client_ready_sent: false,
         host,
         client,
+        client_robot: Some(client_robot),
+        watcher,
+        heard: Vec::new(),
         wire: VirtualWire::new(profile, 19),
         commands,
         events,
@@ -180,6 +191,7 @@ fn setup(world: &mut World) {
         frozen: None,
         ended: None,
         client_textures: default(),
+        watcher_textures: default(),
         strikes: vec![],
         drawn: 0,
     });
@@ -192,10 +204,19 @@ fn tick(world: &mut World) {
     for c in h.commands.try_iter() {
         match c {
             service::Command::Game(r) => {
-                if (12..100).contains(&h.stage) {
+                if (180..200).contains(&h.stage) {
+                    assert!(
+                        !matches!(r, Request::Wiring(_)),
+                        "A spectator sent robot controls"
+                    );
+                    h.watcher.request(r).unwrap();
+                } else if (12..100).contains(&h.stage) || h.stage == 303 {
                     h.client.request(r).unwrap();
                 } else {
-                    h.host.request(r).unwrap();
+                    let request = format!("{r:?}");
+                    h.host
+                        .request(r)
+                        .unwrap_or_else(|e| panic!("{e:?} at stage {}: {request:.200}", h.stage));
                 }
             }
             service::Command::Host(settings, _, _, password) => {
@@ -285,6 +306,25 @@ fn tick(world: &mut World) {
     }
     h.host.pump(now, &mut h.wire).unwrap();
     h.client.pump(now, &mut h.wire).unwrap();
+    h.watcher.pump(now, &mut h.wire).unwrap();
+    if h.client.slot(PeerId(1)).is_some()
+        && let Some(robot) = h.client_robot.take()
+    {
+        h.client.request(robot).unwrap();
+    }
+    for n in h.watcher.notices.drain(..).collect::<Vec<_>>() {
+        match n {
+            Notice::Prepare(e) => h.watcher.request(Request::Loaded(e)).unwrap(),
+            Notice::Chat(alias, text) => h.heard.push((alias, text)),
+            Notice::Textures(slot, textures) => {
+                let catalog = world.resource::<Catalog>();
+                let found = h.watcher_textures.declare(slot, textures, catalog);
+                h.watcher.request(Request::Textures(slot, found)).unwrap();
+            }
+            Notice::Texture(digest, bytes) => h.watcher_textures.store(digest, bytes),
+            _ => {}
+        }
+    }
     if h.frames.is_multiple_of(30) {
         let _ = h
             .events
@@ -416,23 +456,16 @@ fn click(world: &mut World, h: &mut Harness, name: &str) {
 /// A guest joins the open lobby and picks a robot the host already has.
 fn rejoin(h: &mut Harness) {
     let now = h.frames * 1_000_000 / 60;
-    let robot = h.host.players[&0].clone();
+    let session = SessionId(779);
+    let robot = Player {
+        alias: "Remote".into(),
+        ..h.host.players[&0].clone()
+    };
     let bytes = h.host.bots[&robot.digest].clone();
-    let session = SessionId(778);
+    h.client_robot = Some(Request::Select(robot, bytes, vec![]));
     h.client = Node::new(PeerId(1), h.host.settings.clone()).unwrap();
     h.host.add_peer(PeerId(1), session, now).unwrap();
     h.client.add_peer(HOST, session, now).unwrap();
-    h.client
-        .request(Request::Select(
-            Player {
-                slot: 1,
-                alias: "Remote".into(),
-                ..robot
-            },
-            bytes,
-            vec![],
-        ))
-        .unwrap();
     h.client.request(Request::Alias("Remote".into())).unwrap();
 }
 fn click_at(world: &mut World, h: &mut Harness, point: Vec2) {
@@ -487,7 +520,7 @@ fn check_ready(world: &World, slot: usize, ready: bool) {
     );
     assert_eq!(
         output.hits.iter().any(|hit| hit.name == name),
-        slot == world.resource::<Multiplayer>().local
+        world.resource::<Multiplayer>().is_local(slot)
     );
 }
 
@@ -516,6 +549,83 @@ fn resize_check_window(world: &mut World, image: &Handle<Image>, width: u32, hei
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
         None,
     );
+}
+
+fn settings_file() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "ra2-multiplayer-check-{}/settings.ron",
+        std::process::id()
+    ))
+}
+fn shown(world: &World, region: &str) -> bool {
+    world
+        .resource::<legacy_ui::Output>()
+        .regions
+        .contains_key(region)
+}
+fn driving(world: &World) -> bool {
+    let robot = &world.resource::<battle::Session>().robots[0];
+    robot
+        .commands
+        .iter()
+        .any(|c| c.drive != 0. || c.steer != 0. || c.fire)
+}
+/// Rendering ten seconds of battle only to watch a message fade would take minutes.
+fn age_message(world: &mut World, seconds: f32) {
+    let now = world.resource::<Time<Real>>().elapsed();
+    let mut net = world.resource_mut::<Multiplayer>();
+    net.chat.log = Default::default();
+    net.chat
+        .log
+        .push("Ann", "Go!", now - Duration::from_secs_f32(seconds));
+}
+fn check_spectators(world: &World, names: &[&str]) {
+    let rows = &world.resource::<legacy_ui::State>().cells["spectator list"];
+    let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, names);
+    let output = world.resource::<legacy_ui::Output>();
+    let list = output.regions["spectator list"];
+    for control in ["generate invite", "copy invite", "chat textbox"] {
+        for hit in output.hits.iter().filter(|hit| hit.name == control) {
+            assert!(
+                hit.rect.intersect(list).is_empty(),
+                "{control} covers the list"
+            );
+        }
+    }
+}
+/// The robot the camera really frames, which the label must name.
+fn watched_by_camera(world: &World) -> usize {
+    let s = world.resource::<battle::Session>();
+    let camera = world.get::<Transform>(s.camera).unwrap();
+    let off_axis = |robot: &crate::gameplay::RobotInstance| {
+        let body = world.get::<Transform>(robot.bodies[0]).unwrap();
+        camera
+            .forward()
+            .angle_between(body.translation - camera.translation)
+    };
+    let robot = s
+        .robots
+        .iter()
+        .min_by(|a, b| off_axis(a).total_cmp(&off_axis(b)))
+        .unwrap();
+    let slot = robot.id as usize - 1;
+    let name = &robot.document.as_ref().unwrap().name;
+    let label = &world.resource::<legacy_ui::State>().values["camera textbox"];
+    assert!(label.starts_with(&format!("Watching {name}")), "{label}");
+    assert_eq!(slot, s.watched);
+    slot
+}
+fn show_frame(world: &mut World, h: &Harness, later: u64, change: impl FnOnce(&mut Frame)) {
+    let mut frame = h.latest.clone().unwrap();
+    frame.tick += later;
+    frame.input_generation += 1;
+    change(&mut frame);
+    let at = world.resource::<Time<Real>>().elapsed_secs_f64();
+    world
+        .resource_mut::<Multiplayer>()
+        .frames
+        .push_back((frame, at));
 }
 
 fn check_footer(world: &World) {
@@ -603,12 +713,13 @@ fn inspect(world: &mut World) {
             let state = world.resource::<legacy_ui::State>();
             assert!(state.dialogs.is_empty(), "Refresh opened a modal");
             let rows = &state.cells["server listbox"];
+            let columns = super::browser::WIDTHS.len();
             assert_eq!(rows[0].label, "Axle's Lobby");
-            assert_eq!(rows[5].label, "Rivet's Lobby");
+            assert_eq!(rows[columns].label, "Rivet's Lobby");
             assert!(rows[2].template.is_some(), "Missing lock on Axle's room");
             assert_eq!(rows.iter().filter(|r| r.template.is_some()).count(), 1);
-            if let Some(progress) = rows.get(10) {
-                assert_eq!(rows.len(), 11);
+            if let Some(progress) = rows.get(2 * columns) {
+                assert_eq!(rows.len(), 2 * columns + 1);
                 assert!(progress.key.is_empty());
                 if h.search_labels.last() != Some(&progress.label) {
                     h.search_labels.push(progress.label.clone());
@@ -619,8 +730,8 @@ fn inspect(world: &mut World) {
                 world.insert_non_send(h);
                 return;
             }
-            assert_eq!(rows.len(), 10);
-            for row in rows.chunks_exact(5) {
+            assert_eq!(rows.len(), 2 * columns);
+            for row in rows.chunks_exact(columns) {
                 assert_eq!(row[0].label, Settings::lobby_name(&row[1].label));
                 assert_eq!(
                     row[3].label,
@@ -880,6 +991,29 @@ fn inspect(world: &mut World) {
         }
         126 => {
             assert_eq!(world.resource::<Navigation>().page, Page::Multiplayer);
+            check_spectators(world, &["Ann"]);
+            shot(world, &h, "lobby-host");
+            click(world, &mut h, "spectate button");
+            h.stage = 150;
+        }
+        150 => {
+            let net = world.resource::<Multiplayer>();
+            assert!(net.spectating() && net.slot().is_none());
+            assert_eq!(net.players.len(), 1);
+            let host = net.name.clone();
+            check_spectators(world, &[&host, "Ann"]);
+            shot(world, &h, "lobby-spectating");
+            click(world, &mut h, "p0/human player button");
+            h.stage = 151;
+        }
+        151 => {
+            let net = world.resource::<Multiplayer>();
+            if !net.players.iter().any(|p| p.slot == 0 && p.size > 0) {
+                world.insert_non_send(h);
+                return;
+            }
+            assert!(net.is_local(0));
+            check_spectators(world, &["Ann"]);
             click(world, &mut h, "p0/ready checkbox");
             h.stage = 5;
         }
@@ -938,6 +1072,93 @@ fn inspect(world: &mut World) {
             assert!(parts[&2].1 > 3, "Custom paint is missing: {parts:?}");
             assert_eq!(parts[&1].0, parts[&2].0);
             shot(world, &h, "host-battle");
+            assert!(!shown(world, "chat group") && shown(world, "chat displaybox"));
+            tap(world, KeyCode::Backslash, Some("\\"));
+            h.stage = 160;
+        }
+        160 => {
+            assert_eq!(world.resource::<legacy_ui::State>().focused, chat::FIELD);
+            assert!(shown(world, "chat group"));
+            // W is the robot's forward key. It stays down until stage 163.
+            key(world, KeyCode::KeyW, Some("w"), ButtonState::Pressed);
+            tap(world, KeyCode::KeyE, Some("ell done"));
+            h.stage = 161;
+        }
+        161 => {
+            assert_eq!(world.resource::<Multiplayer>().chat.draft, "well done");
+            assert!(!driving(world), "Typing drove the robot");
+            shot(world, &h, "chat-typing");
+            tap(world, KeyCode::Enter, None);
+            h.stage = 162;
+        }
+        162 => {
+            if h.heard.is_empty() {
+                world.insert_non_send(h);
+                return;
+            }
+            let alias = world.resource::<Multiplayer>().name.clone();
+            assert_eq!(h.heard, [(alias.clone(), "well done".into())]);
+            let ui = world.resource::<legacy_ui::State>();
+            assert!(ui.values["chat displaybox"].contains(&format!("{alias}: well done")));
+            assert!(ui.focused.is_empty() && !shown(world, "chat group"));
+            assert!(
+                !driving(world),
+                "A key still held from typing drove the robot"
+            );
+            h.watcher.request(Request::Chat("Go!".into())).unwrap();
+            key(world, KeyCode::KeyW, None, ButtonState::Released);
+            h.stage = 163;
+        }
+        163 => {
+            shot(world, &h, "chat-message");
+            assert!(
+                world.resource::<legacy_ui::State>().values["chat displaybox"].contains("Ann: Go!")
+            );
+            key(world, KeyCode::KeyW, None, ButtonState::Pressed);
+            h.stage = 164;
+        }
+        164 => {
+            assert!(
+                driving(world),
+                "Closing the chat did not return the controls"
+            );
+            key(world, KeyCode::KeyW, None, ButtonState::Released);
+            tap(world, KeyCode::Backslash, Some("\\"));
+            h.stage = 165;
+        }
+        165 => {
+            tap(world, KeyCode::KeyX, Some("x"));
+            tap(world, KeyCode::Escape, None);
+            h.stage = 166;
+        }
+        166 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Match);
+            assert!(world.resource::<legacy_ui::State>().focused.is_empty());
+            assert_eq!(world.resource::<Multiplayer>().chat.draft, "");
+            tap(world, KeyCode::Escape, None);
+            h.stage = 167;
+        }
+        167 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Pause);
+            tap(world, KeyCode::Escape, None);
+            age_message(world, 9.);
+            h.stage = 168;
+        }
+        168 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Match);
+            let ui = world.resource::<legacy_ui::State>();
+            let faded = ui.values["chat displaybox"].clone();
+            assert!(faded.contains("Ann: Go!") && !faded.contains("color 1 1 1 1>"));
+            age_message(world, 9.9);
+            h.stage = 169;
+        }
+        169 => {
+            let ui = world.resource::<legacy_ui::State>();
+            assert_eq!(
+                ui.values["chat displaybox"], "",
+                "The message did not leave"
+            );
+            assert_eq!(h.heard.len(), 2, "Escape sent the message");
             // A real collision between the two native robots; no injected strikes.
             let assemblies: Vec<_> = world
                 .resource::<battle::Session>()
@@ -1022,13 +1243,13 @@ fn inspect(world: &mut World) {
             {
                 let mut n = world.resource_mut::<Multiplayer>();
                 n.host = false;
-                n.local = 1;
+                n.peer = PeerId(1);
                 n.frames = VecDeque::from([(frame, at)]);
             }
             {
                 let mut s = world.resource_mut::<battle::Session>();
                 s.authority = false;
-                s.local_slot = 1;
+                s.local_slot = Some(1);
             }
             // The same world now plays the guest; drop what it drew as host.
             use bevy::ecs::system::RunSystemOnce;
@@ -1109,6 +1330,7 @@ fn inspect(world: &mut World) {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(KeyCode::KeyW);
             shot(world, &h, "client-prediction");
+            tap(world, KeyCode::F1, None);
             h.stage = 14;
         }
         14 => {
@@ -1117,11 +1339,92 @@ fn inspect(world: &mut World) {
                 0,
                 "Pause kept old predicted fire/drive commands"
             );
-            // Back to the host's screen: the remote player walks out of the match.
+            assert!(
+                !world
+                    .resource::<crate::controls_reminder::ControlsReminder>()
+                    .is_open(),
+                "F1 did not close the controls reminder"
+            );
+            // The same match again, as the guest who only watches sees it.
+            {
+                let mut n = world.resource_mut::<Multiplayer>();
+                n.peer = PeerId(2);
+                n.diagnostics = false;
+            }
+            {
+                let mut s = world.resource_mut::<battle::Session>();
+                s.local_slot = None;
+                s.watched = 0;
+            }
+            show_frame(world, &h, 2000, |frame| frame.paused = false);
+            h.stage = 180;
+        }
+        180 => {
+            assert_eq!(world.resource::<prediction::Stats>().steps, 0);
+            assert_eq!(watched_by_camera(world), 0);
+            shot(world, &h, "spectator-first");
+            tap(world, KeyCode::ArrowRight, None);
+            h.stage = 181;
+        }
+        181 => {
+            assert_eq!(watched_by_camera(world), 1);
+            shot(world, &h, "spectator-second");
+            tap(world, KeyCode::Backslash, Some("\\"));
+            h.stage = 182;
+        }
+        182 => {
+            // The arrows move the text cursor now.
+            tap(world, KeyCode::ArrowLeft, None);
+            tap(world, KeyCode::Escape, None);
+            h.stage = 183;
+        }
+        183 => {
+            assert_eq!(watched_by_camera(world), 1);
+            assert!(shown(world, "status0/armor bar"));
+            // Changing a preference saves it. Keep the check away from the player's own file.
+            world.insert_resource(crate::settings::SettingsStore(settings_file()));
+            world
+                .resource_mut::<crate::settings::EngineSettings>()
+                .damage_messages = false;
+            h.stage = 187;
+        }
+        187 => {
+            // Without Damage Messages a card shrinks to the name, which still picks the robot.
+            assert!(shown(world, "status0/name"));
+            assert!(!shown(world, "status0/armor bar"));
+            shot(world, &h, "spectator-names");
+            click(world, &mut h, "player1 status");
+            h.stage = 184;
+        }
+        184 => {
+            assert_eq!(watched_by_camera(world), 0);
+            std::fs::remove_dir_all(settings_file().parent().unwrap()).unwrap();
+            // Robots that are out of the match are skipped.
+            show_frame(world, &h, 3000, |frame| {
+                frame.paused = false;
+                frame.eliminated[1] = true;
+            });
+            tap(world, KeyCode::ArrowLeft, None);
+            h.stage = 185;
+        }
+        185 => {
+            assert_eq!(watched_by_camera(world), 0);
+            show_frame(world, &h, 4000, |frame| {
+                frame.paused = false;
+                frame.phase = 3;
+                frame.winners[0] = true;
+            });
+            h.stage = 186;
+        }
+        186 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Results);
+            assert!(shown(world, "Spectator [TextBox]"));
+            shot(world, &h, "spectator-results");
+            // Back to the host's screen, in the middle of the match: the remote player walks out.
             {
                 let mut n = world.resource_mut::<Multiplayer>();
                 n.host = true;
-                n.local = 0;
+                n.peer = HOST;
                 n.paused = false;
                 n.diagnostics = false;
                 n.frames.clear();
@@ -1129,9 +1432,13 @@ fn inspect(world: &mut World) {
             {
                 let mut s = world.resource_mut::<battle::Session>();
                 s.authority = true;
-                s.local_slot = 0;
+                s.local_slot = Some(0);
+                s.eliminated = [false; 4];
+                s.winners = [false; 4];
+                s.phase = battle::Phase::Playing;
                 s.net_paused = false;
             }
+            world.resource_mut::<Navigation>().page = Page::Match;
             h.client.request(Request::Leave).unwrap();
             h.stage = 200;
         }
@@ -1141,10 +1448,17 @@ fn inspect(world: &mut World) {
                 return;
             }
             assert_eq!(h.host.stage, Stage::Playing);
-            let shown = &world.resource::<legacy_ui::State>().values["chat displaybox"];
+            // The watcher is still there, so the match goes on for them too.
+            assert_eq!(h.watcher.stage, Stage::Playing);
+            let log = &world.resource::<Multiplayer>().chat.log;
+            let line = log.all().next_back().unwrap();
             assert!(
-                shown.contains("Remote left. The computer drives"),
-                "{shown}"
+                line.starts_with("Remote left. The computer drives"),
+                "{line}"
+            );
+            assert!(
+                world.resource::<legacy_ui::State>().values["chat displaybox"]
+                    .contains("Remote left.")
             );
             let e = world.resource::<battle::Session>().robots[1].bodies[0];
             h.moved = Some(world.get::<Transform>(e).unwrap().translation);
@@ -1214,7 +1528,10 @@ fn inspect(world: &mut World) {
             };
             let net = world.resource::<Multiplayer>();
             assert_eq!(net.players.len(), 1);
-            assert_eq!(net.chat.back().unwrap(), "Remote was removed by the host.");
+            assert_eq!(
+                net.chat.log.all().next_back(),
+                Some("Remote was removed by the host.")
+            );
             shot(world, &h, "ejected");
             h.ended = Some(reason);
             h.stage = 210;
@@ -1238,7 +1555,7 @@ fn inspect(world: &mut World) {
             assert_eq!(world.resource::<Navigation>().page, Page::Multiplayer);
             shot(world, &h, "kicked");
             info!(
-                "PASS: native multiplayer menus/IP dialog/password/closed slots/lobby/Ready, BOT and texture transfer, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots, pending-input reset, computer takeover after a player leaves, host eject with confirmation and the kicked player's notice"
+                "PASS: native multiplayer menus/IP dialog/password/closed slots/lobby/Ready, BOT and texture transfer, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots, pending-input reset, spectator seats, match chat, spectator cameras and results, computer takeover after a player leaves, host eject with confirmation and the kicked player's notice"
             );
             h.stage = 211;
         }
@@ -1251,6 +1568,6 @@ fn inspect(world: &mut World) {
         }
         _ => {}
     }
-    assert!(h.frames < 6000, "Native multiplayer check timed out");
+    assert!(h.frames < 8000, "Native multiplayer check timed out");
     world.insert_non_send(h);
 }

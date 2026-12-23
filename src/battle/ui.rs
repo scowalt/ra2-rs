@@ -2,7 +2,8 @@
 use super::*;
 use crate::{
     editor::panels::{patch, text},
-    legacy_ui::{State, assets::LegacyAssets, widgets::*},
+    legacy_ui::{State, UiEvent, assets::LegacyAssets, widgets::*},
+    multiplayer::chat,
 };
 use std::sync::Arc;
 
@@ -25,6 +26,46 @@ fn immobilized_sprite(position: &str) -> ra2_formats::gib::Widget {
     }
 }
 
+/// The names of everybody who watched, in the free space between the buttons of
+/// `common/matchresults.gib`. A result cell belongs to a robot, so all four can be taken.
+fn spectator_line<'a>(
+    assets: &LegacyAssets,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<ra2_formats::gib::Widget> {
+    const NAME: &str = "Spectator [TextBox]";
+    let names = names.collect::<Vec<_>>();
+    if names.is_empty() {
+        return None;
+    }
+    let cell = assets.widget("common/result_cell.gib").ok()?;
+    let mut line = cell.find(NAME)?.clone();
+    patch(&mut line, NAME, "Position", "122 0 397 0");
+    patch(&mut line, NAME, "Size", "300 0 16 0");
+    patch(&mut line, NAME, "Editable", "false");
+    patch(&mut line, NAME, "ChildOrder", "100");
+    text(
+        &mut line,
+        NAME,
+        &format!("Spectators: {}", names.join(", ")),
+    );
+    Some(line)
+}
+/// Without a keyboard, chat needs a button. So does the menu for a spectator, because the
+/// touch controls that have one only appear while driving.
+fn touch_buttons(root: &mut ra2_formats::gib::Widget, assets: &LegacyAssets, spectator: bool) {
+    let controls = legacy_ui::controls::Controls(assets);
+    let mut buttons = vec![("chat button", "Chat", 446.)];
+    if spectator {
+        buttons.push(("menu button", "Menu", 510.));
+    }
+    for (name, caption, x) in buttons {
+        if let Ok(mut button) = controls.button(name, caption, [x, 10., 56., 32.]) {
+            legacy_ui::controls::set(&mut button, "ChildOrder", 100);
+            root.children.push(button);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn input(
     mut s: ResMut<Session>,
@@ -34,14 +75,39 @@ pub(crate) fn input(
     mut draft: ResMut<crate::frontend::Draft>,
     settings: Res<crate::settings::EngineSettings>,
     mut network: ResMut<crate::multiplayer::Multiplayer>,
+    mut state: ResMut<State>,
+    keys: Res<ButtonInput<KeyCode>>,
 ) {
+    let playing = nav.page == Page::Match && s.network;
+    if playing && state.focused.is_empty() && keys.any_just_pressed(chat::OPEN) {
+        state.focused = chat::FIELD.into();
+    }
     if !matches!(nav.page, Page::Match | Page::Results) {
         return;
     }
     for event in std::mem::take(&mut events.0) {
-        if let crate::legacy_ui::UiEvent::Activate { name, .. } = event {
+        match &event {
+            UiEvent::Value { name, value } if name == chat::FIELD => {
+                network.chat.draft.clone_from(value);
+            }
+            UiEvent::Submit(name) if name == chat::FIELD => {
+                let message = std::mem::take(&mut network.chat.draft);
+                network.say(message);
+            }
+            _ => {}
+        }
+        if let UiEvent::Activate { name, .. } = event {
             sounds.play("Sounds/button_click.wav");
+            if let Some(slot) = (0..4).find(|slot| name == status_card(*slot)) {
+                s.watch(slot);
+            }
             match name.as_str() {
+                "chat button" => state.focused = chat::FIELD.into(),
+                "menu button" => {
+                    nav.back = nav.page;
+                    nav.page = Page::Pause;
+                }
+
                 "continue button" => {
                     if s.network {
                         network.return_lobby();
@@ -67,6 +133,33 @@ pub(crate) fn input(
         }
     }
 }
+/// Runs after [`input`], which still needs the draft of a message that was just sent.
+pub(crate) fn chat_keys(
+    nav: Res<Navigation>,
+    state: Res<State>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut network: ResMut<crate::multiplayer::Multiplayer>,
+) {
+    let focused = nav.page == Page::Match && state.focused == chat::FIELD;
+    network.bypass_change_detection().chat.track(focused, &keys);
+}
+fn status_card(slot: usize) -> String {
+    format!("player{} status", slot + 1)
+}
+/// Opacity steps of a fading message: each one repaints the interface.
+const FADE_STEPS: f32 = 16.;
+
+/// What the interface was last built from.
+#[derive(PartialEq)]
+pub(crate) struct Built {
+    page: Page,
+    revision: u64,
+    network: u64,
+    damage_messages: bool,
+    typing: bool,
+    /// Messages on screen, with their opacity.
+    chat: Vec<(String, u8)>,
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bind(
     s: Res<Session>,
@@ -75,7 +168,7 @@ pub(crate) fn bind(
     assets: Res<LegacyAssets>,
     poses: Query<&Transform, With<RobotBody>>,
     settings: Res<crate::settings::EngineSettings>,
-    mut last: Local<Option<(Page, u64, bool, String)>>,
+    mut last: Local<Option<Built>>,
     network: Res<crate::multiplayer::Multiplayer>,
     time: Res<Time<bevy::time::Real>>,
 ) {
@@ -88,26 +181,69 @@ pub(crate) fn bind(
         *last = None;
         return;
     }
-    let notices = network.match_notices(time.elapsed_secs_f64());
-    let stamp = (page, s.revision, settings.damage_messages, notices);
-    if last.as_ref() == Some(&stamp) {
-        return;
-    }
-    if last.as_ref().is_none_or(|(p, ..)| *p != page) {
+    if last.as_ref().is_none_or(|last| last.page != page) {
         state.focused.clear();
         state.popup = None;
     }
-    let notices = &last.insert(stamp).3;
+    let chat_visible = s.network && page == Page::Match;
+    let typing = chat_visible && state.focused == chat::FIELD;
+    let built = Built {
+        page,
+        revision: s.revision,
+        network: if s.network { network.revision } else { 0 },
+        damage_messages: settings.damage_messages,
+        typing,
+        chat: if chat_visible {
+            network
+                .chat
+                .log
+                .recent(time.elapsed())
+                .map(|(text, opacity)| (text.into(), (opacity * FADE_STEPS).ceil() as u8))
+                .collect()
+        } else {
+            vec![]
+        },
+    };
+    if last.as_ref() == Some(&built) {
+        return;
+    }
     state.rebuild();
-    state.root = assets.widget("common/gamewindow.gib").ok();
-    state.visibility.insert("chat group".into(), false);
+    let mut root = widget(&assets, "common/gamewindow.gib");
+    state.visibility.insert("chat group".into(), typing);
     state
         .visibility
-        .insert("chat displaybox".into(), !notices.is_empty());
-    state.values.insert(
-        "chat displaybox".into(),
-        format!("<text font fg_mcn14>{notices}</text>"),
-    );
+        .insert("chat displaybox".into(), chat_visible);
+    if chat_visible {
+        state
+            .values
+            .insert(chat::FIELD.into(), network.chat.draft.clone());
+        if let Some(font) = assets.font("fg_mcn14")
+            && let Some(display) = root.as_ref().and_then(|w| w.find("chat displaybox"))
+            && let [width, _, height, _] = display.numbers("Size")[..]
+        {
+            let messages = built
+                .chat
+                .iter()
+                .map(|(text, step)| (text.as_str(), *step as f32 / FADE_STEPS));
+            state.values.insert(
+                "chat displaybox".into(),
+                chat::display(font, Vec2::new(width, height), messages),
+            );
+        }
+        if cfg!(mobile)
+            && let Some(root) = &mut root
+        {
+            touch_buttons(root, &assets, s.local_slot.is_none());
+        }
+    }
+    if s.local_slot.is_none()
+        && let Some(root) = &mut root
+    {
+        // Room for the robot's name in front of the camera's.
+        patch(root, "camera textbox", "Size", "300 0 16 0");
+    }
+    *last = Some(built);
+    state.root = root.map(Arc::new);
     state.visibility.insert(
         "skip group".into(),
         matches!(s.phase, Phase::Introduction(_)),
@@ -133,16 +269,35 @@ pub(crate) fn bind(
         "time".into(),
         format!("{}:{:02}", seconds / 60, seconds % 60),
     );
-    state
-        .values
-        .insert("camera textbox".into(), super::camera::label(&s).into());
+    let camera = super::camera::label(&s);
+    let watched = s
+        .robot(s.watched)
+        .filter(|_| s.local_slot.is_none() && !matches!(s.phase, Phase::Introduction(_)))
+        .and_then(|r| r.document.as_ref());
+    state.values.insert(
+        "camera textbox".into(),
+        match watched {
+            Some(robot) => format!("Watching {} - {camera}", robot.name),
+            None => camera.into(),
+        },
+    );
+    // Spectators pick a robot on its card. With Damage Messages off, only the name is left of it.
+    let picking = s.local_slot.is_none() && page == Page::Match;
     for slot in 0..4 {
+        let present = s.robot(slot).is_some();
         state.visibility.insert(
-            format!("player{} status", slot + 1),
-            settings.damage_messages && s.robots.iter().any(|r| r.id as usize == slot + 1),
+            status_card(slot),
+            present && (settings.damage_messages || picking),
         );
+        if present && picking {
+            state.interactive.insert(status_card(slot));
+        }
     }
-    for robot in s.robots.iter().filter(|_| settings.damage_messages) {
+    for robot in s
+        .robots
+        .iter()
+        .filter(|_| settings.damage_messages || picking)
+    {
         let i = robot.id as usize - 1;
         if let Some(mut card) = widget(&assets, "common/statusmeters.gib") {
             text(
@@ -180,10 +335,14 @@ pub(crate) fn bind(
                     &format!("{} 0 4 0", width * fraction),
                 );
             }
+            if !settings.damage_messages {
+                let Some(name) = card.find("name").cloned() else {
+                    continue;
+                };
+                card = name;
+            }
             rename(&mut card, &format!("status{i}/"));
-            state
-                .slots
-                .insert(format!("player{} status", i + 1), Arc::new(card));
+            state.slots.insert(status_card(i), Arc::new(card));
         }
     }
     if s.network && !s.authority {
@@ -235,6 +394,11 @@ pub(crate) fn bind(
                     .slots
                     .insert(format!("result slot {}", i + 1), Arc::new(cell));
             }
+        }
+        if s.network
+            && let Some(line) = spectator_line(&assets, network.spectators().map(|(_, name)| name))
+        {
+            results.children.push(line);
         }
         state.dialogs.push(Arc::new(results));
     }
@@ -320,5 +484,75 @@ mod tests {
             assert!(frame.regions.contains_key("result0/points"));
         }
         assert_eq!(app.world().resource::<Session>().score, [40., 15., 0., 0.]);
+    }
+
+    #[test]
+    fn spectators_pick_a_robot_by_name_with_damage_messages_off() {
+        let Some(root) = std::env::var_os("RA2_GAME_DIR") else {
+            return;
+        };
+        let mut app = App::new();
+        app.insert_resource(Session {
+            network: true,
+            local_slot: None,
+            robots: [1, 2]
+                .map(|id| RobotInstance::new(id, Entity::PLACEHOLDER, default()))
+                .into(),
+            phase: Phase::Playing,
+            ..default()
+        })
+        .insert_resource(Navigation {
+            page: Page::Match,
+            back: Page::Main,
+        })
+        .insert_resource(LegacyAssets::load(std::path::Path::new(&root)).unwrap())
+        .insert_resource(crate::settings::EngineSettings {
+            damage_messages: false,
+            ..default()
+        })
+        .init_resource::<State>()
+        .init_resource::<legacy_ui::Events>()
+        .init_resource::<crate::ui_sound::Sounds>()
+        .insert_resource(crate::frontend::Draft(default()))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<crate::multiplayer::Multiplayer>()
+        .init_resource::<Time<bevy::time::Real>>()
+        .add_systems(Update, (input, bind).chain());
+        app.update();
+        let compose = |app: &App| {
+            legacy_ui::layout::compose(
+                app.world().resource::<LegacyAssets>(),
+                app.world().resource::<State>(),
+                800,
+                600,
+            )
+        };
+        let frame = compose(&app);
+        let card = |name: &str| frame.hits.iter().any(|hit| hit.name == name);
+        assert!(card("player1 status") && card("player2 status"));
+        assert!(!card("player3 status"));
+        assert!(frame.regions.contains_key("status1/name"));
+        for hidden in ["points", "battery bar", "air bar", "armor bar"] {
+            assert!(!frame.regions.contains_key(&format!("status1/{hidden}")));
+        }
+        app.world_mut()
+            .resource_mut::<legacy_ui::Events>()
+            .0
+            .push(UiEvent::Activate {
+                name: "player2 status".into(),
+                owner: String::new(),
+                point: Vec2::ZERO,
+                double: false,
+            });
+        app.update();
+        assert_eq!(app.world().resource::<Session>().watched, 1);
+        // Someone who drives sees no card at all.
+        let mut session = app.world_mut().resource_mut::<Session>();
+        session.local_slot = Some(0);
+        session.revision += 1;
+        app.update();
+        let frame = compose(&app);
+        assert!(!frame.regions.contains_key("status1/name"));
+        assert!(!frame.hits.iter().any(|hit| hit.name == "player2 status"));
     }
 }
