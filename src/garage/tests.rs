@@ -2595,6 +2595,7 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
             objects: vec![Object {
                 name: name.into(),
                 visible: true,
+                double_sided: false,
                 parent: None,
                 transform: Mat4::IDENTITY,
                 vertices,

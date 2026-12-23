@@ -487,6 +487,7 @@ mod tests {
         model.objects.push(Object {
             name: "output".into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::IDENTITY,
             vertices: vec![Vec3::ZERO, Vec3::Y],
@@ -553,6 +554,7 @@ mod tests {
             model.objects.push(Object {
                 name: name.into(),
                 visible: true,
+                double_sided: false,
                 parent: None,
                 transform: frame * local,
                 vertices: [Vec3::ZERO, Vec3::X, Vec3::Y].map(|v| v - origin).into(),

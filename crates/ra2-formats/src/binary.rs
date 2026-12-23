@@ -420,7 +420,7 @@ impl Reader<'_> {
                 normals,
             });
         }
-        self.u32()?; // backface culling
+        let double_sided = self.u32()? == 0; // back-face culling
         if uv_count > 0 {
             uv_channels.insert(
                 1,
@@ -434,6 +434,7 @@ impl Reader<'_> {
         Ok(Object {
             name,
             visible: true,
+            double_sided,
             parent,
             transform,
             vertices,

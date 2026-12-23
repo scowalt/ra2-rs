@@ -560,6 +560,7 @@ mod tests {
         let object = |name: &str, vertices: Vec<Vec3>, faces| Object {
             name: name.into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::IDENTITY,
             vertices,

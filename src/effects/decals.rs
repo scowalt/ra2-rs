@@ -214,6 +214,7 @@ pub(super) mod tests {
             objects: vec![Object {
                 name: "plate".into(),
                 visible: true,
+                double_sided: false,
                 parent: None,
                 transform: Mat4::IDENTITY,
                 vertices,
