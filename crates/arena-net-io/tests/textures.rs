@@ -239,9 +239,8 @@ fn textures_follow_people_between_slots_and_reach_spectators() {
         for _ in 0..HZ {
             lobby.step();
         }
-        for person in 1..3 {
-            let ready = Request::Ready(true);
-            lobby.machines[person].node.request(ready).unwrap();
+        for guest in &mut lobby.machines[1..] {
+            guest.node.request(Request::Ready(true)).unwrap();
         }
         lobby.until(20, "Start", |m| m[0].node.can_start());
         assert!(lobby.machines.iter().all(|m| m.has(&skin)));
