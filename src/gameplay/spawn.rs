@@ -332,6 +332,17 @@ pub(crate) fn robot(
                 &parts.masses,
             ))
         };
+        let hull = treads.0.is_empty() && !wheel_contact;
+        let grip = Friction {
+            coefficient: if treads.0.is_empty() { friction } else { 0. },
+            combine_rule: if !treads.0.is_empty() {
+                CoefficientCombineRule::Min
+            } else if wheel_contact {
+                CoefficientCombineRule::Max
+            } else {
+                CoefficientCombineRule::Average
+            },
+        };
         let entity = commands
             .spawn((
                 Name::new(body.name.clone()),
@@ -344,16 +355,7 @@ pub(crate) fn robot(
                 Sleeping::disabled(),
                 Ccd::enabled(),
                 AdditionalSolverIterations(16),
-                Friction {
-                    coefficient: if treads.0.is_empty() { friction } else { 0. },
-                    combine_rule: if !treads.0.is_empty() {
-                        CoefficientCombineRule::Min
-                    } else if wheel_contact {
-                        CoefficientCombineRule::Max
-                    } else {
-                        CoefficientCombineRule::Average
-                    },
-                },
+                grip,
                 Restitution::coefficient(0.03),
                 Damping {
                     linear_damping: 0.03,
@@ -365,6 +367,9 @@ pub(crate) fn robot(
             .id();
         // Track ownership immediately so a failed texture/model load is cleaned up.
         garage.bodies.push(entity);
+        if hull {
+            commands.entity(entity).insert(tyres::Hull(grip));
+        }
         commands.entity(entity).insert((
             ReadWorldMassProperties::default(),
             treads,

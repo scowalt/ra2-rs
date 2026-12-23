@@ -24,6 +24,7 @@ struct Body {
     collider: Option<Collider>,
     mass: Option<ColliderMassProperties>,
     friction: Option<Friction>,
+    hull: Option<gameplay::tyres::Hull>,
     restitution: Option<Restitution>,
     groups: Option<CollisionGroups>,
     damping: Option<Damping>,
@@ -142,6 +143,10 @@ impl Blueprint {
                 collider: entity.get::<Collider>().cloned(),
                 mass: entity.get::<ColliderMassProperties>().copied(),
                 friction: entity.get::<Friction>().copied(),
+                hull: entity
+                    .get::<gameplay::tyres::Hull>()
+                    .copied()
+                    .filter(|_| local),
                 restitution: entity.get::<Restitution>().copied(),
                 groups: entity.get::<CollisionGroups>().copied(),
                 damping: entity.get::<Damping>().copied(),
@@ -269,6 +274,7 @@ impl Scene {
             component!(collider);
             component!(mass);
             component!(friction);
+            component!(hull);
             component!(restitution);
             component!(groups);
             component!(damping);

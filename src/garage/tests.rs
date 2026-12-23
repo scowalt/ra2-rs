@@ -2343,7 +2343,8 @@ fn community_robot_drives_and_spins_in_garage() {
     let weapon = std::env::var("RA2_COMMUNITY_WEAPON").map_or(57, |key| key.parse().unwrap());
     let mut stick = crate::touch::DriveMap::new(&robot, rig).expect("no drive stick");
     let mut steer = arena_input::Steer::default();
-    let want = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z)
+    let want = stick
+        .nose(app.world().get::<Transform>(body).unwrap().rotation)
         .xz()
         .normalize();
     if keys.is_none() {
@@ -2375,7 +2376,9 @@ fn community_robot_drives_and_spins_in_garage() {
         if let Some(keys) = &keys {
             press_native_keys(&mut app, &robot, keys);
         } else {
-            let nose = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+            let nose = stick
+                .nose(app.world().get::<Transform>(body).unwrap().rotation)
+                .xz();
             let direction = if frame < 120 { Vec2::ZERO } else { want };
             let levels = stick.drive_levels(nose.to_array(), direction.to_array(), &mut steer);
             apply_key_levels(&mut app, &robot, |code| {
@@ -2809,10 +2812,12 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
     let rig = app.world().resource::<Garage>().rig.clone().unwrap();
     let mut stick = crate::touch::DriveMap::new(&robot, &rig).expect("no drive stick");
     let mut steer = arena_input::Steer::default();
-    let want = (start.rotation * Vec3::NEG_Z).xz().normalize();
+    let want = stick.nose(start.rotation).xz().normalize();
     let mut tilt = 0_f32;
     for _ in 0..240 {
-        let nose = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+        let nose = stick
+            .nose(app.world().get::<Transform>(body).unwrap().rotation)
+            .xz();
         let levels = stick.drive_levels(nose.to_array(), want.to_array(), &mut steer);
         apply_key_levels(&mut app, &robot, |code| {
             levels
@@ -2924,9 +2929,10 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
             }
         }
         for (k, &ji) in bursts.iter().enumerate() {
+            let stroke = (rig.joints[ji].stop - rig.joints[ji].start).abs();
             assert!(
-                peaks[k] > 1.0,
-                "burst joint {ji} did not fire: peak {:.3} rad",
+                peaks[k] > 0.9 * stroke,
+                "burst joint {ji} did not fire: peak {:.3} of {stroke:.3} rad",
                 peaks[k]
             );
             let final_angle = measure(&mut app, ji);
@@ -2963,6 +2969,32 @@ fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) ->
         turn = turn.max(yaw.abs().to_degrees());
     }
     (speed, turn)
+}
+
+#[test]
+#[ignore = "requires native SaberTooth, whose wedge rests on the floor"]
+fn a_robot_that_drags_its_hull_still_turns() {
+    let robot = crate::test_assets::robot("AI/Team1/Bot1.bot");
+    let (_, turn) = key_handling(&robot, [30]);
+    println!("HULL DRAG {} turned {turn:.0} deg", robot.name);
+    assert!(turn > 110., "the floor holds the hull: {turn:.0} deg");
+}
+
+#[test]
+#[ignore = "requires native Big Dog, whose heading arrow points at its chassis's back"]
+fn the_stick_leads_with_the_front_that_the_workshop_arrow_shows() {
+    let (app, robot) = native_garage("AI/Team11/Bot2.bot");
+    let mut app = app;
+    app.update();
+    assert!((robot.heading - std::f32::consts::PI).abs() < 0.01);
+    let garage = app.world().resource::<Garage>();
+    let mut map = crate::touch::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+    let pose = *app.world().get::<Transform>(garage.bodies[0]).unwrap();
+    assert!(
+        map.nose(pose.rotation).z < -0.9,
+        "it enters facing its opponent"
+    );
+    assert_eq!(map.levels(1., 0.), [(17, 1.)], "W is its own Forward key");
 }
 
 #[test]
