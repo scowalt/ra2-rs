@@ -129,6 +129,18 @@ pub enum Control {
     Pong(u64),
     Leave(String),
     Alias(String),
+    /// Host only. Sent before the roster that no longer lists the player as a human.
+    Departed {
+        slot: u8,
+        how: Departure,
+    },
+}
+/// How a player other than the host stopped taking part in the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Departure {
+    Left,
+    Lost,
+    Kicked,
 }
 pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>> {
     let mut data = vec![0; crate::codec::MAX_MESSAGE - 11];
@@ -189,6 +201,9 @@ impl Control {
             }
             Self::Chat { alias, text } if alias.len() > 64 || text.len() > 256 => {
                 return Err(Error::Limit);
+            }
+            Self::Departed { slot, .. } if !(1..=3).contains(slot) => {
+                return Err(Error::Unauthorized);
             }
             Self::Reject { reason, .. } | Self::Leave(reason) if reason.len() > 256 => {
                 return Err(Error::Limit);

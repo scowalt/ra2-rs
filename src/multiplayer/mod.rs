@@ -4,6 +4,8 @@ pub(crate) mod check;
 mod contacts;
 pub(crate) mod prediction;
 mod service;
+#[cfg(test)]
+mod takeover_tests;
 mod ui;
 pub(crate) mod world;
 use crate::{
@@ -120,6 +122,10 @@ pub(crate) struct Multiplayer {
     status: String,
     chat: VecDeque<String>,
     chat_input: String,
+    /// Player whose removal the host is asked to confirm.
+    ejecting: Option<u8>,
+    /// Lines for the match screen, with the time each one appeared.
+    match_notices: VecDeque<(f64, String)>,
     revision: u64,
     pub rtt: u64,
     peers: BTreeMap<u8, service::PeerStatus>,
@@ -184,6 +190,8 @@ impl Default for Multiplayer {
             status: String::new(),
             chat: VecDeque::new(),
             chat_input: String::new(),
+            ejecting: None,
+            match_notices: VecDeque::new(),
             revision: 0,
             rtt: 0,
             peers: BTreeMap::new(),
@@ -283,6 +291,12 @@ impl Multiplayer {
         self.settings = settings;
         self.players = players;
         self.epoch = epoch;
+        // A roster without the player comes before anyone else can take the slot.
+        if let Some(slot) = self.ejecting
+            && !self.players.iter().any(|p| p.slot == slot)
+        {
+            self.ejecting = None;
+        }
     }
     fn send(&mut self, r: Request) {
         if let Some(s) = &self.service {
@@ -363,6 +377,50 @@ impl Multiplayer {
         self.players
             .iter()
             .any(|p| p.slot as usize == slot && p.computer)
+    }
+    /// Whether the host has heard nothing from this player for a few seconds.
+    fn silent(&self, slot: usize) -> bool {
+        self.host && self.peers.get(&(slot as u8)).is_some_and(|p| p.stale)
+    }
+    /// The host's computer drives its own opponents and the robots of players who are gone.
+    /// It also stands in for a silent player: a robot that stops moving is counted out
+    /// after 15 seconds, no later than the connection times out.
+    pub(crate) fn computer_drives(&self, slot: usize) -> bool {
+        self.computer_slot(slot) || self.silent(slot)
+    }
+    fn log_chat(&mut self, line: String) {
+        self.chat.push_back(line);
+        while self.chat.len() > 32 {
+            self.chat.pop_front();
+        }
+    }
+    fn announce_departure(&mut self, slot: u8, how: Departure, battle: &battle::Session, now: f64) {
+        let Some(player) = self.players.iter().find(|p| p.slot == slot) else {
+            return;
+        };
+        let mut line = match how {
+            Departure::Left => format!("{} left.", player.alias),
+            Departure::Lost => format!("{} lost connection.", player.alias),
+            Departure::Kicked => format!("{} was removed by the host.", player.alias),
+        };
+        let fighting = matches!(self.screen, Screen::Loading | Screen::Playing)
+            && !matches!(battle.phase, battle::Phase::Finished(_))
+            && !battle.eliminated[slot as usize];
+        if fighting {
+            line += &format!(" The computer drives {} now.", player.bot_name);
+        }
+        self.match_notices.push_back((now, line.clone()));
+        self.log_chat(line);
+    }
+    /// The original match window shows a few chat lines and clears them after some seconds.
+    pub(crate) fn match_notices(&self, now: f64) -> String {
+        let recent = self
+            .match_notices
+            .iter()
+            .filter(|(at, _)| now - at < 8.)
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>();
+        recent.join("\n")
     }
     fn refresh_servers(&mut self, started: Duration) {
         self.server_list.clear();
@@ -456,6 +514,9 @@ impl Multiplayer {
         self.publication = None;
         self.copied_invite = false;
         self.players.clear();
+        self.picker = false;
+        self.ejecting = None;
+        self.match_notices.clear();
         self.peers.clear();
         self.start_available = false;
         self.pending_ready = None;
@@ -893,11 +954,9 @@ fn poll(
                         net.paused = paused;
                         s.net_paused = paused;
                     }
-                    Notice::Chat(alias, text) => {
-                        net.chat.push_back(format!("{alias}: {text}"));
-                        while net.chat.len() > 32 {
-                            net.chat.pop_front();
-                        }
+                    Notice::Chat(alias, text) => net.log_chat(format!("{alias}: {text}")),
+                    Notice::Departed(slot, how) => {
+                        net.announce_departure(slot, how, &s, time.elapsed_secs_f64());
                     }
                     Notice::Disconnected(reason) => {
                         net.disconnect();

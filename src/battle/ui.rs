@@ -75,8 +75,9 @@ pub(crate) fn bind(
     assets: Res<LegacyAssets>,
     poses: Query<&Transform, With<RobotBody>>,
     settings: Res<crate::settings::EngineSettings>,
-    mut last: Local<Option<(Page, u64, bool)>>,
+    mut last: Local<Option<(Page, u64, bool, String)>>,
     network: Res<crate::multiplayer::Multiplayer>,
+    time: Res<Time<bevy::time::Real>>,
 ) {
     let page = if nav.page == Page::Settings {
         nav.back
@@ -87,20 +88,26 @@ pub(crate) fn bind(
         *last = None;
         return;
     }
-    let stamp = (page, s.revision, settings.damage_messages);
-    if *last == Some(stamp) {
+    let notices = network.match_notices(time.elapsed_secs_f64());
+    let stamp = (page, s.revision, settings.damage_messages, notices);
+    if last.as_ref() == Some(&stamp) {
         return;
     }
     if last.as_ref().is_none_or(|(p, ..)| *p != page) {
         state.focused.clear();
         state.popup = None;
     }
-    *last = Some(stamp);
+    let notices = &last.insert(stamp).3;
     state.rebuild();
     state.root = assets.widget("common/gamewindow.gib").ok();
-    for key in ["chat group", "chat displaybox"] {
-        state.visibility.insert(key.into(), false);
-    }
+    state.visibility.insert("chat group".into(), false);
+    state
+        .visibility
+        .insert("chat displaybox".into(), !notices.is_empty());
+    state.values.insert(
+        "chat displaybox".into(),
+        format!("<text font fg_mcn14>{notices}</text>"),
+    );
     state.visibility.insert(
         "skip group".into(),
         matches!(s.phase, Phase::Introduction(_)),
@@ -274,6 +281,7 @@ mod tests {
         .init_resource::<State>()
         .init_resource::<crate::settings::EngineSettings>()
         .init_resource::<crate::multiplayer::Multiplayer>()
+        .init_resource::<Time<bevy::time::Real>>()
         .add_systems(Update, bind);
         // The match revision never changes here: the setting alone must redraw the HUD.
         for enabled in [true, false, true] {

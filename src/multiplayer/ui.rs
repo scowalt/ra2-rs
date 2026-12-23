@@ -133,6 +133,13 @@ pub(super) fn input(
                         }
                         _ => {}
                     }
+                } else if let Some(slot) = net.ejecting {
+                    if name == "yes button" {
+                        net.send(Request::Eject(slot));
+                    }
+                    if ["yes button", "no button"].contains(&name.as_str()) {
+                        net.ejecting = None;
+                    }
                 } else if net.picker {
                     match name.as_str() {
                         "cancel button" => net.picker = false,
@@ -309,7 +316,19 @@ pub(super) fn input(
                         }
                         _ => {
                             let key = if name.starts_with('p') { &name } else { &owner };
-                            if let Some(slot) = key.get(1..2).and_then(|n| n.parse::<usize>().ok())
+                            let slot = key.get(1..2).and_then(|n| n.parse::<usize>().ok());
+                            if key.ends_with("eject button") {
+                                if let Some(slot) = slot
+                                    && net.host
+                                    && net.screen == Screen::Lobby
+                                {
+                                    if net.computer_slot(slot) {
+                                        net.send(Request::Eject(slot as u8));
+                                    } else {
+                                        net.ejecting = Some(slot as u8);
+                                    }
+                                }
+                            } else if let Some(slot) = slot
                                 && (slot == net.local
                                     || (net.host
                                         && (net.computer_slot(slot)
@@ -346,11 +365,6 @@ pub(super) fn input(
                                             Err(error) => net.error = Some(error),
                                         }
                                     }
-                                } else if key.ends_with("eject button")
-                                    && net.host
-                                    && net.computer_slot(slot)
-                                {
-                                    net.send(Request::RemoveComputer(slot as u8));
                                 } else if key.ends_with("computer player button") && net.host {
                                     net.picker_slot = Some(slot);
                                     net.picker = true;
@@ -627,7 +641,11 @@ pub(super) fn bind(
                         text(&mut card, "team name", &p.team);
                         text(&mut card, "bot name", &p.bot_name);
                         visible(&mut card, "spectator [TextBox]", false);
-                        visible(&mut card, "eject button", net.host && p.computer);
+                        visible(
+                            &mut card,
+                            "eject button",
+                            net.host && slot != net.local && net.screen == Screen::Lobby,
+                        );
                         visible(
                             &mut card,
                             "change robot button",
@@ -755,6 +773,29 @@ pub(super) fn bind(
                 net.ip.clone()
             },
         );
+        state.dialogs.push(Arc::new(dialog));
+    }
+    if let Some(player) = net
+        .ejecting
+        .and_then(|slot| net.players.iter().find(|p| p.slot == slot))
+        && let Some(mut dialog) = widget(&assets, "common/messagebox.gib")
+    {
+        text(&mut dialog, "caption bar", "Eject Player");
+        state.values.insert(
+            "text box".into(),
+            format!(
+                "Remove {} ({}) from the lobby?",
+                player.alias, player.bot_name
+            ),
+        );
+        for (key, shown) in [
+            ("yes button", true),
+            ("no button", true),
+            ("ok button", false),
+            ("cancel button", false),
+        ] {
+            visible(&mut dialog, key, shown);
+        }
         state.dialogs.push(Arc::new(dialog));
     }
     if net.picker {

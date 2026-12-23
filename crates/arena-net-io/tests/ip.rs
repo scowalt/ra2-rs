@@ -202,7 +202,7 @@ fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slo
     }
     assert_eq!(replacement.node.local, PeerId(1));
     assert_eq!(replacement.node.players.len(), 2);
-    host.node.drop_peer(PeerId(1), "Test leave").unwrap();
+    host.node.drop_peer(PeerId(1), Departure::Left).unwrap();
     let mut wrong = manifest();
     wrong.assets[0] ^= 1;
     let mut incompatible = Connection::client_with_io(
@@ -226,4 +226,54 @@ fn ip_handshake_retries_loss_checks_assets_and_releases_a_disconnected_lobby_slo
             .iter()
             .any(|n| matches!(n,Notice::Disconnected(reason)if reason.contains("Incompatible")))
     );
+}
+
+#[test]
+fn a_kicked_client_sees_why_and_the_slot_takes_the_next_client_once_the_notice_is_out() {
+    let mut p = NetworkProfile::ideal();
+    p.upstream_ms = 100;
+    p.downstream_ms = 100;
+    p.loss_per_10000 = 1000;
+    let bus = Rc::new(RefCell::new(Bus {
+        wire: VirtualWire::new(p, 41),
+        now: 0,
+    }));
+    let client = |socket| {
+        Connection::client_with_io(
+            settings(),
+            manifest(),
+            MemorySocket::new(bus.clone(), socket),
+            addr(0),
+        )
+        .unwrap()
+    };
+    let mut host =
+        Connection::host_with_io(settings(), manifest(), MemorySocket::new(bus.clone(), 0))
+            .unwrap();
+    let mut kicked = client(1);
+    let mut now = 0;
+    let mut run = |seconds: u64, games: &mut [&mut Connection<MemorySocket>]| {
+        for _ in 0..seconds * HZ {
+            now += 1_000_000 / HZ;
+            bus.borrow_mut().now = now;
+            for game in games.iter_mut() {
+                game.poll(now).unwrap();
+            }
+        }
+    };
+    run(5, &mut [&mut host, &mut kicked]);
+    assert_eq!(kicked.node.players.len(), 2);
+    host.node.request(Request::Eject(1)).unwrap();
+    // This two-player lobby has one guest slot, and somebody asks for it at once.
+    let mut next = client(2);
+    run(1, &mut [&mut host, &mut kicked, &mut next]);
+    assert_eq!(kicked.node.stage, Stage::Closed);
+    assert!(kicked.node.notices.iter().any(
+        |n| matches!(n, Notice::Disconnected(reason) if reason == "The host removed you from the lobby.")
+    ));
+    assert_eq!(next.node.stage, Stage::Lobby);
+    run(5, &mut [&mut host, &mut next]);
+    assert_eq!(next.node.local, PeerId(1));
+    assert_eq!(next.node.players.len(), 2);
+    assert_eq!(host.node.players.len(), 2);
 }

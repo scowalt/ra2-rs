@@ -174,7 +174,7 @@ impl<T: SocketIo> Connection<T> {
                 Control::Hello { nonce, manifest } if self.node.local == HOST => {
                     if let Some((old, slot, session)) = self.admissions.get(&address)
                         && *old == nonce
-                        && self.node.links.contains_key(&PeerId(*slot as u64))
+                        && self.node.linked(PeerId(*slot as u64))
                     {
                         self.io
                             .raw_send(
@@ -221,9 +221,12 @@ impl<T: SocketIo> Connection<T> {
                             .map_err(io_error)?;
                         continue;
                     }
-                    let slot = (1..self.node.settings.capacity() as u8)
-                        .find(|s| !self.node.players.contains_key(s))
-                        .ok_or(Error::Limit)?;
+                    let Some(slot) = (1..self.node.settings.capacity() as u8).find(|s| {
+                        !self.node.players.contains_key(s) && !self.node.linked(PeerId(*s as u64))
+                    }) else {
+                        // The free slot still delivers a kick notice. The client asks again.
+                        continue;
+                    };
                     let session = SessionId(
                         ((crate::ip::nonce() as u128) << 64) | crate::ip::nonce() as u128,
                     );
@@ -275,12 +278,12 @@ impl<T: SocketIo> Connection<T> {
         }
         // Remove routes promptly, so a vacated lobby slot can reconnect from a new address.
         for slot in 1..4 {
-            if !self.node.links.contains_key(&PeerId(slot)) && self.node.local == HOST {
+            if !self.node.linked(PeerId(slot)) && self.node.local == HOST {
                 self.io.remove_route(PeerId(slot));
             }
         }
         self.admissions.retain(|address, (_, slot, _)| {
-            self.node.links.contains_key(&PeerId(*slot as u64))
+            self.node.linked(PeerId(*slot as u64))
                 && self.io.route(PeerId(*slot as u64)) == Some(*address)
         });
         if let Some((discovery, _)) = &self.discovery {
