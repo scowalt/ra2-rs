@@ -24,12 +24,17 @@ struct Check {
 pub struct WorkshopCheckPlugin;
 impl Plugin for WorkshopCheckPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup.after(crate::frontend::FrontendSetup))
-            .add_systems(
-                Update,
-                run.after(crate::legacy_ui::Paint)
-                    .after(crate::gameplay::numbers::project),
-            );
+        // Software rendering can take longer than a double click allows between two frames.
+        app.insert_resource(crate::legacy_ui::DoubleClickTuning {
+            interval_scale: 20.0,
+            slop_scale: 1.0,
+        })
+        .add_systems(Startup, setup.after(crate::frontend::FrontendSetup))
+        .add_systems(
+            Update,
+            run.after(crate::legacy_ui::Paint)
+                .after(crate::gameplay::numbers::project),
+        );
     }
 }
 fn setup(
@@ -118,6 +123,23 @@ fn native_key(world: &mut World, key_code: KeyCode, state: ButtonState) {
         repeat: false,
         window,
     });
+}
+fn load_stock_robot(world: &mut World) -> Mut<'_, Editor> {
+    let path = world
+        .resource::<crate::Options>()
+        .game_dir
+        .join("Teams/Team0/Bot0.bot");
+    let mut editor = world.resource_mut::<Editor>();
+    crate::editor::controls::load(&mut editor, &path).unwrap();
+    editor
+}
+fn stick_y(world: &mut World, value: f32) {
+    let mut pad = world.query::<&mut Gamepad>().single_mut(world).unwrap();
+    pad.analog_mut().set(GamepadAxis::LeftStickY, value);
+}
+fn pad_button(world: &mut World, button: GamepadButton, value: f32) {
+    let mut pad = world.query::<&mut Gamepad>().single_mut(world).unwrap();
+    pad.analog_mut().set(button, value);
 }
 fn wiring_motor_point(world: &World, component: Option<usize>) -> (Vec2, usize) {
     component_point(world, component, "SpinMotor", "3d wiring placeholder")
@@ -253,7 +275,109 @@ fn run(world: &mut World, mut check: Local<Check>) {
         }
         9 => {
             assert_eq!(world.resource::<Navigation>().page, Page::Workshop);
+            world.remove_resource::<crate::legacy_ui::DoubleClickTuning>();
             screenshot(world, "workshop");
+            // Bind pad inputs through the dialogs, then go on with stage 10.
+            let mut editor = load_stock_robot(world);
+            editor
+                .document
+                .edit("Pad check fixture", |r| {
+                    r.controllers.clear();
+                    r.bindings.clear();
+                    Ok(())
+                })
+                .unwrap();
+            editor.selected_controller = None;
+            editor.selected_control_slot = [0, 0];
+            editor.mode = Mode::Wiring;
+            world.spawn(Gamepad::default());
+            check.stage = 230;
+        }
+        231 => check.release = Some(click(world, "new analog")),
+        232 => check.release = Some(click(world, "input1")),
+        233 => {
+            screenshot(world, "wiring-pad-prompt");
+            stick_y(world, 1.);
+        }
+        234 => {
+            assert_eq!(
+                world.resource::<Editor>().control_inputs[0],
+                [1, 0, 3, 0],
+                "Pushing the stick was not captured"
+            );
+            check.release = Some(click(world, "input2"));
+        }
+        235 => {
+            assert_eq!(
+                world.resource::<Editor>().capture_key,
+                Some(1),
+                "A stick held since the first binding was captured again"
+            );
+            stick_y(world, -1.);
+        }
+        236 => {
+            assert_eq!(world.resource::<Editor>().control_inputs[1], [1, 0, 2, 0]);
+            stick_y(world, 0.);
+            screenshot(world, "wiring-pad-analog");
+            check.release = Some(click(world, "ok button"));
+        }
+        237 => check.release = Some(click(world, "new button")),
+        238 => check.release = Some(click(world, "input1")),
+        239 => pad_button(world, GamepadButton::South, 1.),
+        240 => {
+            pad_button(world, GamepadButton::South, 0.);
+            check.release = Some(click(world, "ok button"));
+        }
+        241 => check.release = Some(click(world, "new switch")),
+        242 => check.release = Some(click(world, "input1")),
+        243 => pad_button(world, GamepadButton::RightTrigger2, 1.),
+        244 => {
+            pad_button(world, GamepadButton::RightTrigger2, 0.);
+            check.release = Some(click(world, "ok button"));
+        }
+        245 => {
+            let mut editor = world.resource_mut::<Editor>();
+            let path = std::path::Path::new("logs/wiring-pad-check.bot");
+            crate::editor::controls::save(&mut editor, path).unwrap();
+            crate::editor::controls::load(&mut editor, path).unwrap();
+            let keys: Vec<_> = editor
+                .document
+                .robot
+                .controllers
+                .iter()
+                .map(|c| (c.kind, c.keys.clone()))
+                .collect();
+            assert_eq!(
+                keys,
+                [
+                    (1, vec![vec![1, 0, 3, 0], vec![1, 0, 2, 0]]),
+                    (4, vec![vec![1, 0, 16, 0]]),
+                    (2, vec![vec![1, 0, 5, 0]]),
+                ]
+            );
+            editor.selected_controller = Some(0);
+        }
+        246 => {
+            screenshot(world, "wiring-pad-cells");
+            let (point, _) = wiring_motor_point(world, None);
+            check.release = Some(pointer(world, point));
+        }
+        247 => {
+            assert_eq!(
+                world.resource::<crate::legacy_ui::State>().values["input1 key"],
+                "L Stick Up"
+            );
+            screenshot(world, "wiring-pad-connection");
+            check.release = Some(click(world, "cancel button"));
+        }
+        248 => {
+            let pad = world
+                .query_filtered::<Entity, With<Gamepad>>()
+                .single(world)
+                .unwrap();
+            world.despawn(pad);
+            load_stock_robot(world).mode = Mode::Overview;
+            check.stage = 9;
         }
         10 => {
             check.release = Some(click(world, "components button"));
@@ -1045,7 +1169,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 "Heading arrow leaked into Components"
             );
             println!(
-                "PASS: native HQ/workshop and wiring; driven native wall HP/dents/RESET; native forward-heading arrow, slider endpoints, BOT reload and garage orientation"
+                "PASS: native HQ/workshop and wiring; pad inputs captured, labelled and saved; driven native wall HP/dents/RESET; native forward-heading arrow, slider endpoints, BOT reload and garage orientation"
             );
             world.write_message(crate::shutdown::ExitRequest);
         }

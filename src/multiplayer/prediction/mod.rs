@@ -249,8 +249,11 @@ fn levels(w: &World) -> Vec<u8> {
     s.robots
         .iter()
         .find(|r| net.slot() == Some(r.id as usize - 1))
-        .and_then(|r| r.document.as_ref())
-        .map(|r| crate::editor::controls::samples(r, &keys, nav.page == Page::Match && !net.paused))
+        .and_then(|r| Some((r.document.as_ref()?, r.rig.as_ref())))
+        .map(|(r, rig)| {
+            crate::gamepad::demand(r, rig);
+            crate::editor::controls::samples(r, &keys, nav.page == Page::Match && !net.paused)
+        })
         .unwrap_or_default()
         .into_iter()
         .flatten()

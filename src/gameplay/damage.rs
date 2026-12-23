@@ -21,6 +21,14 @@ pub(crate) struct BodyParts {
     pub masses: Vec<(usize, f32)>,
     pub wheels: Vec<(usize, f32)>,
 }
+impl BodyParts {
+    /// Drops the components a robot starts the match without.
+    pub fn shed(&mut self, missing: &BTreeSet<usize>) {
+        self.solids.retain(|s| !missing.contains(&s.component));
+        self.masses.retain(|(c, _)| !missing.contains(c));
+        self.wheels.retain(|(c, _)| !missing.contains(c));
+    }
+}
 #[derive(Clone, Copy)]
 struct ImpactBody {
     velocity: Velocity,

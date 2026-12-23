@@ -1,5 +1,6 @@
 //! Competition events: pick an event on Team HQ, fight each bracket round in the shared match
 //! runtime, resume later and settle the result into the team's native season record.
+mod bench;
 mod bracket;
 mod catalogue;
 pub(crate) mod check;
@@ -30,6 +31,11 @@ impl Plugin for EventPlugin {
                 ui::capture
                     .after(legacy_ui::Input)
                     .before(crate::battle::ui::input),
+            )
+            .add_systems(Startup, bench::setup.after(crate::garage::setup))
+            .add_systems(
+                Update,
+                bench::view.after(legacy_ui::Input).before(ui::input),
             )
             .add_systems(
                 Update,

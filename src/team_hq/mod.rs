@@ -66,6 +66,40 @@ pub fn robot_path(root: &Path, team: usize, slot: usize) -> PathBuf {
         .join(format!("Team{team}"))
         .join(format!("Bot{slot}.bot"))
 }
+const IN_EVENT: &str = "This robot is in a competition event. Finish or forfeit the event first.";
+/// Damage carried through an event belongs to the parts of the robot that entered it, so no editor
+/// may write that robot's file, whichever page it was opened from.
+pub fn ensure_not_in_event(file: &Path) -> Result<(), String> {
+    let number = |part: Option<&std::ffi::OsStr>, prefix: &str| {
+        part.and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix(prefix))
+            .and_then(|s| s.parse::<usize>().ok())
+    };
+    let folder = file.parent();
+    let (Some(root), Some(team), Some(slot)) = (
+        file.ancestors().nth(3),
+        number(folder.and_then(Path::file_name), "Team"),
+        number(file.file_stem(), "Bot"),
+    ) else {
+        return Ok(());
+    };
+    if robot_path(root, team, slot) != file {
+        return Ok(());
+    }
+    let Some(record) = std::fs::read(root.join("Teams/Teams.txt"))
+        .ok()
+        .and_then(|bytes| Teams::decode(&bytes).ok())
+        .and_then(|mut db| (team < db.records.len()).then(|| db.records.swap_remove(team)))
+        .filter(|record| record.robot_in_event() == Some(slot))
+    else {
+        return Ok(());
+    };
+    let catalogue = data::NativeData::load(root).events.len();
+    match event::active_run(root, team, &record, catalogue) {
+        Some(_) => Err(IN_EVENT.into()),
+        None => Ok(()),
+    }
+}
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -223,9 +257,7 @@ impl Headquarters {
     fn ensure_robot_free(&self) -> Result<(), String> {
         let id = self.team()?;
         match self.active_event(id) {
-            Some(run) if run.slot == self.slot => Err(
-                "This robot is in a competition event. Finish or forfeit the event first.".into(),
-            ),
+            Some(run) if run.slot == self.slot => Err(IN_EVENT.into()),
             _ => Ok(()),
         }
     }
@@ -423,6 +455,7 @@ impl Headquarters {
             "events button" => self.tab = 2,
             "history button" => self.tab = 3,
             "workshop button" => {
+                self.ensure_robot_free()?;
                 let id = self.team()?;
                 let path = robot_path(&self.root, id, self.slot);
                 if self.teams.records[id].robots().contains(&self.slot) {
@@ -787,8 +820,11 @@ fn sync(
                     .extend(["export button".into(), "scrap button".into()]);
             }
             if hq.slot_selected && active.as_ref().is_some_and(|run| run.slot == hq.slot) {
-                ui.disabled
-                    .extend(["import button".into(), "scrap button".into()]);
+                ui.disabled.extend([
+                    "workshop button".into(),
+                    "import button".into(),
+                    "scrap button".into(),
+                ]);
             }
         }
         data::bind(

@@ -1082,6 +1082,7 @@ fn inspect(world: &mut World) {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(KeyCode::KeyW);
             shot(world, &h, "client-prediction");
+            tap(world, KeyCode::F1, None);
             h.stage = 14;
         }
         14 => {
@@ -1089,6 +1090,12 @@ fn inspect(world: &mut World) {
                 world.resource::<prediction::Stats>().pending,
                 0,
                 "Pause kept old predicted fire/drive commands"
+            );
+            assert!(
+                !world
+                    .resource::<crate::controls_reminder::ControlsReminder>()
+                    .is_open(),
+                "F1 did not close the controls reminder"
             );
             // The same match again, as the guest who only watches sees it.
             {

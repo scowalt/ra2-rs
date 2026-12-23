@@ -54,10 +54,13 @@ pub struct Binding {
 }
 
 /// Assigns pad inputs to `specs` in wiring order. Keys beyond the pad's inputs stay unbound.
-pub fn bindings(specs: &[Spec]) -> Vec<Binding> {
+/// Inputs that the robot's own wiring already uses (`claimed`) are left out.
+pub fn bindings(specs: &[Spec], claimed: impl Fn(Source) -> bool) -> Vec<Binding> {
     let mut out = Vec::new();
-    let mut axes = PAIR_AXES.iter();
-    let mut buttons = BUTTONS.iter();
+    let mut axes = PAIR_AXES
+        .iter()
+        .filter(|&&a| !claimed(Source::Positive(a)) && !claimed(Source::Negative(a)));
+    let mut buttons = BUTTONS.iter().filter(|&&b| !claimed(Source::Button(b)));
     let mut paired = vec![false; specs.len()];
     for (i, plus) in specs.iter().enumerate() {
         if plus.role != Role::Plus {
@@ -105,19 +108,6 @@ pub fn dead_zone(v: f32) -> f32 {
     }
 }
 
-/// Key level 0..=1 a binding produces from the raw reading of its button or axis.
-pub fn level(source: Source, raw: f32) -> f32 {
-    match source {
-        Source::Button(_) | Source::Positive(_) => dead_zone(raw).max(0.0),
-        Source::Negative(_) => (-dead_zone(raw)).max(0.0),
-    }
-}
-
-/// Forward and turn requests from the left stick (turn > 0 is left, as the wiring expects).
-pub fn drive(x: f32, y: f32) -> (f32, f32) {
-    (dead_zone(y), -dead_zone(x))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,7 +131,7 @@ mod tests {
             spec(1, Role::Minus, 18),
             spec(2, Role::Switch, 44),
         ];
-        let b = bindings(&specs);
+        let b = bindings(&specs, |_| false);
         let find = |code| b.iter().find(|b| b.code == code).unwrap().source;
         assert_eq!(find(16), Source::Positive(Axis::RightY));
         assert_eq!(find(18), Source::Negative(Axis::RightY));
@@ -151,30 +141,39 @@ mod tests {
 
     #[test]
     fn a_plus_without_its_minus_is_a_button() {
-        let b = bindings(&[spec(3, Role::Plus, 30)]);
+        let b = bindings(&[spec(3, Role::Plus, 30)], |_| false);
         assert_eq!(b[0].source, Source::Button(Button::RightTrigger));
     }
 
     #[test]
     fn keys_beyond_the_pad_stay_unbound() {
         let specs: Vec<_> = (0..12).map(|i| spec(i, Role::Button, i as i32)).collect();
-        assert_eq!(bindings(&specs).len(), BUTTONS.len());
+        assert_eq!(bindings(&specs, |_| false).len(), BUTTONS.len());
     }
 
     #[test]
-    fn halves_of_an_axis_press_opposite_keys() {
-        assert_eq!(level(Source::Positive(Axis::RightY), -1.0), 0.0);
-        assert_eq!(level(Source::Negative(Axis::RightY), -1.0), 1.0);
+    fn inputs_claimed_by_the_wiring_are_skipped() {
+        let specs = [
+            spec(0, Role::Button, 57),
+            spec(1, Role::Plus, 16),
+            spec(1, Role::Minus, 18),
+        ];
+        let b = bindings(&specs, |s| {
+            matches!(
+                s,
+                Source::Button(Button::RightTrigger) | Source::Negative(Axis::RightY)
+            )
+        });
+        let find = |code| b.iter().find(|b| b.code == code).unwrap().source;
+        assert_eq!(find(57), Source::Button(Button::South));
+        assert_eq!(find(16), Source::Positive(Axis::RightX));
     }
 
     #[test]
-    fn a_resting_stick_requests_nothing_and_right_turns_right() {
-        assert_eq!(drive(0.1, -0.1), (0.0, 0.0));
-        let (forward, turn) = drive(1.0, 1.0);
-        assert_eq!(forward, 1.0);
-        assert!(
-            turn < -0.99,
-            "turn > 0 is left, so stick right must be negative"
-        );
+    fn a_resting_stick_requests_nothing_and_full_deflection_everything() {
+        assert_eq!(dead_zone(0.1), 0.0);
+        assert_eq!(dead_zone(-0.1), 0.0);
+        assert_eq!(dead_zone(1.0), 1.0);
+        assert_eq!(dead_zone(-1.0), -1.0);
     }
 }
