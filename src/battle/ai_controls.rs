@@ -198,18 +198,17 @@ impl WiringAnalysis {
         }
     }
 
-    /// `nose`, unless the robot can only drive with its own front ahead. Scripts
-    /// name robots, so a player's robot can share a name with one built sideways.
+    /// The side to put in front, given the one a script names: `nose`, or the
+    /// robot's own front. Scripts name robots, so a player's robot can share a name
+    /// with one built sideways. Turn sideways only if nothing drives it otherwise.
     pub fn usable_nose(robot: &RobotDefinition, rig: &Rig, nose: f32) -> f32 {
-        if !Self::facing(robot, rig, nose).drives() && Self::new(robot, rig).drives() {
+        let backwards = nose.cos() < -0.99;
+        let own = Self::new(robot, rig);
+        if !backwards && !(own.wheels.is_empty() && own.hovers.is_empty()) {
             0.0
         } else {
             nose
         }
-    }
-
-    fn drives(&self) -> bool {
-        !self.wheels.is_empty() || (!self.hovers.is_empty() && self.hover_share.abs() > 0.05)
     }
 
     /// Car-like chassis: turning needs the wheels to roll.
@@ -639,7 +638,13 @@ mod tests {
         assert_eq!(analysis.weapons(), &[5]);
         // A robot that shares its name but drives forwards keeps its own front.
         let (plain, plain_rig) = fixture();
+        let mut angled_rig = plain_rig.clone();
+        for joint in &mut angled_rig.joints {
+            joint.axis = Quat::from_rotation_y(15_f32.to_radians()) * joint.axis;
+        }
         for (robot, rig, nose, usable) in [
+            (&plain, &angled_rig, FRAC_PI_2, 0.0),
+            (&plain, &angled_rig, PI, PI),
             (&r, &rig, FRAC_PI_2, FRAC_PI_2),
             (&plain, &plain_rig, FRAC_PI_2, 0.0),
             (&plain, &plain_rig, PI, PI),
