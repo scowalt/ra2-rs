@@ -184,7 +184,7 @@ fn native_lobby_transfers_custom_bots_and_starts_only_after_all_worlds_are_loade
     assert_eq!(b.stage, Stage::Closed);
 }
 #[test]
-fn peer_timeout_ends_running_session_and_bot_selection_cannot_change_in_a_match() {
+fn bot_selection_cannot_change_in_a_match() {
     let mut node = Node::new(HOST, settings()).unwrap();
     node.add_peer(PeerId(1), SessionId(1), 0).unwrap();
     node.stage = Stage::Playing;
@@ -192,9 +192,6 @@ fn peer_timeout_ends_running_session_and_bot_selection_cannot_change_in_a_match(
         node.request(Request::Select(player(0), vec![1; 32]))
             .is_err()
     );
-    let mut wire = VirtualWire::new(NetworkProfile::ideal(), 1);
-    node.pump(TIMEOUT_US + 1, &mut wire).unwrap();
-    assert_eq!(node.stage, Stage::Closed);
 }
 
 #[test]
@@ -273,7 +270,7 @@ fn host_computers_fill_slots_without_network_load_acknowledgements() {
         host.request(Request::Computer(player(0), vec![2; 100]))
             .is_err()
     );
-    host.request(Request::RemoveComputer(2)).unwrap();
+    host.request(Request::Eject(2)).unwrap();
     assert!(!host.can_start());
     host.request(Request::Computer(player(2), vec![2; 100]))
         .unwrap();
@@ -524,12 +521,70 @@ fn match_chat_reaches_everybody_and_a_leaving_spectator_does_not_end_the_match()
     lobby.run();
     assert!(lobby.all().all(|n| n.stage == Stage::Playing));
     assert!(lobby.all().all(|n| watching(n).is_empty()));
-    // A driver leaving still does.
+    // Somebody who only watched is not announced. A driver is, and the computer takes over.
+    assert!(lobby.all().all(|n| departures(n).is_empty()));
     let mut gone = lobby.guests.pop().unwrap();
     gone.request(Request::Leave).unwrap();
     gone.pump(lobby.now, &mut lobby.wire).unwrap();
     lobby.run();
-    assert_eq!(lobby.host.stage, Stage::Closed);
+    assert_eq!(lobby.host.stage, Stage::Playing);
+    assert_eq!(departures(&lobby.host), [(1, Departure::Left)]);
+    assert!(lobby.host.players[&1].computer);
+}
+
+#[test]
+fn departures_follow_the_robot_slot_and_not_the_connection() {
+    // Four slots, and two robots are enough to start.
+    let mut lobby = Lobby::new(
+        Settings {
+            mode: 3,
+            ..settings()
+        },
+        3,
+    );
+    // The host watches, so guest 1 drives slot 0 and guest 3 slot 1.
+    lobby.host.request(Request::Sit(None)).unwrap();
+    for guest in 0..2 {
+        lobby.guests[guest].request(Request::Sit(None)).unwrap();
+        lobby.run();
+    }
+    lobby.guests[0].request(Request::Sit(Some(0))).unwrap();
+    lobby.guests[2].request(Request::Sit(None)).unwrap();
+    lobby.run();
+    lobby.guests[2].request(Request::Sit(Some(1))).unwrap();
+    lobby.guests[1].request(Request::Sit(Some(2))).unwrap();
+    lobby.run();
+    lobby.ready();
+    assert!(lobby.host.can_start());
+    // The first slot can be kicked when the host does not hold it.
+    lobby.host.request(Request::Eject(0)).unwrap();
+    lobby.run();
+    assert_eq!(lobby.guests[0].stage, Stage::Closed);
+    assert_eq!(
+        lobby.host.players.keys().copied().collect::<Vec<_>>(),
+        [1, 2]
+    );
+    lobby.host.request(Request::Start).unwrap();
+    lobby.host.request(Request::Loaded(1)).unwrap();
+    lobby.run();
+    lobby.load(1);
+    // Guest 3 gives up while loading: the computer gets slot 1, not slot 3.
+    let mut gone = lobby.guests.pop().unwrap();
+    gone.request(Request::Leave).unwrap();
+    gone.pump(lobby.now, &mut lobby.wire).unwrap();
+    lobby.run();
+    for node in [&lobby.host, &lobby.guests[1]] {
+        assert_eq!(node.stage, Stage::Playing);
+        assert_eq!(
+            departures(node),
+            [(0, Departure::Kicked), (1, Departure::Left)]
+        );
+        assert!(node.players[&1].computer && !node.players[&2].computer);
+    }
+    lobby.host.request(Request::ReturnLobby).unwrap();
+    lobby.run();
+    assert_eq!(lobby.guests[1].stage, Stage::Lobby);
+    assert_eq!(lobby.host.players.keys().collect::<Vec<_>>(), [&2]);
 }
 
 #[test]
@@ -642,7 +697,7 @@ fn guests_with_the_same_robot_share_one_upload_even_if_its_sender_leaves() {
             lobby.pass(100);
             assert!(!lobby.host.bots.contains_key(&digest), "already uploaded");
             if sender_leaves {
-                lobby.host.drop_peer(PeerId(1), "Test leave").unwrap();
+                lobby.host.drop_peer(PeerId(1), Departure::Left).unwrap();
                 lobby.guests.remove(0);
             }
             lobby.until(20, "The upload", |l| l.host.bots.contains_key(&digest));
@@ -678,4 +733,299 @@ fn a_full_lobby_survives_drivers_who_keep_changing_robots() {
         node.request(Request::Ready(true)).unwrap();
     }
     lobby.until(60, "The start", |l| l.host.can_start());
+}
+
+/// A host and its guests over one deterministic wire. A guest set to `None` is a crashed game.
+struct Room {
+    host: Node,
+    guests: [Option<Node>; 2],
+    wire: VirtualWire,
+    now: u64,
+}
+fn bot(slot: u8) -> Vec<u8> {
+    vec![slot + 1; 16_000]
+}
+fn bad_network() -> NetworkProfile {
+    NetworkProfile {
+        upstream_ms: 100,
+        downstream_ms: 100,
+        jitter_ms: 20,
+        loss_per_10000: 500,
+        duplicate_per_10000: 200,
+        ..NetworkProfile::ideal()
+    }
+}
+impl Room {
+    fn lobby(profile: NetworkProfile) -> Self {
+        let mut room = Self {
+            host: Node::new(HOST, settings()).unwrap(),
+            guests: [None, None],
+            wire: VirtualWire::new(profile, 41),
+            now: 0,
+        };
+        room.host
+            .request(Request::Select(player(0), bot(0)))
+            .unwrap();
+        room.host.request(Request::Ready(true)).unwrap();
+        room.join(1, 1);
+        room.join(2, 2);
+        room.run(15.);
+        assert!(room.host.can_start());
+        room
+    }
+    fn join(&mut self, slot: u8, session: u128) {
+        let peer = PeerId(slot.into());
+        let mut guest = Node::new(peer, settings()).unwrap();
+        self.host
+            .add_peer(peer, SessionId(session), self.now)
+            .unwrap();
+        guest.add_peer(HOST, SessionId(session), self.now).unwrap();
+        self.guests[slot as usize - 1] = Some(guest);
+        // A guest picks a robot once the host has given them a slot.
+        while self.guest(slot).slot(peer).is_none() {
+            self.run(0.05);
+        }
+        let guest = self.guest(slot);
+        guest
+            .request(Request::Select(player(slot), bot(slot)))
+            .unwrap();
+        guest.request(Request::Ready(true)).unwrap();
+    }
+    fn loading(profile: NetworkProfile) -> Self {
+        let mut room = Self::lobby(profile);
+        room.host.request(Request::Start).unwrap();
+        room.run(2.);
+        room
+    }
+    fn playing(profile: NetworkProfile) -> Self {
+        let mut room = Self::loading(profile);
+        let epoch = room.host.epoch;
+        room.host.request(Request::Loaded(epoch)).unwrap();
+        for slot in 1..=2 {
+            room.guest(slot).request(Request::Loaded(epoch)).unwrap();
+        }
+        room.run(2.);
+        assert_eq!(room.host.stage, Stage::Playing);
+        room
+    }
+    fn guest(&mut self, slot: u8) -> &mut Node {
+        self.guests[slot as usize - 1].as_mut().unwrap()
+    }
+    fn run(&mut self, seconds: f64) {
+        for _ in 0..(seconds * HZ as f64) as u64 {
+            self.now += 1_000_000 / HZ;
+            self.host.pump(self.now, &mut self.wire).unwrap();
+            for (i, guest) in self.guests.iter_mut().enumerate() {
+                match guest {
+                    Some(guest) => guest.pump(self.now, &mut self.wire).unwrap(),
+                    // Nobody reads these packets. Left queued, they would fill the shared wire.
+                    None => drop(self.wire.receive(self.now, PeerId(i as u64 + 1))),
+                }
+            }
+        }
+    }
+    fn send_frame(&mut self, tick: u64) {
+        let frame = Frame {
+            epoch: self.host.epoch,
+            input_generation: 0,
+            tick,
+            phase: 2,
+            phase_time: 0.,
+            paused: false,
+            remaining: 300.,
+            scores: [0.; 4],
+            eliminated: [false; 4],
+            immobility_countdown: [0; 4],
+            counted_out: [false; 4],
+            winners: [false; 4],
+            bodies: vec![],
+            robots: vec![],
+            traps: vec![],
+        };
+        self.host.request(Request::Frame(frame)).unwrap();
+    }
+}
+fn departures(node: &Node) -> Vec<(u8, Departure)> {
+    node.notices
+        .iter()
+        .filter_map(|n| match n {
+            Notice::Departed(slot, how) => Some((*slot, *how)),
+            _ => None,
+        })
+        .collect()
+}
+fn ending(node: &Node) -> Option<&str> {
+    node.notices.iter().find_map(|n| match n {
+        Notice::Disconnected(reason) => Some(reason.as_str()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_player_who_leaves_a_match_is_replaced_by_the_computer_and_freed_after_it() {
+    let mut room = Room::playing(bad_network());
+    let epoch = room.host.epoch;
+    let input = Wiring {
+        epoch,
+        generation: 0,
+        sequence: 1,
+        levels: vec![255],
+        edges: vec![1],
+        redundant: vec![],
+    };
+    room.guest(1).request(Request::Wiring(input)).unwrap();
+    room.guest(1).request(Request::Leave).unwrap();
+    room.run(2.);
+    assert_eq!(room.host.stage, Stage::Playing);
+    assert!(!room.host.inputs.contains_key(&1));
+    assert_eq!(room.guest(2).stage, Stage::Playing);
+    for node in [&room.host, room.guests[1].as_ref().unwrap()] {
+        assert_eq!(departures(node), [(1, Departure::Left)]);
+        assert_eq!(ending(node), None);
+        assert_eq!(node.players.len(), 3);
+        assert!(node.players[&1].computer);
+        assert_eq!(node.players[&1].digest, *blake3::hash(&bot(1)).as_bytes());
+        assert!(!node.players[&2].computer);
+    }
+    // The other guest still plays: snapshots and pauses arrive.
+    for tick in 1..20 {
+        room.send_frame(tick);
+        room.run(0.05);
+    }
+    room.host.request(Request::Pause(20, true)).unwrap();
+    room.run(1.);
+    let notices = &room.guest(2).notices;
+    assert!(notices.iter().any(|n| matches!(n, Notice::Frame(_))));
+    assert!(notices.iter().any(|n| matches!(n, Notice::Pause(20, true))));
+
+    room.host.request(Request::ReturnLobby).unwrap();
+    room.run(1.);
+    for node in [&room.host, room.guests[1].as_ref().unwrap()] {
+        assert_eq!(node.stage, Stage::Lobby);
+        assert_eq!(node.players.keys().copied().collect::<Vec<_>>(), [0, 2]);
+    }
+    // The same player can come back for the next match.
+    room.join(1, 9);
+    room.host.request(Request::Ready(true)).unwrap();
+    room.guest(2).request(Request::Ready(true)).unwrap();
+    room.run(10.);
+    assert!(room.host.can_start());
+}
+
+#[test]
+fn a_crashed_player_times_out_without_ending_the_match_even_when_nobody_else_is_left() {
+    let mut room = Room::playing(bad_network());
+    room.guests[0] = None;
+    room.run(14.);
+    assert!(departures(&room.host).is_empty());
+    assert!(
+        room.host.peer_latencies(room.now)[0].2,
+        "silence is visible"
+    );
+    room.run(2.);
+    assert_eq!(departures(&room.host), [(1, Departure::Lost)]);
+    assert_eq!(departures(room.guest(2)), [(1, Departure::Lost)]);
+    room.guests[1] = None;
+    room.run(16.);
+    assert_eq!(
+        departures(&room.host),
+        [(1, Departure::Lost), (2, Departure::Lost)]
+    );
+    assert_eq!(room.host.stage, Stage::Playing);
+    assert_eq!(ending(&room.host), None);
+}
+
+#[test]
+fn a_player_lost_while_loading_does_not_hold_up_the_others() {
+    let mut room = Room::loading(bad_network());
+    let epoch = room.host.epoch;
+    room.host.request(Request::Loaded(epoch)).unwrap();
+    room.guest(2).request(Request::Loaded(epoch)).unwrap();
+    room.run(1.);
+    assert_eq!(room.host.stage, Stage::Loading);
+    room.guest(1).request(Request::Leave).unwrap();
+    room.run(2.);
+    assert_eq!(room.host.stage, Stage::Playing);
+    assert_eq!(room.guest(2).stage, Stage::Playing);
+    assert!(room.guest(2).players[&1].computer);
+}
+
+#[test]
+fn losing_the_host_ends_the_match_for_every_guest() {
+    let mut room = Room::playing(NetworkProfile::ideal());
+    room.host.request(Request::Leave).unwrap();
+    room.run(1.);
+    for slot in 1..=2 {
+        assert_eq!(room.guest(slot).stage, Stage::Closed);
+        assert_eq!(ending(room.guest(slot)), Some("The host closed the game."));
+        assert!(departures(room.guest(slot)).is_empty());
+    }
+    let mut guest = Node::new(PeerId(1), settings()).unwrap();
+    guest.add_peer(HOST, SessionId(1), 0).unwrap();
+    guest.stage = Stage::Playing;
+    guest.pump(TIMEOUT_US + 1, &mut room.wire).unwrap();
+    assert_eq!(guest.stage, Stage::Closed);
+    assert_eq!(ending(&guest), Some("Connection to the host was lost."));
+}
+
+#[test]
+fn the_host_kicks_a_player_from_the_lobby_with_a_notice_that_survives_packet_loss() {
+    let mut room = Room::lobby(bad_network());
+    assert_eq!(
+        room.guest(2).request(Request::Eject(1)),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(room.host.request(Request::Eject(0)), Err(Error::Phase));
+    // Requests already under way when the host clicks must not disturb the lobby.
+    room.guest(1).request(Request::Ready(false)).unwrap();
+    room.guest(1)
+        .request(Request::Select(player(1), bot(7)))
+        .unwrap();
+    room.host.request(Request::Eject(1)).unwrap();
+    assert!(!room.host.players.contains_key(&1));
+    // A second click is harmless.
+    room.host.request(Request::Eject(1)).unwrap();
+    // The slot is free, but its transport still belongs to the kicked player.
+    assert!(
+        room.host
+            .add_peer(PeerId(1), SessionId(3), room.now)
+            .is_err()
+    );
+    room.run(2.5);
+    assert_eq!(room.guest(1).stage, Stage::Closed);
+    assert_eq!(
+        ending(room.guest(1)),
+        Some("The host removed you from the lobby.")
+    );
+    assert_eq!(room.host.stage, Stage::Lobby);
+    for node in [&room.host, room.guests[1].as_ref().unwrap()] {
+        assert_eq!(departures(node), [(1, Departure::Kicked)]);
+        assert_eq!(node.players.keys().copied().collect::<Vec<_>>(), [0, 2]);
+    }
+    room.join(1, 3);
+    room.run(10.);
+    assert!(room.host.can_start());
+    room.host.request(Request::Start).unwrap();
+    assert_eq!(room.host.request(Request::Eject(1)), Err(Error::Phase));
+}
+
+#[test]
+fn a_player_kicked_during_an_upload_can_return_with_the_same_robot() {
+    let mut room = Room::lobby(NetworkProfile::ideal());
+    let large = vec![7; 400_000];
+    room.guest(1)
+        .request(Request::Select(player(1), large.clone()))
+        .unwrap();
+    room.run(0.3);
+    let digest = *blake3::hash(&large).as_bytes();
+    assert_eq!(room.host.players[&1].digest, digest);
+    assert!(!room.host.bots.contains_key(&digest), "upload is under way");
+    room.host.request(Request::Eject(1)).unwrap();
+    room.run(2.5);
+    room.join(1, 3);
+    room.guest(1)
+        .request(Request::Select(player(1), large.clone()))
+        .unwrap();
+    room.run(10.);
+    assert_eq!(room.host.bots.get(&digest), Some(&large));
 }

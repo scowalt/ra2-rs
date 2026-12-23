@@ -357,6 +357,10 @@ pub(crate) fn controls(
             }
         }
         let c = peer.buffer.advance(live && r.running);
+        if net.silent(slot) {
+            // The computer stands in. Steps are still counted, so the player can resume.
+            continue;
+        }
         r.commands = r
             .controls
             .evaluate_wire(doc, &c.levels, &c.edges, &mut peer.edges);

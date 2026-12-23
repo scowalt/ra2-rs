@@ -5,6 +5,8 @@ pub(crate) mod check;
 mod contacts;
 pub(crate) mod prediction;
 mod service;
+#[cfg(test)]
+mod takeover_tests;
 mod ui;
 pub(crate) mod world;
 use crate::{
@@ -123,6 +125,8 @@ pub(crate) struct Multiplayer {
     pub(crate) error: Option<String>,
     status: String,
     pub(crate) chat: chat::Chat,
+    /// Slot of the player whose removal the host is asked to confirm.
+    ejecting: Option<u8>,
     pub(crate) revision: u64,
     pub rtt: u64,
     peers: BTreeMap<u8, service::PeerStatus>,
@@ -187,6 +191,7 @@ impl Default for Multiplayer {
             error: None,
             status: String::new(),
             chat: chat::Chat::default(),
+            ejecting: None,
             revision: 0,
             rtt: 0,
             peers: BTreeMap::new(),
@@ -313,6 +318,12 @@ impl Multiplayer {
         self.settings = settings;
         self.players = players;
         self.epoch = epoch;
+        // A roster without the player comes before anyone else can take the slot.
+        if let Some(slot) = self.ejecting
+            && !self.players.iter().any(|p| p.slot == slot)
+        {
+            self.ejecting = None;
+        }
     }
     fn send(&mut self, r: Request) {
         if let Some(s) = &self.service {
@@ -393,6 +404,43 @@ impl Multiplayer {
         self.players
             .iter()
             .any(|p| p.slot as usize == slot && p.computer)
+    }
+    /// Whether the host has heard nothing from this player for a few seconds.
+    fn silent(&self, slot: usize) -> bool {
+        self.host
+            && self.seats.iter().any(|(peer, seat)| {
+                *seat == Seat::Robot(slot as u8)
+                    && self.peers.get(&(peer.0 as u8)).is_some_and(|p| p.stale)
+            })
+    }
+    /// The host's computer drives its own opponents and the robots of players who are gone.
+    /// It also stands in for a silent player: a robot that stops moving is counted out
+    /// after 15 seconds, no later than the connection times out.
+    pub(crate) fn computer_drives(&self, slot: usize) -> bool {
+        self.computer_slot(slot) || self.silent(slot)
+    }
+    fn announce_departure(
+        &mut self,
+        slot: u8,
+        how: Departure,
+        battle: &battle::Session,
+        now: Duration,
+    ) {
+        let Some(player) = self.players.iter().find(|p| p.slot == slot) else {
+            return;
+        };
+        let mut line = match how {
+            Departure::Left => format!("{} left.", player.alias),
+            Departure::Lost => format!("{} lost connection.", player.alias),
+            Departure::Kicked => format!("{} was removed by the host.", player.alias),
+        };
+        let fighting = matches!(self.screen, Screen::Loading | Screen::Playing)
+            && !matches!(battle.phase, battle::Phase::Finished(_))
+            && !battle.eliminated[slot as usize];
+        if fighting {
+            line += &format!(" The computer drives {} now.", player.bot_name);
+        }
+        self.chat.log.notice(&line, now);
     }
     fn refresh_servers(&mut self, started: Duration) {
         self.server_list.clear();
@@ -489,6 +537,8 @@ impl Multiplayer {
         self.copied_invite = false;
         self.players.clear();
         self.seats.clear();
+        self.picker = false;
+        self.ejecting = None;
         self.peers.clear();
         self.start_available = false;
         self.pending_ready = None;
@@ -942,6 +992,9 @@ fn poll(
                     Notice::Chat(alias, text) => {
                         net.chat.log.push(&alias, &text, time.elapsed());
                         sounds.play("Sounds/chat.wav");
+                    }
+                    Notice::Departed(slot, how) => {
+                        net.announce_departure(slot, how, &s, time.elapsed());
                     }
                     Notice::Disconnected(reason) => {
                         net.disconnect();

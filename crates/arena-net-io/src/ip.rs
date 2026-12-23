@@ -174,7 +174,7 @@ impl<T: SocketIo> Connection<T> {
                 Control::Hello { nonce, manifest } if self.node.local == HOST => {
                     if let Some((old, peer, session)) = self.admissions.get(&address)
                         && *old == nonce
-                        && self.node.links.contains_key(peer)
+                        && self.node.linked(*peer)
                     {
                         self.io
                             .raw_send(
@@ -221,10 +221,12 @@ impl<T: SocketIo> Connection<T> {
                             .map_err(io_error)?;
                         continue;
                     }
-                    let peer = (1..MAX_PEERS as u64)
-                        .map(PeerId)
-                        .find(|peer| !self.node.seats.contains_key(peer))
-                        .ok_or(Error::Limit)?;
+                    let Some(peer) = (1..MAX_PEERS as u64).map(PeerId).find(|peer| {
+                        !self.node.seats.contains_key(peer) && !self.node.linked(*peer)
+                    }) else {
+                        // The free place still delivers a kick notice. The client asks again.
+                        continue;
+                    };
                     let session = SessionId(
                         ((crate::ip::nonce() as u128) << 64) | crate::ip::nonce() as u128,
                     );
@@ -272,12 +274,12 @@ impl<T: SocketIo> Connection<T> {
         }
         // Remove routes promptly, so somebody who left can reconnect from a new address.
         for peer in (1..MAX_PEERS as u64).map(PeerId) {
-            if !self.node.links.contains_key(&peer) && self.node.local == HOST {
+            if !self.node.linked(peer) && self.node.local == HOST {
                 self.io.remove_route(peer);
             }
         }
         self.admissions.retain(|address, (_, peer, _)| {
-            self.node.links.contains_key(peer) && self.io.route(*peer) == Some(*address)
+            self.node.linked(*peer) && self.io.route(*peer) == Some(*address)
         });
         if let Some((discovery, _)) = &self.discovery {
             discovery.answer_available(self.advertisement().as_ref())?;

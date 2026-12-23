@@ -11,7 +11,7 @@ use crate::{
 use arena_net::{
     Error, HOST, PeerId, Result,
     lobby::Manifest,
-    session::Settings,
+    session::{Departure, Settings},
     transport::{Datagram, DatagramIo},
 };
 use bytes::Bytes;
@@ -325,9 +325,7 @@ impl NativeGame {
                         self.session.io.iroh.links.remove(&id);
                         if self.session.node.stage != Stage::Closed {
                             if let Some(peer) = self.session.io.iroh.peer(id) {
-                                self.session
-                                    .node
-                                    .drop_peer(peer, "Iroh connection closed")?;
+                                self.session.node.drop_peer(peer, Departure::Lost)?;
                             } else if self.session.node.local != HOST {
                                 return Err(Error::Io(
                                     "The host closed the iroh connection".into(),

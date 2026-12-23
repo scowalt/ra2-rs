@@ -300,3 +300,19 @@ fn native_history_gap_resync_skips_sequences_without_simulating_extra_steps() {
     assert_eq!(b.advance(true).sequence, 401);
     assert!(b.len() <= HISTORY);
 }
+
+#[test]
+fn departure_notices_name_a_guest_slot_and_survive_the_codec() {
+    for how in [Departure::Left, Departure::Lost, Departure::Kicked] {
+        for slot in 0..=4 {
+            let notice = Control::Departed { slot, how };
+            // The host never departs this way: losing it ends the session.
+            assert_eq!(notice.validate().is_ok(), slot < 4);
+            let bytes = encode(&notice).unwrap();
+            assert_eq!(decode::<Control>(&bytes).unwrap(), notice);
+            for n in 0..bytes.len() {
+                assert!(decode::<Control>(&bytes[..n]).is_err());
+            }
+        }
+    }
+}

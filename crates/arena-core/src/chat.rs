@@ -15,8 +15,12 @@ struct Line {
 pub struct Log(VecDeque<Line>);
 impl Log {
     pub fn push(&mut self, alias: &str, text: &str, now: Duration) {
+        self.notice(&format!("{alias}: {text}"), now);
+    }
+    /// A line from the game itself, such as who left.
+    pub fn notice(&mut self, text: &str, now: Duration) {
         // One message is one entry: a peer cannot use line breaks to imitate another author.
-        let text = format!("{alias}: {text}").replace(char::is_control, " ");
+        let text = text.replace(char::is_control, " ");
         self.0.push_back(Line { text, at: now });
         while self.0.len() > HISTORY {
             self.0.pop_front();

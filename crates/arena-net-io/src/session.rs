@@ -5,7 +5,7 @@ use arena_net::{
     codec::Message,
     lobby::{BotUpload, Digest, MAX_BOT_BYTES},
     session::*,
-    transport::DatagramIo,
+    transport::{Datagram, DatagramIo},
     *,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -23,13 +23,16 @@ pub enum Notice {
     Sounds(Vec<(String, [f32; 3])>),
     Pause(u64, bool),
     Chat(String, String),
+    /// A player other than this one is gone; the roster that follows has the new state.
+    Departed(u8, Departure),
     Disconnected(String),
 }
 #[derive(Clone, Debug)]
 pub enum Request {
     Select(Player, Vec<u8>),
     Computer(Player, Vec<u8>),
-    RemoveComputer(u8),
+    /// Frees a lobby slot: removes a computer opponent or kicks a player.
+    Eject(u8),
     Alias(String),
     Ready(bool),
     /// Take a free robot slot, or give up the robot and watch.
@@ -58,6 +61,14 @@ struct Upload {
     from: PeerId,
     file: BotUpload,
 }
+const KICKED: &str = "The host removed you from the lobby.";
+/// Time for the kick notice to survive packet loss before the slot can be reused.
+const KICK_NOTICE_US: u64 = 2_000_000;
+/// The link of a kicked player, kept only to deliver the notice. Nothing it sends counts.
+struct Closing {
+    link: LinkEndpoint,
+    since: Option<u64>,
+}
 pub struct Node {
     pub local: PeerId,
     pub stage: Stage,
@@ -77,6 +88,9 @@ pub struct Node {
     input_generation: u64,
     installed: BTreeMap<PeerId, BTreeSet<Digest>>,
     loaded: BTreeSet<PeerId>,
+    closing: BTreeMap<PeerId, Closing>,
+    /// Slots the computer took over during this match; they are freed after it.
+    abandoned: BTreeSet<u8>,
     last_seen: BTreeMap<PeerId, u64>,
     last_ping: u64,
     loading_since: Option<u64>,
@@ -124,6 +138,8 @@ impl Node {
             outbound: VecDeque::new(),
             installed: BTreeMap::new(),
             loaded: BTreeSet::new(),
+            closing: BTreeMap::new(),
+            abandoned: BTreeSet::new(),
             last_seen: BTreeMap::new(),
             last_ping: 0,
             loading_since: None,
@@ -192,7 +208,7 @@ impl Node {
         now: u64,
         mtu: usize,
     ) -> Result<()> {
-        if self.stage != Stage::Lobby || peer == self.local || self.links.contains_key(&peer) {
+        if self.stage != Stage::Lobby || peer == self.local || self.linked(peer) {
             return Err(Error::Phase);
         }
         if self.local == HOST && peer.0 >= MAX_PEERS as u64 {
@@ -226,6 +242,10 @@ impl Node {
             self.notices.push_back(Notice::Connected(self.local));
         }
         Ok(())
+    }
+    /// Whether this peer's transport is still in use, including to deliver a kick notice.
+    pub fn linked(&self, peer: PeerId) -> bool {
+        self.links.contains_key(&peer) || self.closing.contains_key(&peer)
     }
     fn send(&mut self, to: PeerId, c: Control) -> Result<()> {
         c.validate()?;
@@ -379,17 +399,31 @@ impl Node {
                 }
                 self.roster()?;
             }
-            Request::RemoveComputer(slot) => {
+            Request::Eject(slot) => {
                 if self.local != HOST {
                     return Err(Error::Unauthorized);
                 }
-                if self.stage != Stage::Lobby
-                    || !self.players.get(&slot).is_some_and(|p| p.computer)
-                {
+                if self.stage != Stage::Lobby || self.slot(HOST) == Some(slot) {
                     return Err(Error::Phase);
                 }
-                self.players.remove(&slot);
-                self.roster()?;
+                match self.players.get(&slot) {
+                    Some(p) if p.computer => {
+                        self.players.remove(&slot);
+                        self.roster()?;
+                    }
+                    Some(_) => {
+                        let peer = self
+                            .seats
+                            .iter()
+                            .find(|(_, seat)| **seat == Seat::Robot(slot))
+                            .map(|(peer, _)| *peer)
+                            .ok_or(Error::Conflict)?;
+                        self.send(peer, Control::Leave(KICKED.into()))?;
+                        self.drop_peer(peer, Departure::Kicked)?;
+                    }
+                    // The player left while the host was clicking.
+                    None => {}
+                }
             }
             Request::Select(mut p, bytes) => {
                 if self.stage != Stage::Lobby || bytes.is_empty() || bytes.len() > MAX_BOT_BYTES {
@@ -535,6 +569,9 @@ impl Node {
                     return Err(Error::Unauthorized);
                 }
                 self.stage = Stage::Lobby;
+                for slot in std::mem::take(&mut self.abandoned) {
+                    self.players.remove(&slot);
+                }
                 for p in self.players.values_mut() {
                     p.ready = p.computer;
                 }
@@ -545,7 +582,12 @@ impl Node {
                 self.notices.push_back(Notice::Lobby);
             }
             Request::Leave => {
-                self.broadcast(Control::Leave("Disconnected".into()))?;
+                let reason = if self.local == HOST {
+                    "The host closed the game."
+                } else {
+                    "Disconnected"
+                };
+                self.broadcast(Control::Leave(reason.into()))?;
                 self.stage = Stage::Closed;
             }
         }
@@ -648,9 +690,7 @@ impl Node {
                 }
                 Control::Ping(t) => self.send(from, Control::Pong(t))?,
                 Control::Pong(_) => {}
-                Control::Leave(_) => {
-                    self.drop_peer(from, "Player disconnected")?;
-                }
+                Control::Leave(_) => self.drop_peer(from, Departure::Left)?,
                 _ => return Err(Error::Unauthorized),
             }
         } else {
@@ -736,6 +776,9 @@ impl Node {
                     }
                 }
                 Control::Chat { alias, text } => self.notices.push_back(Notice::Chat(alias, text)),
+                Control::Departed { slot, how } => {
+                    self.notices.push_back(Notice::Departed(slot, how));
+                }
                 Control::Ping(t) => self.send(HOST, Control::Pong(t))?,
                 Control::Pong(_) => {}
                 Control::Leave(reason) => {
@@ -783,29 +826,67 @@ impl Node {
         self.outbound.push_back((to, d, 0));
         Ok(())
     }
-    pub fn drop_peer(&mut self, peer: PeerId, reason: &str) -> Result<()> {
+    /// Only the loss of the host ends a session. A player who goes missing leaves an
+    /// empty lobby slot, or a robot for the host's computer once the match has started.
+    pub fn drop_peer(&mut self, peer: PeerId, how: Departure) -> Result<()> {
+        let Some(link) = self.links.remove(&peer) else {
+            self.closing.remove(&peer);
+            return Ok(());
+        };
+        if how == Departure::Kicked {
+            self.closing.insert(peer, Closing { link, since: None });
+        }
         self.peer_rtt_us.remove(&(peer.0 as u8));
-        self.links.remove(&peer);
         self.last_seen.remove(&peer);
         self.installed.remove(&peer);
+        self.loaded.remove(&peer);
         self.outbound.retain(|(p, _, _)| *p != peer);
+        // Whoever takes over the upload starts from its first byte.
         self.uploads.retain(|_, upload| upload.from != peer);
         let slot = self.slot(peer);
         self.seats.remove(&peer);
-        if let Some(slot) = slot {
-            self.players.remove(&slot);
-        }
-        // The match goes on without a spectator, but not without a driver.
-        if peer == HOST || (self.stage != Stage::Lobby && slot.is_some()) {
+        if peer == HOST {
             self.stage = Stage::Closed;
-            self.broadcast(Control::Leave(reason.into()))?;
+            let reason = match how {
+                Departure::Lost => "Connection to the host was lost.",
+                Departure::Left | Departure::Kicked => "The host closed the game.",
+            };
             self.notices.push_back(Notice::Disconnected(reason.into()));
-        } else if self.stage != Stage::Closed {
-            self.roster()?;
-            self.request_missing_bots()?;
-            self.begin_when_loaded()?;
         }
-        Ok(())
+        if self.stage == Stage::Closed {
+            return Ok(());
+        }
+        // A spectator leaves nothing behind.
+        if let Some(slot) = slot {
+            self.inputs.remove(&slot);
+            self.input_sequences.remove(&slot);
+            if self.stage == Stage::Lobby {
+                self.players.remove(&slot);
+            } else if let Some(p) = self.players.get_mut(&slot) {
+                p.computer = true;
+                self.abandoned.insert(slot);
+            }
+            self.broadcast(Control::Departed { slot, how })?;
+            self.notices.push_back(Notice::Departed(slot, how));
+        }
+        self.roster()?;
+        self.request_missing_bots()?;
+        self.begin_when_loaded()
+    }
+    fn pump_closing(&mut self, now: u64, packets: &[Datagram], wire: &mut impl DatagramIo) {
+        self.closing.retain(|peer, closing| {
+            let since = *closing.since.get_or_insert(now);
+            let incoming = packets.iter().filter(|d| d.from == *peer).cloned();
+            let Ok(messages) = closing.link.update(now, incoming.collect(), wire) else {
+                return false;
+            };
+            let left = messages.iter().any(|m| match m {
+                Message::Goodbye => true,
+                Message::Control(bytes) => matches!(decode(bytes), Ok(Control::Leave(_))),
+                _ => false,
+            });
+            !left && now.saturating_sub(since) < KICK_NOTICE_US
+        });
     }
     pub fn pump(&mut self, now: u64, wire: &mut impl DatagramIo) -> Result<()> {
         if self.stage == Stage::Loading {
@@ -820,6 +901,7 @@ impl Node {
             self.loading_since = None;
         }
         let packets = wire.receive(now, self.local);
+        self.pump_closing(now, &packets, wire);
         let peers = self.links.keys().copied().collect::<Vec<_>>();
         for p in peers {
             let incoming = packets
@@ -876,7 +958,7 @@ impl Node {
                             self.notices.push_back(Notice::Frame(f));
                         }
                     }
-                    Message::Goodbye => self.drop_peer(p, "Player left")?,
+                    Message::Goodbye => self.drop_peer(p, Departure::Left)?,
                     _ => return Err(Error::Unauthorized),
                 }
             }
@@ -951,7 +1033,7 @@ impl Node {
             .map(|(p, _)| *p)
             .collect::<Vec<_>>()
         {
-            self.drop_peer(peer, "Connection timed out")?;
+            self.drop_peer(peer, Departure::Lost)?;
         }
         let available = self.can_start();
         if available != self.start_available {

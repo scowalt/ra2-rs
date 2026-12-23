@@ -36,6 +36,8 @@ struct Harness {
     moved: Option<Vec3>,
     image: Handle<Image>,
     frozen: Option<Vec3>,
+    /// Why the client's session ended, as its player reads it.
+    ended: Option<String>,
 }
 pub(crate) struct CheckPlugin;
 impl Plugin for CheckPlugin {
@@ -164,6 +166,7 @@ fn setup(world: &mut World) {
         moved: None,
         image,
         frozen: None,
+        ended: None,
     });
     world.resource_mut::<Navigation>().page = Page::Multiplayer;
 }
@@ -293,6 +296,7 @@ fn tick(world: &mut World) {
                 h.latest = Some(f.clone());
                 let _ = h.events.try_send(service::Event::Game(Notice::Frame(f)));
             }
+            Notice::Disconnected(reason) => h.ended = Some(reason),
             _ => {}
         }
     }
@@ -355,6 +359,15 @@ fn click(world: &mut World, h: &mut Harness, name: &str) {
     assert!(!rect.is_empty(), "Clipped control {name}");
     let point = output.origin + rect.center() * output.scale;
     click_at(world, h, point);
+}
+/// A guest joins the open lobby. Stage 204 picks a robot for them.
+fn rejoin(h: &mut Harness) {
+    let now = h.frames * 1_000_000 / 60;
+    let session = SessionId(779);
+    h.client = Node::new(PeerId(1), h.host.settings.clone()).unwrap();
+    h.host.add_peer(PeerId(1), session, now).unwrap();
+    h.client.add_peer(HOST, session, now).unwrap();
+    h.client.request(Request::Alias("Remote".into())).unwrap();
 }
 fn click_at(world: &mut World, h: &mut Harness, point: Vec2) {
     let (e, mut w) = world
@@ -549,7 +562,9 @@ fn inspect(world: &mut World) {
         return;
     }
     h.wait = 0;
-    if let Some(e) = &world.resource::<Multiplayer>().error {
+    if let Some(e) = &world.resource::<Multiplayer>().error
+        && !matches!(h.stage, 209 | 211)
+    {
         panic!("Multiplayer UI error: {e}");
     }
     match h.stage {
@@ -1172,9 +1187,153 @@ fn inspect(world: &mut World) {
             assert_eq!(world.resource::<Navigation>().page, Page::Results);
             assert!(shown(world, "Spectator [TextBox]"));
             shot(world, &h, "spectator-results");
-            info!(
-                "PASS: native multiplayer menus/IP dialog/lobby/Ready, BOT transfer, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots and pending-input reset, spectator seats, match chat, spectator cameras and results"
+            // Back to the host's screen, in the middle of the match: the remote player walks out.
+            {
+                let mut n = world.resource_mut::<Multiplayer>();
+                n.host = true;
+                n.peer = HOST;
+                n.paused = false;
+                n.diagnostics = false;
+                n.frames.clear();
+            }
+            {
+                let mut s = world.resource_mut::<battle::Session>();
+                s.authority = true;
+                s.local_slot = Some(0);
+                s.eliminated = [false; 4];
+                s.winners = [false; 4];
+                s.phase = battle::Phase::Playing;
+                s.net_paused = false;
+            }
+            world.resource_mut::<Navigation>().page = Page::Match;
+            h.client.request(Request::Leave).unwrap();
+            h.stage = 200;
+        }
+        200 => {
+            if !world.resource::<Multiplayer>().computer_slot(1) {
+                world.insert_non_send(h);
+                return;
+            }
+            assert_eq!(h.host.stage, Stage::Playing);
+            // The watcher is still there, so the match goes on for them too.
+            assert_eq!(h.watcher.stage, Stage::Playing);
+            let log = &world.resource::<Multiplayer>().chat.log;
+            let line = log.all().next_back().unwrap();
+            assert!(
+                line.starts_with("Remote left. The computer drives"),
+                "{line}"
             );
+            assert!(
+                world.resource::<legacy_ui::State>().values["chat displaybox"]
+                    .contains("Remote left.")
+            );
+            let e = world.resource::<battle::Session>().robots[1].bodies[0];
+            h.moved = Some(world.get::<Transform>(e).unwrap().translation);
+            shot(world, &h, "takeover");
+            h.stage = 201;
+        }
+        201 => {
+            // The match goes on behind the host's own menu.
+            world.resource_mut::<Navigation>().page = Page::Pause;
+            h.stage = 202;
+        }
+        202 => {
+            let e = world.resource::<battle::Session>().robots[1].bodies[0];
+            let position = world.get::<Transform>(e).unwrap().translation;
+            if position.distance(h.moved.unwrap()) < 0.5 {
+                world.insert_non_send(h);
+                return;
+            }
+            world.resource_mut::<Navigation>().page = Page::Match;
+            world.resource_mut::<Multiplayer>().return_lobby();
+            h.stage = 203;
+        }
+        203 => {
+            let net = world.resource::<Multiplayer>();
+            if net.screen != Screen::Lobby {
+                world.insert_non_send(h);
+                return;
+            }
+            assert_eq!(net.players.len(), 1, "The abandoned slot was not freed");
+            rejoin(&mut h);
+            h.stage = 204;
+        }
+        204 => {
+            // A guest picks a robot once the host has given them a slot.
+            if h.client.slot(PeerId(1)).is_some() && h.client.players[&1].size == 0 {
+                let robot = h.host.players[&0].clone();
+                let bytes = h.host.bots[&robot.digest].clone();
+                h.client.request(Request::Select(robot, bytes)).unwrap();
+            }
+            let net = world.resource::<Multiplayer>();
+            if !net
+                .players
+                .iter()
+                .any(|p| p.slot == 1 && p.size > 0 && p.alias == "Remote")
+            {
+                world.insert_non_send(h);
+                return;
+            }
+            shot(world, &h, "eject");
+            click(world, &mut h, "p1/eject button");
+            h.stage = 205;
+        }
+        205 => {
+            assert_eq!(world.resource::<Multiplayer>().ejecting, Some(1));
+            shot(world, &h, "eject-confirm");
+            click(world, &mut h, "no button");
+            h.stage = 206;
+        }
+        206 => {
+            let net = world.resource::<Multiplayer>();
+            assert!(net.ejecting.is_none() && net.players.len() == 2);
+            click(world, &mut h, "p1/eject button");
+            h.stage = 207;
+        }
+        207 => {
+            click(world, &mut h, "yes button");
+            h.stage = 208;
+        }
+        208 => {
+            let Some(reason) = h.ended.take_if(|_| h.host.players.len() == 1) else {
+                world.insert_non_send(h);
+                return;
+            };
+            let net = world.resource::<Multiplayer>();
+            assert_eq!(net.players.len(), 1);
+            assert_eq!(
+                net.chat.log.all().next_back(),
+                Some("Remote was removed by the host.")
+            );
+            shot(world, &h, "ejected");
+            h.ended = Some(reason);
+            h.stage = 210;
+        }
+        210 => {
+            // The same window now plays the kicked guest and receives what the guest received.
+            let reason = h.ended.take().unwrap();
+            world.resource_mut::<Multiplayer>().host = false;
+            h.events
+                .try_send(service::Event::Game(Notice::Disconnected(reason)))
+                .unwrap();
+            h.stage = 209;
+        }
+        209 => {
+            let net = world.resource::<Multiplayer>();
+            assert_eq!(
+                net.error.as_deref(),
+                Some("The host removed you from the lobby.")
+            );
+            assert!(net.screen == Screen::Browse && net.players.is_empty());
+            assert_eq!(world.resource::<Navigation>().page, Page::Multiplayer);
+            shot(world, &h, "kicked");
+            info!(
+                "PASS: native multiplayer menus/IP dialog/lobby/Ready, BOT transfer, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots, pending-input reset, spectator seats, match chat, spectator cameras and results, computer takeover after a player leaves, host eject with confirmation and the kicked player's notice"
+            );
+            h.stage = 211;
+        }
+        211 => {
+            click(world, &mut h, "ok button");
             h.stage = 15;
         }
         15 => {
@@ -1182,6 +1341,6 @@ fn inspect(world: &mut World) {
         }
         _ => {}
     }
-    assert!(h.frames < 4800, "Native multiplayer check timed out");
+    assert!(h.frames < 8000, "Native multiplayer check timed out");
     world.insert_non_send(h);
 }

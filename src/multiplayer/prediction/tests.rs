@@ -18,7 +18,9 @@ fn a_client_sends_its_bound_pad_inputs_and_the_automatic_mapping() {
         crate::gameplay::RobotInstance::new(1, context, crate::config::GarageConfig::default());
     instance.document = Some(robot);
     let mut network = Multiplayer::default();
-    network.seats.insert(network.peer, arena_net::session::Seat::Robot(0));
+    network
+        .seats
+        .insert(network.peer, arena_net::session::Seat::Robot(0));
     app.insert_resource(battle::Session {
         robots: vec![instance],
         ..default()

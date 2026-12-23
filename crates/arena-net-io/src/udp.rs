@@ -66,14 +66,12 @@ impl DatagramIo for UdpIo {
         match self.socket.send_to(&packet.bytes, address) {
             Ok(n) if n == packet.bytes.len() => Ok(()),
             Ok(_) => Err(Error::Io("partial UDP datagram".into())),
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::Interrupted =>
-            {
+            // A datagram that cannot be sent is a lost one. macOS, for example, reports
+            // "host is down" for one vanished player; only that player may time out.
+            Err(_) => {
                 self.rejected += 1;
                 Ok(())
             }
-            Err(e) => Err(Error::Io(e.to_string())),
         }
     }
     fn receive(&mut self, _now: u64, peer: PeerId) -> Vec<Datagram> {
