@@ -194,7 +194,11 @@ fn reminder_open(world: &World) -> bool {
 }
 fn run(world: &mut World, mut check: Local<Check>) {
     check.frames += 1;
-    let interval = if matches!(check.stage, 2 | 8) { 2 } else { 12 };
+    let interval = if matches!(check.stage, 2 | 8 | 115) {
+        2
+    } else {
+        12
+    };
     if check.frames < interval {
         return;
     }
@@ -1067,7 +1071,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 .is_empty()
             {
                 assert!(
-                    check.wall_waits < 80,
+                    check.wall_waits < 480,
                     "Driven robot never displayed native wall damage"
                 );
                 return;
@@ -1086,7 +1090,17 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 current, original,
                 "Damage number appeared without a visible hull dent"
             );
-            screenshot(world, "garage-native-hp");
+            let effects = world.resource::<crate::effects::Effects>().report();
+            assert!(
+                effects.strikes > 0 && effects.sparks > 0 && effects.marks > 0,
+                "Wall hit drew no sparks or chassis mark: {effects:?}"
+            );
+            // One capture per image and frame, so both names share it.
+            let image = world.resource::<Capture>().0.clone();
+            let mut capture = world.spawn(bevy::render::view::screenshot::Screenshot::image(image));
+            for name in ["logs/hq-garage-native-hp.png", "logs/garage-effects.png"] {
+                capture.observe(bevy::render::view::screenshot::save_to_disk(name));
+            }
         }
         116..=119 => (),
         120 => {

@@ -11,6 +11,7 @@ use bevy::{
     input::{ButtonState, mouse::MouseButtonInput},
     time::TimeUpdateStrategy,
 };
+use bevy_rapier3d::prelude::Velocity;
 use std::sync::mpsc;
 struct Harness {
     started: bool,
@@ -41,6 +42,9 @@ struct Harness {
     /// What the other machine found for the robots in this lobby.
     client_textures: textures::Textures,
     watcher_textures: textures::Textures,
+    /// Strikes the guest endpoint really received over the wire.
+    strikes: Vec<(u8, Strike)>,
+    drawn: u64,
 }
 pub(crate) struct CheckPlugin;
 impl Plugin for CheckPlugin {
@@ -188,6 +192,8 @@ fn setup(world: &mut World) {
         ended: None,
         client_textures: default(),
         watcher_textures: default(),
+        strikes: vec![],
+        drawn: 0,
     });
     world.resource_mut::<Navigation>().page = Page::Multiplayer;
 }
@@ -204,7 +210,7 @@ fn tick(world: &mut World) {
                         "A spectator sent robot controls"
                     );
                     h.watcher.request(r).unwrap();
-                } else if (12..100).contains(&h.stage) {
+                } else if (12..100).contains(&h.stage) || h.stage == 303 {
                     h.client.request(r).unwrap();
                 } else {
                     let request = format!("{r:?}");
@@ -347,6 +353,7 @@ fn tick(world: &mut World) {
                 let _ = h.events.try_send(service::Event::Game(Notice::Frame(f)));
             }
             Notice::Disconnected(reason) => h.ended = Some(reason),
+            Notice::Strikes(strikes) => h.strikes.extend(strikes),
             _ => {}
         }
     }
@@ -649,7 +656,8 @@ fn inspect(world: &mut World) {
         });
     }
     h.wait += 1;
-    if h.wait < 16 {
+    let drawn = world.resource::<crate::effects::Effects>().report().strikes;
+    if h.wait < 16 && !(h.stage == 301 && drawn > h.drawn) {
         world.insert_non_send(h);
         return;
     }
@@ -1038,11 +1046,12 @@ fn inspect(world: &mut World) {
             h.wait = 0;
         }
         7 => {
-            if h.frames % 120 > 16 {
+            // Robots take no damage in the first 0.6 s, so an early ram would leave no mark.
+            let s = world.resource::<battle::Session>();
+            if h.frames % 120 > 16 || s.minutes as f32 * 60. - s.remaining < 1. {
                 world.insert_non_send(h);
                 return;
             }
-            let s = world.resource::<battle::Session>();
             let e = s.robots[1].bodies[0];
             assert!(
                 world
@@ -1150,6 +1159,42 @@ fn inspect(world: &mut World) {
                 "The message did not leave"
             );
             assert_eq!(h.heard.len(), 2, "Escape sent the message");
+            // A real collision between the two native robots; no injected strikes.
+            let assemblies: Vec<_> = world
+                .resource::<battle::Session>()
+                .robots
+                .iter()
+                .map(|r| r.bodies.clone())
+                .collect();
+            for (i, bodies) in assemblies.iter().enumerate() {
+                let origin = world.get::<Transform>(bodies[0]).unwrap().translation;
+                let destination = Vec3::new(if i == 0 { -1.2 } else { 1.2 }, origin.y, 0.);
+                for &body in bodies {
+                    world.get_mut::<Transform>(body).unwrap().translation += destination - origin;
+                    *world.get_mut::<Velocity>(body).unwrap() = Velocity {
+                        linear: Vec3::X * if i == 0 { 14. } else { 0. },
+                        angular: Vec3::ZERO,
+                    };
+                }
+            }
+            h.drawn = drawn;
+            h.stage = 301;
+        }
+        301 => {
+            if drawn == h.drawn {
+                world.insert_non_send(h);
+                return;
+            }
+            h.stage = 302;
+            // The next inspection, 16 frames on, sees the debris clear of the hulls.
+        }
+        302 => {
+            let effects = world.resource::<crate::effects::Effects>().report();
+            assert!(
+                effects.sparks + effects.shrapnel > 0 && effects.marks > 0,
+                "Host collision drew no particles or chassis mark: {effects:?}"
+            );
+            shot(world, &h, "host-effects");
             world.resource_mut::<battle::Session>().robots[1]
                 .damage
                 .pending
@@ -1206,9 +1251,27 @@ fn inspect(world: &mut World) {
                 s.authority = false;
                 s.local_slot = Some(1);
             }
+            // The same world now plays the guest; drop what it drew as host.
+            use bevy::ecs::system::RunSystemOnce;
+            world
+                .run_system_once(
+                    |mut effects: ResMut<crate::effects::Effects>, mut commands: Commands| {
+                        effects.clear(&mut commands)
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                world.resource::<crate::effects::Effects>().report().marks,
+                0
+            );
             h.stage = 12;
         }
         12 => {
+            assert!(!h.strikes.is_empty(), "No strikes crossed the wire");
+            h.drawn = drawn;
+            h.events
+                .try_send(service::Event::Game(Notice::Strikes(h.strikes.clone())))
+                .unwrap();
             assert!(world.resource::<Multiplayer>().last_frame_tick > 0);
             let stats = world.resource::<prediction::Stats>();
             assert!(stats.steps > 0, "Native client predictor never stepped");
@@ -1219,6 +1282,16 @@ fn inspect(world: &mut World) {
                 .press(KeyCode::KeyW);
             world.resource_mut::<Multiplayer>().diagnostics = true;
             shot(world, &h, "client-battle");
+            h.stage = 303;
+        }
+        303 => {
+            let effects = world.resource::<crate::effects::Effects>().report();
+            assert!(
+                effects.strikes > h.drawn && effects.marks > 0,
+                "Guest drew nothing from the host's strikes: {effects:?}"
+            );
+            info!("PASS: guest drew {} strikes, {effects:?}", h.strikes.len());
+            shot(world, &h, "client-effects");
             tap(world, KeyCode::F1, None);
             h.stage = 13;
         }

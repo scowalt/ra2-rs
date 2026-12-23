@@ -388,6 +388,8 @@ fn flamethrower_burns_the_opponent_for_credit_and_drains_both_supplies() {
     assert!(r.damage.health.numbers.iter().all(|n| n.source == Some(1)));
     let shooter = robot(&app, 0).bodies[0];
     assert!(r.damage.impacts.iter().any(|i| i.0 == shooter));
+    let fire = Some(arena_core::effects::Mark::Fire);
+    assert!(r.damage.strikes.iter().any(|s| s.mark == fire));
     // Nothing without air, and nothing beyond the reach of the flame.
     app.world_mut().resource_mut::<Session>().robots[0]
         .rig

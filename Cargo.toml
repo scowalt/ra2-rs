@@ -13,7 +13,7 @@ members = ["crates/arena-input", "crates/arena-core", "crates/ra2-formats", "cra
 resolver = "3"
 
 [workspace.dependencies]
-glam = "=0.33.12"
+glam = { version = "=0.33.12", features = ["serde"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 ron = "=0.12.2"
 flate2 = "=1.1.10"

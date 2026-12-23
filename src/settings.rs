@@ -24,6 +24,8 @@ pub struct EngineSettings {
     pub vsync: bool,
     pub msaa: u32,
     pub shadows: bool,
+    /// The original "Graphic effects": sparks, shrapnel, smoke and chassis marks.
+    pub effects: bool,
     /// No longer read. Kept so that settings files written before it was retired still load.
     pub diagnostics: bool,
     /// Show the match status bars, damage numbers and immobility warnings.
@@ -49,6 +51,7 @@ impl Default for EngineSettings {
             // Mobile GPUs: cheaper and safer defaults.
             msaa: if cfg!(mobile) { 1 } else { 4 },
             shadows: !cfg!(mobile),
+            effects: true,
             diagnostics: true,
             damage_messages: true,
             event_size: 4,
@@ -201,6 +204,7 @@ mod tests {
             msaa: 8,
             event_size: 2,
             music_volume: 0.,
+            effects: false,
             damage_messages: false,
             ..default()
         };
@@ -209,6 +213,10 @@ mod tests {
         assert!(restored.validate().is_ok());
         let legacy: EngineSettings = ron::from_str("(version:1,music_volume:35)").unwrap();
         assert_eq!(legacy.multiplayer_name, "Player");
+        assert!(
+            legacy.effects,
+            "files from before the option keep effects on"
+        );
         assert_eq!(volume_position(legacy.game_volume), 30.);
         assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
         assert_eq!(legacy.music_volume, 35.);

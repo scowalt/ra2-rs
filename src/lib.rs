@@ -7,6 +7,7 @@ mod desktop;
 mod destruction;
 mod device_check;
 mod editor;
+mod effects;
 mod exhibition;
 mod frontend;
 mod gamepad;
@@ -169,6 +170,7 @@ pub fn run(options: Options) {
         exhibition::ExhibitionPlugin,
         gamepad::GamepadPlugin,
     ));
+    app.add_plugins(effects::EffectsPlugin);
     #[cfg(mobile)]
     app.add_plugins(touch::TouchPlugin);
     #[cfg(target_os = "ios")]

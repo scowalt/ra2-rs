@@ -12,6 +12,12 @@ impl Multiplayer {
         let epoch = self.epoch;
         self.send(Request::Sounds(epoch, events));
     }
+    pub(crate) fn strikes(&mut self, strikes: Vec<(u8, Strike)>) {
+        let epoch = self.epoch;
+        for chunk in strikes.chunks(MAX_STRIKES) {
+            self.send(Request::Strikes(epoch, chunk.to_vec()));
+        }
+    }
     pub(crate) fn return_lobby(&mut self) {
         if self.host {
             self.send(Request::ReturnLobby);
@@ -31,6 +37,17 @@ impl Multiplayer {
     }
     pub(crate) fn pause(&mut self, tick: u64, paused: bool) {
         self.send(Request::Pause(tick, paused));
+    }
+}
+/// Queues the host's strikes on the guest's copies of the robots.
+pub(crate) fn receive_strikes(s: &mut battle::Session, strikes: Vec<(u8, Strike)>) {
+    for (slot, strike) in strikes {
+        if let Some(r) = s.robots.iter_mut().find(|r| r.id == u32::from(slot) + 1)
+            && usize::from(strike.body) < r.bodies.len()
+            && usize::from(strike.component) < r.damage.health.parts.len()
+        {
+            r.damage.strike(strike);
+        }
     }
 }
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -572,5 +589,58 @@ pub(super) fn apply(
                 net.error = Some(e);
             }
         }
+    }
+}
+/// A connected adapter plus a reader of the strike messages it sent.
+#[cfg(test)]
+pub(crate) fn strike_probe() -> (Multiplayer, impl FnMut() -> Vec<Vec<(u8, Strike)>>) {
+    let (tx, commands) = std::sync::mpsc::sync_channel(64);
+    let (_, rx) = std::sync::mpsc::sync_channel(1);
+    let net = Multiplayer {
+        service: Some(service::Service {
+            tx,
+            rx: std::sync::Mutex::new(rx),
+        }),
+        ..default()
+    };
+    let sent = move || {
+        commands
+            .try_iter()
+            .map(|command| {
+                let service::Command::Game(Request::Strikes(epoch, strikes)) = command else {
+                    panic!("Unexpected command");
+                };
+                Control::Strikes {
+                    epoch,
+                    strikes: strikes.clone(),
+                }
+                .validate()
+                .unwrap();
+                strikes
+            })
+            .collect()
+    };
+    (net, sent)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_busy_frame_is_sent_as_several_messages_that_each_pass_validation() {
+        let (mut net, mut sent) = strike_probe();
+        let strike = Strike {
+            component: 0,
+            body: 0,
+            point: Vec3::ZERO,
+            outward: Vec3::Y,
+            hp: 5.,
+            sparks: true,
+            debris: arena_core::effects::Debris::Metal,
+            mark: None,
+            broke: false,
+        };
+        net.strikes(vec![(1, strike); MAX_STRIKES + 3]);
+        let sizes: Vec<usize> = sent().iter().map(Vec::len).collect();
+        assert_eq!(sizes, [MAX_STRIKES, 3]);
     }
 }
