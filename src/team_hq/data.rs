@@ -1,5 +1,5 @@
 //! Native season data as the Team HQ tabs show it. Field order verified against 1.12 reader 0x4fabf0.
-use super::event::{Availability, EventRun, EventSpec};
+use super::event::{Availability, EventCatalogue, EventRun};
 use super::*;
 use ra2_formats::season::Season;
 #[derive(Default)]
@@ -43,7 +43,7 @@ pub fn ui_path(path: &str) -> String {
 pub struct NativeData {
     pub opponents: Vec<Team>,
     pub opponent_ids: Vec<usize>,
-    pub events: Vec<EventSpec>,
+    pub events: EventCatalogue,
 }
 impl NativeData {
     pub fn load(root: &Path) -> Self {
@@ -51,17 +51,10 @@ impl NativeData {
             .ok()
             .map(|b| ra2_formats::teams::decode_opponents(&b).into_iter().unzip())
             .unwrap_or_default();
-        let events = std::fs::read(root.join("Events.txt"))
-            .map_err(|e| e.to_string())
-            .and_then(|b| event::spec::parse(&b))
-            .unwrap_or_else(|e| {
-                warn!("Native event catalogue: {e}");
-                vec![]
-            });
         Self {
             opponents,
             opponent_ids,
-            events,
+            events: EventCatalogue::load(root),
         }
     }
     pub fn opponent(&self, id: usize) -> Option<&Team> {

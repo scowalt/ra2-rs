@@ -145,6 +145,7 @@ pub fn seed() -> u64 {
 pub fn enter(
     hq: &mut Headquarters,
     data: &NativeData,
+    event_size: usize,
     session: &Session,
     event: &mut Event,
     nav: &mut Navigation,
@@ -152,7 +153,10 @@ pub fn enter(
     let Some(Dialog::Event(id)) = hq.dialog else {
         return Ok(());
     };
-    let spec = data.events.get(id).ok_or("Unknown competition event")?;
+    let spec = data
+        .events
+        .offered(id, event_size)
+        .ok_or("Unknown competition event")?;
     let team = hq.team()?;
     let record = &hq.teams.records[team];
     if !hq.slot_selected || !record.robots().contains(&hq.slot) {
@@ -281,7 +285,7 @@ pub fn save_or_settle(
     let run = run.clone();
     let spec = data
         .events
-        .get(run.event)
+        .of_run(&run)
         .ok_or("Unknown competition event")?;
     let mut db = hq.teams.clone();
     let record = &mut db.records[event.team];
@@ -338,12 +342,9 @@ pub fn play(
 ) -> Result<(), String> {
     let team = event.team;
     let run = event.run.as_ref().ok_or("No event is in progress")?;
-    let spec: &EventSpec = data
-        .events
-        .get(run.event)
-        .ok_or("Unknown competition event")?;
+    let spec: &EventSpec = data.events.of_run(run).ok_or("Unknown competition event")?;
     battle::refresh_library(session, options, catalog, assets);
-    let mode = spec.mode();
+    let mode = spec.match_type.mode(run.bots);
     let arena = find_arena(&session.arenas, spec)
         .filter(|&i| session.arenas[i].modes.contains(&mode))
         .ok_or_else(|| format!("{} cannot host this event", spec.arena))?;
@@ -472,7 +473,7 @@ pub fn restore(event: &mut Event, session: &mut Session, nav: &Navigation) {
 pub(super) mod tests {
     use super::*;
     use crate::team_hq::{
-        event::{run::Stage, spec},
+        event::{catalogue::EventCatalogue, run::Stage, spec},
         write_atomic,
     };
     use ra2_formats::teams::Teams;
@@ -521,23 +522,30 @@ pub(super) mod tests {
         }
     }
 
-    pub fn data(events: usize) -> NativeData {
-        let mut text = String::new();
-        for id in 0..events {
-            text += &format!(
-                "{id}\nEvent {id}\n<text font fg_mcn14>About</text>\n4\n{}UI\\t.tga\nUI\\e.bmp\nBox\nArenas\\box\\b.bmp\n2\n1\n1\n",
-                "m.gmf\nPrize\n".repeat(5)
-            );
-        }
+    fn events(count: usize, rounds: usize, bots: usize) -> Vec<EventSpec> {
+        let prizes: String = (0..=rounds)
+            .map(|won| format!("m.gmf\n{won}/{rounds}\n"))
+            .collect();
+        let text: String = (0..count)
+            .map(|id| format!(
+                "{id}\nEvent {id}\n<text font fg_mcn14>About</text>\n{rounds}\n{prizes}UI\\t.tga\nUI\\e.bmp\nBox\nArenas\\box\\b.bmp\n{bots}\n1\n0\n"
+            ))
+            .collect();
+        spec::parse(text.as_bytes()).unwrap()
+    }
+    pub fn data(count: usize) -> NativeData {
         NativeData {
             opponents: (0..15).map(|_| Team::empty()).collect(),
             opponent_ids: (0..15).collect(),
-            events: spec::parse(text.as_bytes()).unwrap(),
+            events: EventCatalogue::new(events(count, 2, 4), &events(count, 4, 2)),
         }
     }
     fn enter_event(hq: &mut Headquarters, id: usize) -> Event {
+        enter_sized(hq, id, 2, 4)
+    }
+    fn enter_sized(hq: &mut Headquarters, id: usize, bots: usize, rounds: usize) -> Event {
         let ai: Vec<_> = (0..15).map(|t| (t, 0)).collect();
-        let run = EventRun::start(id, 0, 2, 4, &ai, 21).unwrap();
+        let run = EventRun::start(id, 0, bots, rounds, &ai, 21).unwrap();
         let mut db = hq.teams.clone();
         db.records[0].set_robot_in_event(Some(0)).unwrap();
         store::save(&hq.root, 0, &run).unwrap();
@@ -607,6 +615,33 @@ pub(super) mod tests {
         assert_eq!(season.prizes.len(), 1);
         assert_eq!(sandbox.hq(9).teams.records[0].robot_in_event(), None);
         assert!(!store::path(&sandbox.0, 0).exists());
+    }
+
+    #[test]
+    fn each_event_size_plays_its_own_rounds_and_settles_with_its_own_prize() {
+        for (bots, rounds) in [(2, 4), (4, 2)] {
+            for wins in 0..=rounds {
+                let sandbox = Sandbox::new(&format!("size-{bots}-{wins}"));
+                let data = data(9);
+                let mut hq = sandbox.hq(9);
+                enter_sized(&mut hq, 3, bots, rounds);
+                let mut event = Event::default();
+                event.show(0, hq.active_event(0).unwrap());
+                for _ in 0..wins {
+                    play_round(&mut hq, &data, &mut event).unwrap();
+                }
+                if wins < rounds {
+                    event.run.as_mut().unwrap().forfeit();
+                    save_or_settle(&mut hq, &data, &mut event).unwrap();
+                }
+                let done = event.finished.as_ref().unwrap();
+                assert_eq!(done.prize.text, format!("{wins}/{rounds}"));
+                let season = sandbox.season();
+                assert_eq!(season.wins, wins as u32);
+                assert_eq!(season.points, (160 / rounds * wins) as u32);
+                assert_eq!(season.events_won, u32::from(wins == rounds));
+            }
+        }
     }
 
     #[test]
