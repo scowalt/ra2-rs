@@ -115,13 +115,13 @@ fn click(world: &mut World, name: &str) -> Entity {
     });
     window
 }
-fn camera_key(world: &mut World, key: KeyCode, state: ButtonState) {
+fn function_key(world: &mut World, key_code: KeyCode, state: ButtonState) {
     let window = world
         .query_filtered::<Entity, With<Window>>()
         .single(world)
         .unwrap();
     world.write_message(bevy::input::keyboard::KeyboardInput {
-        key_code: key,
+        key_code,
         logical_key: bevy::input::keyboard::Key::Unidentified(
             bevy::input::keyboard::NativeKey::Unidentified,
         ),
@@ -130,6 +130,10 @@ fn camera_key(world: &mut World, key: KeyCode, state: ButtonState) {
         repeat: false,
         window,
     });
+}
+fn expect_reminder(world: &World, open: bool) {
+    let reminder = world.resource::<crate::controls_reminder::ControlsReminder>();
+    assert_eq!(reminder.is_open(), open, "Native controls reminder");
 }
 fn run(world: &mut World, mut check: Local<Check>) {
     check.frames += 1;
@@ -354,7 +358,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
             match check.camera_step {
                 0 => {
                     assert_eq!(mode, CameraMode::Automatic);
-                    camera_key(world, KeyCode::F2, ButtonState::Pressed);
+                    function_key(world, KeyCode::F2, ButtonState::Pressed);
                     check.camera_step = 1;
                     return;
                 }
@@ -368,8 +372,8 @@ fn run(world: &mut World, mut check: Local<Check>) {
                             .map(String::as_str),
                         Some("Player Camera")
                     );
-                    camera_key(world, KeyCode::F2, ButtonState::Released);
-                    camera_key(world, KeyCode::F2, ButtonState::Pressed);
+                    function_key(world, KeyCode::F2, ButtonState::Released);
+                    function_key(world, KeyCode::F2, ButtonState::Pressed);
                     check.camera_step = 2;
                     return;
                 }
@@ -383,9 +387,26 @@ fn run(world: &mut World, mut check: Local<Check>) {
                             .map(String::as_str),
                         Some("Automatic Camera")
                     );
-                    camera_key(world, KeyCode::F2, ButtonState::Released);
+                    function_key(world, KeyCode::F2, ButtonState::Released);
                     check.camera_step = 3;
                     info!("PASS: F2 cycles Automatic / Player and updates the native HUD");
+                    function_key(world, KeyCode::F1, ButtonState::Pressed);
+                    return;
+                }
+                3 => {
+                    // The robot keeps driving on W behind the open reminder.
+                    expect_reminder(world, true);
+                    shot(world, "controls-reminder");
+                    function_key(world, KeyCode::F1, ButtonState::Released);
+                    function_key(world, KeyCode::F1, ButtonState::Pressed);
+                    check.camera_step = 4;
+                    return;
+                }
+                4 => {
+                    expect_reminder(world, false);
+                    function_key(world, KeyCode::F1, ButtonState::Released);
+                    check.camera_step = 5;
+                    info!("PASS: F1 shows and hides the native controls reminder");
                 }
                 _ => {}
             }
@@ -492,6 +513,9 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 "GPU damage text pool missing"
             );
             shot(world, "damage");
+            // Left open, so the results check that the end of the match closes it.
+            function_key(world, KeyCode::F1, ButtonState::Pressed);
+            function_key(world, KeyCode::F1, ButtonState::Released);
             // Exercise detachment and KO through the same scripted damage queue as hazards.
             let mut session = world.resource_mut::<Session>();
             let part = session.robots[1]
@@ -508,6 +532,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 .push((part, 100000., Vec3::ZERO));
         }
         16 => {
+            expect_reminder(world, true);
             assert!(
                 !world.resource::<Session>().robots[1]
                     .damage
@@ -523,6 +548,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
         17 => {
             assert_eq!(world.resource::<Session>().phase, Phase::Finished(Some(0)));
             assert_eq!(world.resource::<Navigation>().page, Page::Results);
+            expect_reminder(world, false);
             shot(world, "results");
             check.release = Some(click(world, "continue button"));
         }
@@ -1001,12 +1027,12 @@ fn arena_cameras(world: &mut World, check: &mut Check, key: &str) -> bool {
         );
         let pressed = *pressed;
         shot(world, &format!("camera-{key}-{step}"));
-        camera_key(world, pressed, ButtonState::Released);
+        function_key(world, pressed, ButtonState::Released);
     }
     let Some((next, _)) = tour.get(check.camera_step) else {
         return true;
     };
-    camera_key(world, *next, ButtonState::Pressed);
+    function_key(world, *next, ButtonState::Pressed);
     check.camera_step += 1;
     false
 }

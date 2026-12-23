@@ -250,10 +250,36 @@ fn fight(shots: Option<&'static str>, finish: Action) -> Vec<Step> {
     if let Some(name) = shots {
         steps.push(Step::Shot(name));
         steps.push(Step::Wait(8));
+        steps.push(act(press_f1));
+        steps.push(until("the controls reminder", reminder_open));
+        steps.push(Step::Shot("4b-match-controls-reminder"));
+        steps.push(Step::Wait(8));
     }
     steps.push(Step::Run(finish));
     steps.push(until("the results", |w| page(w) == Page::Results));
+    steps.push(act(|w| assert!(!reminder_open(w))));
     steps
+}
+fn press_f1(world: &mut World) {
+    let window = world
+        .query_filtered::<Entity, With<Window>>()
+        .single(world)
+        .unwrap();
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        world.write_message(bevy::input::keyboard::KeyboardInput {
+            key_code: KeyCode::F1,
+            logical_key: bevy::input::keyboard::Key::F1,
+            state,
+            text: None,
+            repeat: false,
+            window,
+        });
+    }
+}
+fn reminder_open(world: &mut World) -> bool {
+    world
+        .resource::<crate::controls_reminder::ControlsReminder>()
+        .is_open()
 }
 fn knock_out_opponents() -> Action {
     Arc::new(|w| {
