@@ -27,6 +27,8 @@ struct Check {
     frozen: Vec<(Entity, Transform)>,
     /// Strikes drawn before the arranged collision, and frames since its first new one.
     impact: Option<(u64, usize)>,
+    /// Points after the first contact of the arranged collision that scored.
+    opening: Option<[f32; 4]>,
     /// Frames spent waiting for the dropped robot to strike sparks.
     sparks: Option<usize>,
 }
@@ -443,7 +445,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(KeyCode::KeyW);
             // The opponent is computer driven. Without power it can neither drive nor fire,
-            // so any points it gets come from being rammed.
+            // so it stands still until the player hits it.
             let mut session = world.resource_mut::<Session>();
             let rig = session.robots[1].rig.as_mut().unwrap();
             rig.electrical.remaining = 0.;
@@ -516,10 +518,12 @@ fn run(world: &mut World, mut check: Local<Check>) {
                     .any(|r| r.damage.shell.as_ref().unwrap().revision > 0),
                 "Collision did not dent the chassis"
             );
+            // Only the first contact is one-sided. It can spin the opponent, whose weapon may
+            // then swing into the player and score.
+            let opening = check.opening.expect("No contact scored");
             assert!(
-                session.score[1] < session.score[0] * 0.25,
-                "AFK recoil mirrored attacker points: {:?}",
-                session.score
+                opening[1] < opening[0] * 0.25,
+                "AFK recoil mirrored attacker points: {opening:?}"
             );
             let numbers = &world.resource::<legacy_ui::State>().floating_text;
             assert!(
@@ -811,6 +815,10 @@ fn watch_impact(world: &mut World, check: &mut Check) {
     let Some((before, frames)) = &mut check.impact else {
         return;
     };
+    let score = world.resource::<Session>().score;
+    if check.opening.is_none() && score.iter().any(|points| *points > 0.) {
+        check.opening = Some(score);
+    }
     let effects = world.resource::<crate::effects::Effects>().report();
     if effects.strikes == *before {
         return;
