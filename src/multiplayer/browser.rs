@@ -4,10 +4,11 @@ use super::*;
 use crate::legacy_ui::{
     Cell, State,
     assets::LegacyAssets,
-    controls::{Controls, set},
+    controls::{Controls, node, set},
     widgets::visible,
 };
 pub(super) const WIDTHS: [f32; 5] = [136., 98., 56., 70., 48.];
+const PLAYERS: usize = 2;
 pub(super) fn build(
     net: &Multiplayer,
     assets: &LegacyAssets,
@@ -79,6 +80,11 @@ pub(super) fn build(
     );
     let mut listings: Vec<_> = net.server_list.values().collect();
     listings.sort_by_key(|l| (l.ad.name.to_lowercase(), l.ad.lobby_id));
+    let mut lock = node("Image", "", [WIDTHS[PLAYERS] - 24., 4., 16., 16.], vec![]);
+    set(&mut lock, "_Filename", "multiplayer/server_locked.tga");
+    set(&mut lock, "_Alpha", "true");
+    let size = [0., 0., WIDTHS[PLAYERS], 24.];
+    let lock = Arc::new(node("Group", "", size, vec![lock]));
     let mut rows = Vec::new();
     for group in listings.chunk_by(|a, b| a.ad.name.eq_ignore_ascii_case(&b.ad.name)) {
         for (index, lobby) in group.iter().enumerate() {
@@ -102,9 +108,10 @@ pub(super) fn build(
                     .ping_ms
                     .map_or_else(|| "-".into(), |ms| format!("{ms} ms")),
             ];
-            rows.extend(labels.into_iter().map(|label| Cell {
+            rows.extend(labels.into_iter().enumerate().map(|(column, label)| Cell {
                 key: format!("server:{}", ad.lobby_id),
                 label,
+                template: (ad.locked && column == PLAYERS).then(|| lock.clone()),
                 ..default()
             }));
         }

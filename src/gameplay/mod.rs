@@ -38,6 +38,8 @@ pub(crate) struct RobotInstance {
     pub origin: Mat4,
     pub group: Group,
     pub layer: usize,
+    /// Component images of a robot that belongs to another player.
+    pub textures: arena_runtime::content::TextureOverrides,
 }
 impl RobotInstance {
     pub fn new(id: u32, context: Entity, tuning: crate::config::GarageConfig) -> Self {
@@ -59,6 +61,7 @@ impl RobotInstance {
             origin: Mat4::IDENTITY,
             group: Group::GROUP_2,
             layer: 9,
+            textures: default(),
         }
     }
     /// Everything this robot has suffered, including what it spawned with.

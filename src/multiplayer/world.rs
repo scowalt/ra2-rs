@@ -82,6 +82,7 @@ pub(super) fn prepare(
                 logo: String::new(),
                 motto: String::new(),
                 robot: bot,
+                textures: net.textures.overrides(p.slot),
             });
             s.selected[p.slot as usize] = Some(i);
         }

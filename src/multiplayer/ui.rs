@@ -5,6 +5,7 @@ use crate::{
     legacy_ui::{Cell, State, UiEvent, assets::LegacyAssets, controls::set, widgets::*},
 };
 use arena_core::match_rules::Mode;
+use arena_net::password::MAX_PASSWORD_CHARS;
 use bevy::clipboard::Clipboard;
 use ra2_formats::gib::Widget;
 const MODES: [(&str, Mode); 5] = [
@@ -34,6 +35,7 @@ pub(super) fn input(
     settings: Res<crate::settings::EngineSettings>,
     mut clipboard: ResMut<Clipboard>,
     mut editor: ResMut<crate::editor::Editor>,
+    catalog: Res<Catalog>,
     time: Res<Time<Real>>,
 ) {
     if nav.page != Page::Multiplayer {
@@ -48,9 +50,9 @@ pub(super) fn input(
             }
         }
         let result = if net.is_local(slot) {
-            net.choose(&battle, index)
+            net.choose(&battle, &catalog, index)
         } else {
-            net.choose_computer(&battle, slot, index)
+            net.choose_computer(&battle, &catalog, slot, index)
         };
         show_error(&mut net, result);
     }
@@ -60,6 +62,15 @@ pub(super) fn input(
                 let message = std::mem::take(&mut net.chat.draft);
                 net.say(message);
                 state.focused = field;
+                net.revision += 1;
+                continue;
+            }
+            UiEvent::Submit(field)
+                if field == PASSWORD_FIELD
+                    && net.password_prompt.is_some()
+                    && net.error.is_none() =>
+            {
+                net.answer_password();
                 net.revision += 1;
                 continue;
             }
@@ -114,7 +125,13 @@ pub(super) fn input(
                     }
                     continue;
                 }
-                if net.ip_dialog {
+                if net.password_prompt.is_some() {
+                    match name.as_str() {
+                        "ok button" => net.answer_password(),
+                        "cancel button" => net.disconnect(),
+                        _ => {}
+                    }
+                } else if net.ip_dialog {
                     match name.as_str() {
                         "cancel button" => net.ip_dialog = false,
                         "connect button" => {
@@ -144,9 +161,9 @@ pub(super) fn input(
                         "ok button" => {
                             if let Some(i) = net.picker_bot {
                                 let result = if let Some(slot) = net.picker_slot {
-                                    net.choose_computer(&battle, slot, i)
+                                    net.choose_computer(&battle, &catalog, slot, i)
                                 } else {
-                                    net.choose(&battle, i)
+                                    net.choose(&battle, &catalog, i)
                                 };
                                 show_error(&mut net, result);
                                 net.picker = false;
@@ -260,8 +277,7 @@ pub(super) fn input(
                             net.refresh_servers(time.elapsed());
                         }
                         "Create Game button" => {
-                            net.screen = Screen::Create;
-                            net.tab = 0;
+                            net.open_settings();
                             net.host = true;
                             net.invite = None;
                             net.publication = None;
@@ -274,13 +290,14 @@ pub(super) fn input(
                         }
                         "gametype button" => net.tab = 0,
                         "arena button" => net.tab = 1,
+                        "mp settings button" => net.tab = 2,
                         "hazard checkbox" => net.settings.hazards = !net.settings.hazards,
                         "all classes cb" => net.settings.weight = None,
                         "lightweight cb" => net.settings.weight = Some(0),
                         "mediumweight cb" => net.settings.weight = Some(1),
                         "heavyweight cb" => net.settings.weight = Some(2),
                         "start game button" => {
-                            let result = net.start_host(&battle);
+                            let result = net.start_host(&battle, &catalog);
                             show_error(&mut net, result);
                         }
                         "cancel game button" => {
@@ -298,13 +315,11 @@ pub(super) fn input(
                             let settings = net.settings.clone();
                             net.pending_ready = None;
                             net.send(Request::Settings(settings));
+                            net.accept_password();
                             net.screen = Screen::Lobby;
                         }
                         "cancel button" => net.screen = Screen::Lobby,
-                        "settings button" if net.host => {
-                            net.screen = Screen::Create;
-                            net.tab = 0;
-                        }
+                        "settings button" if net.host => net.open_settings(),
                         "MainMenu button" | "main menu button" | "Quit Session button" => {
                             nav.page = Page::Main
                         }
@@ -423,6 +438,11 @@ pub(super) fn input(
         }
     }
 }
+/// Name of the text field in password.gib.
+const PASSWORD_FIELD: &str = "password field";
+fn password(typed: &str) -> String {
+    typed.chars().take(MAX_PASSWORD_CHARS).collect()
+}
 fn value(n: &mut Multiplayer, b: &battle::Session, state: &mut State, key: &str, v: &str) {
     match key {
         "IP address" if n.join_iroh => n.join_input = v.chars().take(128).collect(),
@@ -433,6 +453,12 @@ fn value(n: &mut Multiplayer, b: &battle::Session, state: &mut State, key: &str,
                 n.send(Request::Alias(n.name.trim().into()));
             }
         }
+        PASSWORD_FIELD => {
+            if let Some(prompt) = &mut n.password_prompt {
+                prompt.text = password(v);
+            }
+        }
+        "password textbox" => n.password_draft = password(v),
         "chat textbox" => n.chat.draft = v[..v.floor_char_boundary(256.min(v.len()))].into(),
         "team dropdown" => {
             if let Some((team, _)) = crate::content::robots::teams(&b.library)
@@ -502,7 +528,15 @@ pub(super) fn bind(
                 "multiplayer/changeoptions.gib"
             };
             if let Some(mut root) = widget(&assets, layout) {
-                remove(&mut root, "mp settings button");
+                if !net.players.is_empty()
+                    && let Some(tabs) = find_mut(&mut root, "mp create optiongroup")
+                {
+                    // Only the window for a new game has this tab in the original.
+                    match settings_tab(&assets) {
+                        Ok(tab) => tabs.children.push(tab),
+                        Err(e) => warn!("Multiplayer settings: {e}"),
+                    }
+                }
                 patch(
                     &mut root,
                     "mp create optiongroup",
@@ -511,7 +545,11 @@ pub(super) fn bind(
                 );
                 state.root = Some(Arc::new(root));
             }
-            let file = ["exhibition/gametype.gib", "exhibition/arena.gib"][net.tab];
+            let file = [
+                "exhibition/gametype.gib",
+                "exhibition/arena.gib",
+                "multiplayer/mpc_settings.gib",
+            ][net.tab];
             if let Some(mut panel) = widget(&assets, file) {
                 if net.tab == 1
                     && let Some(a) = battle.arenas.iter().find(|a| a.key == net.settings.arena)
@@ -521,6 +559,24 @@ pub(super) fn bind(
                         "description".into(),
                         format!("<text font fg_mcn14>{}</text>", a.description),
                     );
+                }
+                if net.tab == 2 {
+                    // Invitations replaced GameSpy, and nobody chooses a modem speed.
+                    for name in [
+                        "LAN internet optgrp",
+                        "connection speed label",
+                        "connection dropdown",
+                    ] {
+                        remove(&mut panel, name);
+                    }
+                    patch(&mut panel, "password label", "Position", "50 0 90 0");
+                    patch(&mut panel, "password textbox", "Position", "140 0 73 0");
+                    let name = Settings::lobby_name(&net.name);
+                    state.values.insert("server name textbox".into(), name);
+                    state.read_only.insert("server name textbox".into());
+                    state
+                        .values
+                        .insert("password textbox".into(), net.password_draft.clone());
                 }
                 state.slots.insert("content group".into(), Arc::new(panel));
             }
@@ -537,7 +593,10 @@ pub(super) fn bind(
             ] {
                 state.checked.insert(key.into(), net.settings.weight == w);
             }
-            for (i, key) in ["gametype button", "arena button"].iter().enumerate() {
+            for (i, key) in ["gametype button", "arena button", "mp settings button"]
+                .iter()
+                .enumerate()
+            {
                 state.checked.insert((*key).into(), i == net.tab);
             }
             state
@@ -580,7 +639,13 @@ pub(super) fn bind(
                 }
                 if let Some(sidebar) = find_parent_of(&mut root, "spectators label") {
                     if net.host {
-                        shrink_list(sidebar, "spectator list", "0.95 1 90 0");
+                        let locked = !net.room_password.trim().is_empty();
+                        let list = if locked { "0.95 1 74 0" } else { "0.95 1 90 0" };
+                        shrink_list(sidebar, "spectator list", list);
+                        if locked {
+                            let line = invite_text("Password required", 5, 120, "fg_mcn14");
+                            sidebar.children.push(line);
+                        }
                         invite_controls(sidebar, &assets, &net, 5, 140);
                         set(sidebar, "Size", "0.9 1 220 0");
                     }
@@ -655,9 +720,14 @@ pub(super) fn bind(
             state
                 .values
                 .insert("chat textbox".into(), net.chat.draft.clone());
-            state
-                .visibility
-                .insert("team2 group".into(), net.settings.capacity() > 2);
+            for slot in net.settings.capacity()..arena_net::MAX_PLAYERS {
+                if let Some(mut card) = widget(&assets, "multiplayer/closedplayer.gib") {
+                    rename(&mut card, &format!("p{slot}/"));
+                    state
+                        .slots
+                        .insert(format!("player{} group", slot + 1), Arc::new(card));
+                }
+            }
             for slot in 0..net.settings.capacity() {
                 let p = net.players.iter().find(|p| p.slot as usize == slot);
                 if let Some(mut card) = widget(
@@ -781,28 +851,12 @@ pub(super) fn bind(
             if net.join_input.parse::<JoinTarget>().is_err() {
                 state.disabled.insert("connect button".into());
             }
-            fn join_labels(w: &mut Widget) {
-                if w.kind == "Text" {
-                    let label = w.value("_Text").trim();
-                    let replacement = if label.starts_with("Enter the server IP") {
-                        Some("Enter the room code or paste your invitation.")
-                    } else if label.starts_with("example:") {
-                        Some("Example: 0427-9136")
-                    } else {
-                        None
-                    };
-                    if let Some(value) = replacement {
-                        w.fields.insert("_Text".into(), vec![value.into()]);
-                    }
-                }
-                if let Some(inner) = w.wrapped.as_deref_mut() {
-                    join_labels(inner);
-                }
-                for child in &mut w.children {
-                    join_labels(child);
-                }
-            }
-            join_labels(&mut dialog);
+            relabel(
+                &mut dialog,
+                "Enter the server IP",
+                "Enter the room code or paste your invitation.",
+            );
+            relabel(&mut dialog, "example:", "Example: 0427-9136");
             patch(&mut dialog, "IP address", "Position", "28 0 97 0");
             patch(&mut dialog, "IP address", "Size", "284 0 25 0");
         }
@@ -837,6 +891,28 @@ pub(super) fn bind(
         ] {
             visible(&mut dialog, key, shown);
         }
+        state.dialogs.push(Arc::new(dialog));
+    }
+    if let Some(prompt) = &net.password_prompt
+        && let Some(mut dialog) = widget(&assets, "multiplayer/password.gib")
+    {
+        if prompt.refused {
+            text(&mut dialog, "caption bar", "Wrong Password");
+            relabel(
+                &mut dialog,
+                "The host has required",
+                "The host did not accept that password. Try again.",
+            );
+        }
+        let limit = MAX_PASSWORD_CHARS.to_string();
+        patch(&mut dialog, PASSWORD_FIELD, "MaxCharacters", &limit);
+        state
+            .values
+            .insert(PASSWORD_FIELD.into(), prompt.text.clone());
+        if prompt.text.trim().is_empty() {
+            state.disabled.insert("ok button".into());
+        }
+        state.focused = PASSWORD_FIELD.into();
         state.dialogs.push(Arc::new(dialog));
     }
     if net.picker {
@@ -905,6 +981,49 @@ pub(super) fn bind(
     }
 }
 
+fn find_mut<'a>(w: &'a mut Widget, name: &str) -> Option<&'a mut Widget> {
+    if w.name() == name {
+        return Some(w);
+    }
+    w.wrapped
+        .iter_mut()
+        .map(|inner| &mut **inner)
+        .chain(&mut w.children)
+        .find_map(|child| find_mut(child, name))
+}
+/// Replaces the unnamed text that starts with `original`.
+fn relabel(w: &mut Widget, original: &str, replacement: &str) {
+    if w.kind == "Text" && w.value("_Text").trim().starts_with(original) {
+        w.fields
+            .insert("_Text".into(), vec![replacement.to_string()]);
+    }
+    if let Some(inner) = w.wrapped.as_deref_mut() {
+        relabel(inner, original, replacement);
+    }
+    for child in &mut w.children {
+        relabel(child, original, replacement);
+    }
+}
+fn settings_tab(assets: &LegacyAssets) -> Result<Widget, String> {
+    let mut tab = crate::legacy_ui::controls::Controls(assets).prototype(
+        "multiplayer/changeoptions.gib",
+        "arena button",
+        "mp settings button",
+        [26., 85., 108., 24.],
+    )?;
+    fn caption(w: &mut Widget) {
+        if w.kind == "Text" {
+            w.fields.insert("_Text".into(), vec!["MP Settings".into()]);
+            w.fields.insert("Position".into(), vec!["18 0 15 0".into()]);
+        }
+        if let Some(inner) = w.wrapped.as_deref_mut() {
+            caption(inner);
+        }
+        w.children.iter_mut().for_each(caption);
+    }
+    caption(&mut tab);
+    Ok(tab)
+}
 fn find_parent_of<'a>(w: &'a mut Widget, name: &str) -> Option<&'a mut Widget> {
     if w.children.iter().any(|child| child.name() == name) {
         return Some(w);

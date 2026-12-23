@@ -38,6 +38,9 @@ struct Harness {
     frozen: Option<Vec3>,
     /// Why the client's session ended, as its player reads it.
     ended: Option<String>,
+    /// What the other machine found for the robots in this lobby.
+    client_textures: textures::Textures,
+    watcher_textures: textures::Textures,
 }
 pub(crate) struct CheckPlugin;
 impl Plugin for CheckPlugin {
@@ -71,6 +74,21 @@ fn setup(world: &mut World) {
         .robot
         .clone();
     let bytes = ra2_formats::bot::encode(&robot).unwrap();
+    let (mut paint, _) = textures::collect(&robot, world.resource::<Catalog>());
+    assert!(paint.len() > 3, "The robot has too few component textures");
+    // The other player repainted every part. Both robots are the same model.
+    for (texture, content) in &mut paint {
+        let pixels = CUSTOM_PAINT.repeat(64 * 64);
+        *content = if texture.file.ends_with(".tga") {
+            arena_core::editor::paint::from_rgba(64, 64, &pixels)
+        } else {
+            arena_core::editor::paint::bmp(64, 64, &pixels)
+        }
+        .unwrap()
+        .into();
+        texture.digest = *blake3::hash(content).as_bytes();
+        texture.size = content.len() as u32;
+    }
     let arena = world
         .resource::<battle::Session>()
         .arenas
@@ -107,6 +125,7 @@ fn setup(world: &mut World) {
             ready: false,
         },
         bytes,
+        paint,
     );
     let (tx, commands) = mpsc::sync_channel(256);
     let (events, rx) = mpsc::sync_channel(512);
@@ -167,6 +186,8 @@ fn setup(world: &mut World) {
         image,
         frozen: None,
         ended: None,
+        client_textures: default(),
+        watcher_textures: default(),
     });
     world.resource_mut::<Navigation>().page = Page::Multiplayer;
 }
@@ -177,7 +198,7 @@ fn tick(world: &mut World) {
     for c in h.commands.try_iter() {
         match c {
             service::Command::Game(r) => {
-                if h.stage >= 180 {
+                if (180..200).contains(&h.stage) {
                     assert!(
                         !matches!(r, Request::Wiring(_)),
                         "A spectator sent robot controls"
@@ -186,10 +207,14 @@ fn tick(world: &mut World) {
                 } else if (12..100).contains(&h.stage) {
                     h.client.request(r).unwrap();
                 } else {
-                    h.host.request(r).unwrap();
+                    let request = format!("{r:?}");
+                    h.host
+                        .request(r)
+                        .unwrap_or_else(|e| panic!("{e:?} at stage {}: {request:.200}", h.stage));
                 }
             }
-            service::Command::Host(settings, _, _) => {
+            service::Command::Host(settings, _, _, password) => {
+                assert!(same_password(password, "rivet"));
                 assert_eq!(
                     settings.name,
                     Settings::lobby_name(&world.resource::<Multiplayer>().name)
@@ -210,9 +235,21 @@ fn tick(world: &mut World) {
             }
             service::Command::Search(id, _) => h.search = Some((id, h.frames)),
             service::Command::JoinIroh(_, _, JoinTarget::Known(contact)) if h.stage == 117 => {
-                let mut net = world.resource_mut::<Multiplayer>();
+                let net = world.resource::<Multiplayer>();
                 assert!(matches!(net.screen, Screen::Lobby));
                 assert_eq!(net.server_list[&10].internet, Some(contact));
+                ask_password(&h, false);
+                h.stage = 130;
+            }
+            service::Command::Password(password) if h.stage == 132 => {
+                assert!(same_password(password, "bolt"));
+                ask_password(&h, true);
+                h.stage = 133;
+            }
+            service::Command::Password(password) if h.stage == 135 => {
+                assert!(same_password(password, "rivet"));
+                let mut net = world.resource_mut::<Multiplayer>();
+                assert!(net.password_prompt.is_none());
                 net.screen = Screen::Browse;
                 net.revision += 1;
                 h.stage = 118;
@@ -234,6 +271,7 @@ fn tick(world: &mut World) {
                 port: addr.port(),
                 occupied: 1,
                 capacity: 2,
+                locked: age == 10,
             };
             let invite = HostInvite::generate();
             let contact = Contact {
@@ -272,6 +310,12 @@ fn tick(world: &mut World) {
         match n {
             Notice::Prepare(e) => h.watcher.request(Request::Loaded(e)).unwrap(),
             Notice::Chat(alias, text) => h.heard.push((alias, text)),
+            Notice::Textures(slot, textures) => {
+                let catalog = world.resource::<Catalog>();
+                let found = h.watcher_textures.declare(slot, textures, catalog);
+                h.watcher.request(Request::Textures(slot, found)).unwrap();
+            }
+            Notice::Texture(digest, bytes) => h.watcher_textures.store(digest, bytes),
             _ => {}
         }
     }
@@ -292,6 +336,12 @@ fn tick(world: &mut World) {
     for n in h.client.notices.drain(..).collect::<Vec<_>>() {
         match n {
             Notice::Prepare(e) => h.client.request(Request::Loaded(e)).unwrap(),
+            Notice::Textures(slot, textures) => {
+                let catalog = world.resource::<Catalog>();
+                let found = h.client_textures.declare(slot, textures, catalog);
+                h.client.request(Request::Textures(slot, found)).unwrap();
+            }
+            Notice::Texture(..) => panic!("Both machines have the host's textures"),
             Notice::Frame(f) => {
                 h.latest = Some(f.clone());
                 let _ = h.events.try_send(service::Event::Game(Notice::Frame(f)));
@@ -347,6 +397,42 @@ fn tick(world: &mut World) {
     }
     world.insert_non_send(h);
 }
+const CUSTOM_PAINT: [u8; 4] = [255, 0, 255, 255];
+/// Component materials of each robot, and how many of them show the custom paint.
+fn painted_parts(world: &mut World) -> BTreeMap<u32, (usize, usize)> {
+    let mut parts: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    let drawn = world
+        .query::<(Entity, &MeshMaterial3d<StandardMaterial>)>()
+        .iter(world)
+        .map(|(e, m)| (e, m.0.clone()))
+        .collect::<Vec<_>>();
+    for (entity, material) in drawn {
+        let mut root = entity;
+        while let Some(parent) = world.get::<ChildOf>(root) {
+            root = parent.parent();
+        }
+        let Some(owner) = world.get::<crate::gameplay::RobotOwner>(root) else {
+            continue;
+        };
+        let count = parts.entry(owner.0).or_default();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let texture = materials.get(&material).unwrap().base_color_texture.clone();
+        let images = world.resource::<Assets<Image>>();
+        let pixels = texture.and_then(|t| images.get(&t)?.data.clone());
+        count.0 += 1;
+        count.1 += usize::from(pixels.is_some_and(|p| p.starts_with(&CUSTOM_PAINT)));
+    }
+    parts
+}
+fn same_password(password: Option<RoomPassword>, text: &str) -> bool {
+    let expected = RoomPassword::new(text).unwrap();
+    password.is_some_and(|p| p.answer(1, 2) == expected.answer(1, 2))
+}
+fn ask_password(h: &Harness, refused: bool) {
+    h.events
+        .try_send(service::Event::Game(Notice::Password { refused }))
+        .unwrap();
+}
 fn click(world: &mut World, h: &mut Harness, name: &str) {
     let output = world.resource::<legacy_ui::Output>();
     let hit = output
@@ -360,10 +446,16 @@ fn click(world: &mut World, h: &mut Harness, name: &str) {
     let point = output.origin + rect.center() * output.scale;
     click_at(world, h, point);
 }
-/// A guest joins the open lobby. Stage 204 picks a robot for them.
+/// A guest joins the open lobby and picks a robot the host already has.
 fn rejoin(h: &mut Harness) {
     let now = h.frames * 1_000_000 / 60;
     let session = SessionId(779);
+    let robot = Player {
+        alias: "Remote".into(),
+        ..h.host.players[&0].clone()
+    };
+    let bytes = h.host.bots[&robot.digest].clone();
+    h.client_robot = Some(Request::Select(robot, bytes, vec![]));
     h.client = Node::new(PeerId(1), h.host.settings.clone()).unwrap();
     h.host.add_peer(PeerId(1), session, now).unwrap();
     h.client.add_peer(HOST, session, now).unwrap();
@@ -616,6 +708,8 @@ fn inspect(world: &mut World) {
             let columns = super::browser::WIDTHS.len();
             assert_eq!(rows[0].label, "Axle's Lobby");
             assert_eq!(rows[columns].label, "Rivet's Lobby");
+            assert!(rows[2].template.is_some(), "Missing lock on Axle's room");
+            assert_eq!(rows.iter().filter(|r| r.template.is_some()).count(), 1);
             if let Some(progress) = rows.get(2 * columns) {
                 assert_eq!(rows.len(), 2 * columns + 1);
                 assert!(progress.key.is_empty());
@@ -643,10 +737,38 @@ fn inspect(world: &mut World) {
             assert!(h.search_labels.windows(4).any(
                 |labels| labels == ["Searching.", "Searching..", "Searching...", "Searching."]
             ));
+            shot(world, &h, "locked-room");
             click(world, &mut h, "server:10");
             h.stage = 117;
         }
         117 => panic!("Clicking the host row did not submit the join"),
+        130 => {
+            let state = world.resource::<legacy_ui::State>();
+            assert_eq!(state.dialogs.len(), 1);
+            assert_eq!(state.focused, "password field");
+            assert!(state.disabled.contains("ok button"));
+            shot(world, &h, "password");
+            tap(world, KeyCode::KeyB, Some("bolt"));
+            h.stage = 131;
+        }
+        131 => {
+            let field = &world.resource::<legacy_ui::Output>().fields["password field"];
+            assert_eq!(field.value, "bolt");
+            click(world, &mut h, "ok button");
+            h.stage = 132;
+        }
+        132 | 135 => panic!("The password was not submitted"),
+        133 => {
+            let net = world.resource::<Multiplayer>();
+            assert!(net.password_prompt.as_ref().is_some_and(|p| p.refused));
+            shot(world, &h, "password-wrong");
+            tap(world, KeyCode::KeyR, Some("rivet"));
+            h.stage = 134;
+        }
+        134 => {
+            tap(world, KeyCode::Enter, None);
+            h.stage = 135;
+        }
         118 => {
             click(world, &mut h, "IROH button");
             h.stage = 100;
@@ -718,6 +840,20 @@ fn inspect(world: &mut World) {
         3 => {
             assert!(world.resource::<Multiplayer>().invite.is_none());
             shot(world, &h, "create");
+            click(world, &mut h, "mp settings button");
+            h.stage = 140;
+        }
+        140 => {
+            click(world, &mut h, "password textbox");
+            h.stage = 141;
+        }
+        141 => {
+            tap(world, KeyCode::KeyR, Some("rivet"));
+            h.stage = 142;
+        }
+        142 => {
+            assert_eq!(world.resource::<Multiplayer>().password_draft, "rivet");
+            shot(world, &h, "create-password");
             click(world, &mut h, "start game button");
             h.stage = 103;
         }
@@ -783,6 +919,26 @@ fn inspect(world: &mut World) {
             }
             check_ready(world, 0, false);
             check_ready(world, 1, true);
+            click(world, &mut h, "settings button");
+            h.stage = 143;
+        }
+        143 => {
+            click(world, &mut h, "mp settings button");
+            h.stage = 144;
+        }
+        144 => {
+            let state = world.resource::<legacy_ui::State>();
+            assert_eq!(state.values["password textbox"], "rivet");
+            shot(world, &h, "change-password");
+            click(world, &mut h, "cancel button");
+            h.stage = 145;
+        }
+        145 => {
+            let regions = &world.resource::<legacy_ui::Output>().regions;
+            for slot in [2, 3] {
+                let card = regions[&format!("p{slot}/closed player grp")];
+                assert!(!card.is_empty(), "Closed slot {slot} is not drawn");
+            }
             h.client.request(Request::Ready(false)).unwrap();
             h.stage = 120;
         }
@@ -902,6 +1058,10 @@ fn inspect(world: &mut World) {
                     .as_ref()
                     .is_some_and(|f| f.phase == 2 && f.bodies.len() > 5)
             );
+            let parts = painted_parts(world);
+            assert_eq!(parts[&1].1, 0, "Custom paint leaked to the host's robot");
+            assert!(parts[&2].1 > 3, "Custom paint is missing: {parts:?}");
+            assert_eq!(parts[&1].0, parts[&2].0);
             shot(world, &h, "host-battle");
             assert!(!shown(world, "chat group") && shown(world, "chat displaybox"));
             tap(world, KeyCode::Backslash, Some("\\"));
@@ -1259,12 +1419,6 @@ fn inspect(world: &mut World) {
             h.stage = 204;
         }
         204 => {
-            // A guest picks a robot once the host has given them a slot.
-            if h.client.slot(PeerId(1)).is_some() && h.client.players[&1].size == 0 {
-                let robot = h.host.players[&0].clone();
-                let bytes = h.host.bots[&robot.digest].clone();
-                h.client.request(Request::Select(robot, bytes)).unwrap();
-            }
             let net = world.resource::<Multiplayer>();
             if !net
                 .players
@@ -1328,7 +1482,7 @@ fn inspect(world: &mut World) {
             assert_eq!(world.resource::<Navigation>().page, Page::Multiplayer);
             shot(world, &h, "kicked");
             info!(
-                "PASS: native multiplayer menus/IP dialog/lobby/Ready, BOT transfer, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots, pending-input reset, spectator seats, match chat, spectator cameras and results, computer takeover after a player leaves, host eject with confirmation and the kicked player's notice"
+                "PASS: native multiplayer menus/IP dialog/password/closed slots/lobby/Ready, BOT and texture transfer, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots, pending-input reset, spectator seats, match chat, spectator cameras and results, computer takeover after a player leaves, host eject with confirmation and the kicked player's notice"
             );
             h.stage = 211;
         }

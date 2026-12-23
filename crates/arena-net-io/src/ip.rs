@@ -3,7 +3,7 @@ use crate::{
     session::{Node, Notice, Stage},
     udp::{Advertisement, Discovery, UdpIo},
 };
-use arena_net::{lobby::Manifest, session::*, *};
+use arena_net::{lobby::Manifest, password::*, session::*, *};
 use std::{
     collections::BTreeMap,
     hash::{BuildHasher, Hasher},
@@ -59,7 +59,17 @@ pub struct Connection<T: SocketIo = UdpIo> {
     last_hello: u64,
     pub(crate) discovery: Option<(Discovery, u16)>,
     admissions: BTreeMap<T::Address, (u64, PeerId, SessionId)>,
+    /// Host: what a guest must know. Guest: what the player typed.
+    password: Option<RoomPassword>,
+    /// Host: the open challenge of each address that is joining. One challenge, one guess.
+    challenges: BTreeMap<T::Address, (u64, u128)>,
+    /// Guest: the host's latest challenge.
+    challenge: Option<u128>,
+    /// Guest: the player was asked for a password and has not answered.
+    prompting: bool,
 }
+/// Joining addresses remembered by a locked host. Beyond this, the first one starts over.
+const MAX_CHALLENGES: usize = 64;
 fn raw(c: &Control) -> Result<Vec<u8>> {
     c.validate()?;
     let mut b = b"OAH2".to_vec();
@@ -134,7 +144,50 @@ impl<T: SocketIo> Connection<T> {
             last_hello: 0,
             discovery: None,
             admissions: BTreeMap::new(),
+            password: None,
+            challenges: BTreeMap::new(),
+            challenge: None,
+            prompting: false,
         })
+    }
+    /// On a host, locks or opens the room for players who join from now on. On a guest,
+    /// answers `Notice::Password`.
+    pub fn set_password(&mut self, password: Option<RoomPassword>) {
+        self.password = password;
+        self.challenges.clear();
+        self.prompting = false;
+        self.last_hello = 0;
+    }
+    /// `None` admits this attempt. Otherwise the message to send instead of a Welcome.
+    fn refuse(
+        &mut self,
+        address: T::Address,
+        nonce: u64,
+        answer: Option<Answer>,
+    ) -> Option<Control> {
+        let password = self.password.as_ref()?;
+        let open = self.challenges.get(&address).copied();
+        if let (Some(answer), Some((asked, challenge))) = (answer, open)
+            && asked == nonce
+            && answer.challenge == challenge
+        {
+            self.challenges.remove(&address);
+            return (!password.accepts(&answer, nonce))
+                .then_some(Control::WrongPassword { nonce, challenge });
+        }
+        let challenge = match open {
+            Some((asked, challenge)) if asked == nonce => challenge,
+            _ => {
+                if self.challenges.len() >= MAX_CHALLENGES {
+                    self.challenges.pop_first();
+                }
+                let challenge =
+                    (u128::from(crate::ip::nonce()) << 64) | u128::from(crate::ip::nonce());
+                self.challenges.insert(address, (nonce, challenge));
+                challenge
+            }
+        };
+        Some(Control::Challenge { nonce, challenge })
     }
     pub(crate) fn set_remote(&mut self, remote: T::Address) {
         self.remote = Some(remote);
@@ -142,6 +195,10 @@ impl<T: SocketIo> Connection<T> {
     pub fn poll(&mut self, now: u64) -> Result<()> {
         if self.remote.is_some() && self.started == 0 {
             self.started = now.max(1);
+        }
+        if self.prompting {
+            // The player is typing. Repeated Hellos keep the route to the host open.
+            self.started = now;
         }
         if let Some(address) = self.remote
             && self.node.links.is_empty()
@@ -159,6 +216,11 @@ impl<T: SocketIo> Connection<T> {
                         &raw(&Control::Hello {
                             nonce: self.nonce,
                             manifest: self.manifest.clone(),
+                            password: self
+                                .password
+                                .as_ref()
+                                .zip(self.challenge)
+                                .map(|(p, challenge)| p.answer(challenge, self.nonce)),
                         })?,
                     )
                     .map_err(io_error)?;
@@ -171,7 +233,11 @@ impl<T: SocketIo> Connection<T> {
                 continue;
             };
             match c {
-                Control::Hello { nonce, manifest } if self.node.local == HOST => {
+                Control::Hello {
+                    nonce,
+                    manifest,
+                    password,
+                } if self.node.local == HOST => {
                     if let Some((old, peer, session)) = self.admissions.get(&address)
                         && *old == nonce
                         && self.node.linked(*peer)
@@ -227,6 +293,12 @@ impl<T: SocketIo> Connection<T> {
                         // The free place still delivers a kick notice. The client asks again.
                         continue;
                     };
+                    if let Some(refusal) = self.refuse(address, nonce, password) {
+                        self.io
+                            .raw_send(address, &raw(&refusal)?)
+                            .map_err(io_error)?;
+                        continue;
+                    }
                     let session = SessionId(
                         ((crate::ip::nonce() as u128) << 64) | crate::ip::nonce() as u128,
                     );
@@ -262,6 +334,36 @@ impl<T: SocketIo> Connection<T> {
                         now,
                         self.io.mtu(address),
                     )?;
+                }
+                Control::Challenge { nonce, challenge }
+                    if self.remote == Some(address)
+                        && nonce == self.nonce
+                        && self.node.links.is_empty() =>
+                {
+                    if self.password.is_none() {
+                        self.challenge = Some(challenge);
+                        if !self.prompting {
+                            self.prompting = true;
+                            self.node
+                                .notices
+                                .push_back(Notice::Password { refused: false });
+                        }
+                    } else if self.challenge.replace(challenge) != Some(challenge) {
+                        self.last_hello = 0;
+                    }
+                }
+                Control::WrongPassword { nonce, challenge }
+                    if self.remote == Some(address)
+                        && nonce == self.nonce
+                        && self.password.is_some()
+                        && self.challenge == Some(challenge) =>
+                {
+                    self.password = None;
+                    self.challenge = None;
+                    self.prompting = true;
+                    self.node
+                        .notices
+                        .push_back(Notice::Password { refused: true });
                 }
                 Control::Reject { nonce, reason }
                     if self.remote == Some(address) && nonce == self.nonce =>
@@ -299,6 +401,7 @@ impl<T: SocketIo> Connection<T> {
             port: self.discovery.as_ref().map_or(GAME_PORT, |(_, port)| *port),
             occupied: node.players.len() as u8,
             capacity: node.settings.capacity() as u8,
+            locked: self.password.is_some(),
             nonce: 0,
         })
     }

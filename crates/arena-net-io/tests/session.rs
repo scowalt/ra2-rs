@@ -45,11 +45,11 @@ fn native_lobby_transfers_custom_bots_and_starts_only_after_all_worlds_are_loade
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    host.request(Request::Select(player(0), bots[0].clone()))
+    host.request(Request::Select(player(0), bots[0].clone(), vec![]))
         .unwrap();
     // A guest cannot pick a robot before the first roster gives them a slot.
     assert!(
-        a.request(Request::Select(player(1), bots[1].clone()))
+        a.request(Request::Select(player(1), bots[1].clone(), vec![]))
             .is_err()
     );
     for t in 1..=240 {
@@ -58,9 +58,9 @@ fn native_lobby_transfers_custom_bots_and_starts_only_after_all_worlds_are_loade
             n.pump(now, &mut wire).unwrap();
         }
     }
-    a.request(Request::Select(player(1), bots[1].clone()))
+    a.request(Request::Select(player(1), bots[1].clone(), vec![]))
         .unwrap();
-    b.request(Request::Select(player(2), bots[2].clone()))
+    b.request(Request::Select(player(2), bots[2].clone(), vec![]))
         .unwrap();
     assert!(host.request(Request::Start).is_err());
     for t in 241..=1800 {
@@ -189,7 +189,7 @@ fn bot_selection_cannot_change_in_a_match() {
     node.add_peer(PeerId(1), SessionId(1), 0).unwrap();
     node.stage = Stage::Playing;
     assert!(
-        node.request(Request::Select(player(0), vec![1; 32]))
+        node.request(Request::Select(player(0), vec![1; 32], vec![]))
             .is_err()
     );
 }
@@ -257,22 +257,22 @@ fn input_generation_accepts_restarted_sequences_and_rejects_late_or_future_pulse
 #[test]
 fn host_computers_fill_slots_without_network_load_acknowledgements() {
     let mut host = Node::new(HOST, settings()).unwrap();
-    host.request(Request::Select(player(0), vec![1; 100]))
+    host.request(Request::Select(player(0), vec![1; 100], vec![]))
         .unwrap();
     for slot in 1..3 {
-        host.request(Request::Computer(player(slot), vec![slot; 100]))
+        host.request(Request::Computer(player(slot), vec![slot; 100], vec![]))
             .unwrap();
         assert!(host.players[&slot].computer && host.players[&slot].ready);
     }
     host.request(Request::Ready(true)).unwrap();
     assert!(host.can_start());
     assert!(
-        host.request(Request::Computer(player(0), vec![2; 100]))
+        host.request(Request::Computer(player(0), vec![2; 100], vec![]))
             .is_err()
     );
     host.request(Request::Eject(2)).unwrap();
     assert!(!host.can_start());
-    host.request(Request::Computer(player(2), vec![2; 100]))
+    host.request(Request::Computer(player(2), vec![2; 100], vec![]))
         .unwrap();
     host.request(Request::Start).unwrap();
     host.request(Request::Loaded(host.epoch)).unwrap();
@@ -289,20 +289,20 @@ fn renamed_peers_chat_under_the_server_alias_and_computers_reach_clients() {
     let mut client = Node::new(PeerId(1), settings()).unwrap();
     host.add_peer(PeerId(1), SessionId(1), 0).unwrap();
     client.add_peer(HOST, SessionId(1), 0).unwrap();
-    host.request(Request::Select(player(0), vec![0; 100]))
+    host.request(Request::Select(player(0), vec![0; 100], vec![]))
         .unwrap();
     for t in 1..20 {
         host.pump(t * 10000, &mut wire).unwrap();
         client.pump(t * 10000, &mut wire).unwrap();
     }
     client
-        .request(Request::Select(player(1), vec![1; 100]))
+        .request(Request::Select(player(1), vec![1; 100], vec![]))
         .unwrap();
-    host.request(Request::Computer(player(2), vec![2; 100]))
+    host.request(Request::Computer(player(2), vec![2; 100], vec![]))
         .unwrap();
     assert!(
         client
-            .request(Request::Computer(player(3), vec![3; 100]))
+            .request(Request::Computer(player(3), vec![3; 100], vec![]))
             .is_err()
     );
     for t in 20..300 {
@@ -394,7 +394,7 @@ impl Lobby {
     fn ready(&mut self) {
         for node in std::iter::once(&mut self.host).chain(&mut self.guests) {
             if let Some(slot) = node.slot(node.local) {
-                node.request(Request::Select(player(slot), vec![slot; 100]))
+                node.request(Request::Select(player(slot), vec![slot; 100], vec![]))
                     .unwrap();
             }
         }
@@ -454,7 +454,7 @@ fn guests_beyond_the_robot_slots_watch_and_never_hold_up_the_start() {
     lobby.guests[2].request(Request::Ready(true)).unwrap();
     assert!(
         lobby.guests[2]
-            .request(Request::Select(player(0), vec![9; 100]))
+            .request(Request::Select(player(0), vec![9; 100], vec![]))
             .is_err()
     );
     lobby.run();
@@ -630,10 +630,10 @@ fn an_offer_for_a_robot_given_up_meanwhile_does_not_break_the_session() {
     let mut lobby = Lobby::new(duel(), 1);
     // The host's request for the first robot crosses the guest's change of mind.
     lobby.guests[0]
-        .request(Request::Select(player(1), vec![1; 5000]))
+        .request(Request::Select(player(1), vec![1; 5000], vec![]))
         .unwrap();
     lobby.guests[0]
-        .request(Request::Select(player(1), vec![2; 5000]))
+        .request(Request::Select(player(1), vec![2; 5000], vec![]))
         .unwrap();
     lobby.guests[0].request(Request::Sit(None)).unwrap();
     lobby.run();
@@ -688,7 +688,7 @@ fn guests_with_the_same_robot_share_one_upload_even_if_its_sender_leaves() {
             let mut lobby = Lobby::new(settings(), 2);
             lobby.wire = VirtualWire::new(slow(), 41);
             let pick = |lobby: &mut Lobby, guest: usize| {
-                let request = Request::Select(player(0), bot.clone());
+                let request = Request::Select(player(0), bot.clone(), vec![]);
                 lobby.guests[guest].request(request).unwrap();
             };
             pick(&mut lobby, 0);
@@ -725,7 +725,8 @@ fn a_full_lobby_survives_drivers_who_keep_changing_robots() {
             0 => &mut lobby.host,
             n => &mut lobby.guests[n - 1],
         };
-        node.request(Request::Select(player(0), bot)).unwrap();
+        node.request(Request::Select(player(0), bot, vec![]))
+            .unwrap();
         lobby.pass(roll(400));
     }
     lobby.pass(200);
@@ -764,7 +765,7 @@ impl Room {
             now: 0,
         };
         room.host
-            .request(Request::Select(player(0), bot(0)))
+            .request(Request::Select(player(0), bot(0), vec![]))
             .unwrap();
         room.host.request(Request::Ready(true)).unwrap();
         room.join(1, 1);
@@ -787,7 +788,7 @@ impl Room {
         }
         let guest = self.guest(slot);
         guest
-            .request(Request::Select(player(slot), bot(slot)))
+            .request(Request::Select(player(slot), bot(slot), vec![]))
             .unwrap();
         guest.request(Request::Ready(true)).unwrap();
     }
@@ -979,7 +980,7 @@ fn the_host_kicks_a_player_from_the_lobby_with_a_notice_that_survives_packet_los
     // Requests already under way when the host clicks must not disturb the lobby.
     room.guest(1).request(Request::Ready(false)).unwrap();
     room.guest(1)
-        .request(Request::Select(player(1), bot(7)))
+        .request(Request::Select(player(1), bot(7), vec![]))
         .unwrap();
     room.host.request(Request::Eject(1)).unwrap();
     assert!(!room.host.players.contains_key(&1));
@@ -1014,7 +1015,7 @@ fn a_player_kicked_during_an_upload_can_return_with_the_same_robot() {
     let mut room = Room::lobby(NetworkProfile::ideal());
     let large = vec![7; 400_000];
     room.guest(1)
-        .request(Request::Select(player(1), large.clone()))
+        .request(Request::Select(player(1), large.clone(), vec![]))
         .unwrap();
     room.run(0.3);
     let digest = *blake3::hash(&large).as_bytes();
@@ -1024,7 +1025,7 @@ fn a_player_kicked_during_an_upload_can_return_with_the_same_robot() {
     room.run(2.5);
     room.join(1, 3);
     room.guest(1)
-        .request(Request::Select(player(1), large.clone()))
+        .request(Request::Select(player(1), large.clone(), vec![]))
         .unwrap();
     room.run(10.);
     assert_eq!(room.host.bots.get(&digest), Some(&large));

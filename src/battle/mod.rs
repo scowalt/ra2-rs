@@ -514,6 +514,7 @@ pub(crate) fn lifecycle(
             for (i, entry) in entries {
                 let mut robot = RobotInstance::new(i as u32 + 1, s.context, config.garage.clone());
                 robot.layer = LAYER;
+                robot.textures = entry.textures.clone();
                 robot.group = Group::from_bits_retain(1 << (i + 1));
                 let start = if s.mode == Mode::Teams {
                     [0, 2, 1, 3][i]

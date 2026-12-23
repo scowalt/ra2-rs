@@ -4,9 +4,11 @@ pub mod codec;
 pub mod input;
 pub mod lobby;
 pub mod native_input;
+pub mod password;
 pub mod prediction;
 pub mod session;
 pub mod snapshot;
+pub mod textures;
 pub mod transport;
 
 pub type Tick = u64;
@@ -26,7 +28,7 @@ pub const MAX_PLAYERS: usize = 4;
 pub const MAX_PEERS: usize = 8;
 pub const MAX_BODIES: usize = 128;
 pub const HISTORY: usize = 360;
-pub const PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

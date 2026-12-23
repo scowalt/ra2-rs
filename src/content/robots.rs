@@ -11,6 +11,8 @@ pub(crate) struct Entry {
     pub logo: String,
     pub motto: String,
     pub robot: Arc<RobotDefinition>,
+    /// Empty for robots on this machine.
+    pub textures: arena_runtime::content::TextureOverrides,
 }
 pub(crate) fn load(root: &Path) -> Result<Vec<Entry>, String> {
     let mut result = Vec::new();
@@ -44,6 +46,7 @@ pub(crate) fn load(root: &Path) -> Result<Vec<Entry>, String> {
                     logo: team.logo(),
                     motto: team.motto(),
                     robot: Arc::new(robot),
+                    textures: Default::default(),
                 });
             }
         }

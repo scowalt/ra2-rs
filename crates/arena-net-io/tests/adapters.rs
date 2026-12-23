@@ -213,6 +213,7 @@ fn actual_udp_loopback_and_lan_query_use_the_same_bounded_packet_contract() {
         port: a.address().unwrap().port(),
         occupied: 1,
         capacity: 4,
+        locked: true,
         nonce: 0,
     };
     let until = Instant::now() + Duration::from_secs(1);
@@ -242,6 +243,7 @@ fn discovery_payload_validates_nonce_version_utf8_size_and_capacity() {
         port: 1234,
         occupied: 1,
         capacity: 4,
+        locked: true,
         nonce: 123,
     };
     let bytes = ad.encode().unwrap();
@@ -253,7 +255,18 @@ fn discovery_payload_validates_nonce_version_utf8_size_and_capacity() {
     let mut invalid = ad;
     invalid.capacity = 5;
     assert_eq!(invalid.encode(), Err(Error::Limit));
+    let open = Advertisement {
+        locked: false,
+        ..Advertisement::decode(&bytes, 123).unwrap()
+    };
+    assert_eq!(
+        Advertisement::decode(&open.encode().unwrap(), 123).unwrap(),
+        open
+    );
     let mut bytes = bytes;
+    bytes[26] = 2;
+    assert_eq!(Advertisement::decode(&bytes, 123), Err(Error::Malformed));
+    bytes[26] = 1;
     bytes[4] = 99;
     assert_eq!(Advertisement::decode(&bytes, 123), Err(Error::Version));
 }

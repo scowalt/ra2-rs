@@ -7,17 +7,21 @@ pub(crate) mod prediction;
 mod service;
 #[cfg(test)]
 mod takeover_tests;
+mod textures;
 mod ui;
 pub(crate) mod world;
 use crate::{
     battle,
+    editor::catalog::Catalog,
     frontend::{Navigation, Page},
     legacy_ui,
 };
 use arena_net::{
     HOST, PeerId,
     lobby::{Digest, Manifest},
+    password::RoomPassword,
     session::*,
+    textures::Paint,
 };
 use arena_net_io::{
     native::{Contact, HostInvite, JoinTarget, Publication},
@@ -25,7 +29,7 @@ use arena_net_io::{
 };
 use bevy::prelude::*;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::SocketAddr,
     sync::Arc,
     time::Duration,
@@ -74,6 +78,12 @@ enum JoinRoute {
     Internet(JoinTarget),
 }
 
+/// The original password window, open while the host waits for an answer.
+struct PasswordPrompt {
+    text: String,
+    refused: bool,
+}
+
 struct ListedLobby {
     ad: arena_net_io::udp::Advertisement,
     lan: Option<SocketAddr>,
@@ -104,6 +114,11 @@ pub(crate) struct Multiplayer {
     pub input_generation: u64,
     pub pause_barrier_tick: u64,
     settings: Settings,
+    /// Password of the room this player hosts. Blank leaves it open.
+    room_password: String,
+    /// The password field of the settings screen, until the host accepts it.
+    password_draft: String,
+    password_prompt: Option<PasswordPrompt>,
     players: Vec<Player>,
     start_available: bool,
     pending_ready: Option<PendingReady>,
@@ -115,6 +130,7 @@ pub(crate) struct Multiplayer {
     picker_team: String,
     picker_bot: Option<usize>,
     bots: BTreeMap<Digest, Arc<arena_core::robot::RobotDefinition>>,
+    textures: textures::Textures,
     server_list: BTreeMap<u64, ListedLobby>,
     store: Option<contacts::Store>,
     known: BTreeMap<String, Contact>,
@@ -170,6 +186,9 @@ impl Default for Multiplayer {
                 hazards: true,
                 weight: None,
             },
+            room_password: String::new(),
+            password_draft: String::new(),
+            password_prompt: None,
             players: vec![],
             start_available: false,
             pending_ready: None,
@@ -181,6 +200,7 @@ impl Default for Multiplayer {
             picker_team: String::new(),
             picker_bot: None,
             bots: BTreeMap::new(),
+            textures: default(),
             server_list: BTreeMap::new(),
             store: None,
             known: BTreeMap::new(),
@@ -316,6 +336,8 @@ impl Multiplayer {
             }
         }
         self.settings = settings;
+        self.textures
+            .retain_slots(|slot| players.iter().any(|p| p.slot == slot));
         self.players = players;
         self.epoch = epoch;
         // A roster without the player comes before anyone else can take the slot.
@@ -332,8 +354,25 @@ impl Multiplayer {
             }
         }
     }
-    fn choose(&mut self, session: &battle::Session, index: usize) -> Result<(), String> {
-        let request = self.robot_request(session, index)?;
+    /// Images of a robot on this machine, for players whose files differ.
+    fn paint(&mut self, robot: &arena_core::robot::RobotDefinition, catalog: &Catalog) -> Paint {
+        let (paint, too_large) = textures::collect(robot, catalog);
+        if !too_large.is_empty() {
+            self.chat.log.lobby_notice(&format!(
+                "{}: too large to share with other players: {}",
+                robot.name,
+                too_large.join(", ")
+            ));
+        }
+        paint
+    }
+    fn choose(
+        &mut self,
+        session: &battle::Session,
+        catalog: &Catalog,
+        index: usize,
+    ) -> Result<(), String> {
+        let request = self.robot_request(session, catalog, index)?;
         self.pending_ready = None;
         self.send(request);
         Ok(())
@@ -341,6 +380,7 @@ impl Multiplayer {
     fn robot_request(
         &mut self,
         session: &battle::Session,
+        catalog: &Catalog,
         index: usize,
     ) -> Result<Request, String> {
         let e = session.library.get(index).ok_or("Choose a robot")?;
@@ -348,6 +388,7 @@ impl Multiplayer {
         let digest = *blake3::hash(&bytes).as_bytes();
         validate_bot(&e.robot)?;
         self.bots.insert(digest, e.robot.clone());
+        let paint = self.paint(&e.robot, catalog);
         self.selected = Some(index);
         Ok(Request::Select(
             Player {
@@ -365,11 +406,13 @@ impl Multiplayer {
                 ready: false,
             },
             bytes,
+            paint,
         ))
     }
     fn choose_computer(
         &mut self,
         battle: &battle::Session,
+        catalog: &Catalog,
         slot: usize,
         index: usize,
     ) -> Result<(), String> {
@@ -385,6 +428,7 @@ impl Multiplayer {
         let bytes = ra2_formats::bot::encode(&entry.robot)?;
         let digest = *blake3::hash(&bytes).as_bytes();
         self.bots.insert(digest, entry.robot.clone());
+        let paint = self.paint(&entry.robot, catalog);
         self.send(Request::Computer(
             Player {
                 slot: slot as u8,
@@ -397,6 +441,7 @@ impl Multiplayer {
                 ready: true,
             },
             bytes,
+            paint,
         ));
         Ok(())
     }
@@ -502,17 +547,23 @@ impl Multiplayer {
         self.saved_invite = Some(invite);
     }
 
-    fn start_host(&mut self, battle: &battle::Session) -> Result<(), String> {
+    fn start_host(&mut self, battle: &battle::Session, catalog: &Catalog) -> Result<(), String> {
         let manifest = self
             .manifest
             .clone()
             .ok_or("Compatibility manifest unavailable")?;
         self.peer = HOST;
         self.seats = Seats::from([(HOST, Seat::Robot(0))]);
-        let robot = self.robot_request(battle, self.selected.unwrap_or(0))?;
+        let robot = self.robot_request(battle, catalog, self.selected.unwrap_or(0))?;
         self.settings.name = Settings::lobby_name(&self.name);
+        self.room_password = self.password_draft.clone();
         let settings = self.settings.clone();
-        let command = service::Command::Host(settings, manifest, GAME_PORT);
+        let command = service::Command::Host(
+            settings,
+            manifest,
+            GAME_PORT,
+            RoomPassword::new(&self.room_password),
+        );
         let service = self.service.as_ref().ok_or("Network worker unavailable")?;
         service.send(command)?;
         if let Err(e) = service.send(service::Command::Game(robot)) {
@@ -524,8 +575,41 @@ impl Multiplayer {
         self.status = "Hosting on LAN".into();
         Ok(())
     }
+    fn open_settings(&mut self) {
+        self.screen = Screen::Create;
+        self.tab = 0;
+        self.password_draft = self.room_password.clone();
+    }
+    /// Applies the password field. Players already in the lobby stay.
+    fn accept_password(&mut self) {
+        self.room_password = self.password_draft.clone();
+        if let Some(service) = &self.service
+            && let Err(e) = service.send(service::Command::Password(RoomPassword::new(
+                &self.room_password,
+            )))
+        {
+            self.error = Some(e);
+        }
+    }
+    fn answer_password(&mut self) {
+        let Some(prompt) = &self.password_prompt else {
+            return;
+        };
+        let Some(password) = RoomPassword::new(&prompt.text) else {
+            return;
+        };
+        self.password_prompt = None;
+        self.status = "Joining lobby...".into();
+        if let Some(service) = &self.service
+            && let Err(e) = service.send(service::Command::Password(Some(password)))
+        {
+            self.error = Some(e);
+        }
+    }
     fn disconnect(&mut self) {
         self.service = None;
+        self.password_prompt = None;
+        self.textures.retain_slots(|_| false);
         self.host = false;
         self.search = SearchState::Idle;
         self.status.clear();
@@ -725,7 +809,7 @@ fn poll(
     options: Res<crate::Options>,
     config: Res<crate::config::Config>,
     time: Res<Time<Real>>,
-    catalog: Res<crate::editor::catalog::Catalog>,
+    catalog: Res<Catalog>,
     mut art: ResMut<legacy_ui::assets::LegacyAssets>,
     keys: Res<ButtonInput<KeyCode>>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
@@ -904,6 +988,7 @@ fn poll(
                             net.send(Request::Alias(alias));
                         }
                         net.status = "Connected".into();
+                        net.password_prompt = None;
                     }
                     Notice::Roster(settings, players, seats, epoch) => {
                         let slot = net.slot();
@@ -920,7 +1005,7 @@ fn poll(
                         // A new slot is empty until this player's robot fills it.
                         if net.slot().is_some() && net.slot() != slot {
                             let index = net.selected.unwrap_or(0);
-                            if let Err(e) = net.choose(&s, index) {
+                            if let Err(e) = net.choose(&s, &catalog, index) {
                                 net.error = Some(e);
                             }
                         }
@@ -942,6 +1027,29 @@ fn poll(
                             }
                         }
                     }
+                    Notice::Password { refused } => {
+                        net.password_prompt = Some(PasswordPrompt {
+                            text: String::new(),
+                            refused,
+                        });
+                    }
+                    Notice::Textures(slot, textures) => {
+                        let content = textures.iter().map(|t| t.digest).collect::<BTreeSet<_>>();
+                        let found = net.textures.declare(slot, textures, &catalog);
+                        let missing = content.len() - found.len();
+                        if missing > 0
+                            && let Some(p) = net.players.iter().find(|p| p.slot == slot)
+                        {
+                            let line = format!(
+                                "Getting {missing} custom {} from {}.",
+                                if missing == 1 { "texture" } else { "textures" },
+                                p.alias
+                            );
+                            net.chat.log.lobby_notice(&line);
+                        }
+                        net.send(Request::Textures(slot, found));
+                    }
+                    Notice::Texture(digest, bytes) => net.textures.store(digest, bytes),
                     Notice::Prepare(epoch) => {
                         net.epoch = epoch;
                         net.screen = Screen::Loading;

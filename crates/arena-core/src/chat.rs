@@ -9,7 +9,8 @@ const FADE: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, PartialEq)]
 struct Line {
     text: String,
-    at: Duration,
+    /// When it appeared, or `None` for a line that belongs to the lobby only.
+    at: Option<Duration>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Log(VecDeque<Line>);
@@ -19,9 +20,16 @@ impl Log {
     }
     /// A line from the game itself, such as who left.
     pub fn notice(&mut self, text: &str, now: Duration) {
+        self.add(text, Some(now));
+    }
+    /// A line from the game that never appears over a match.
+    pub fn lobby_notice(&mut self, text: &str) {
+        self.add(text, None);
+    }
+    fn add(&mut self, text: &str, at: Option<Duration>) {
         // One message is one entry: a peer cannot use line breaks to imitate another author.
         let text = text.replace(char::is_control, " ");
-        self.0.push_back(Line { text, at: now });
+        self.0.push_back(Line { text, at });
         while self.0.len() > HISTORY {
             self.0.pop_front();
         }
@@ -32,7 +40,7 @@ impl Log {
     /// Messages still on screen, oldest first, with their opacity.
     pub fn recent(&self, now: Duration) -> impl DoubleEndedIterator<Item = (&str, f32)> {
         self.0.iter().filter_map(move |line| {
-            let opacity = opacity(now.saturating_sub(line.at));
+            let opacity = opacity(now.saturating_sub(line.at?));
             (opacity > 0.).then_some((line.text.as_str(), opacity))
         })
     }
@@ -68,6 +76,15 @@ mod tests {
         assert_eq!(shown(20.), [("Bob: hi".into(), 1.)]);
         assert!(shown(24.).is_empty());
         assert_eq!(log.all().collect::<Vec<_>>(), ["Ann: hello", "Bob: hi"]);
+        log.notice("Ann left.", at(30.));
+        log.lobby_notice("Getting 2 custom textures from Bob.");
+        assert_eq!(
+            log.recent(at(30.))
+                .map(|(text, _)| text)
+                .collect::<Vec<_>>(),
+            ["Ann left."]
+        );
+        assert_eq!(log.all().count(), 4);
     }
     #[test]
     fn history_is_bounded_and_a_message_cannot_forge_another_line() {
