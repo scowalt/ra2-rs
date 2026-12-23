@@ -277,3 +277,164 @@ fn a_kicked_client_sees_why_and_the_slot_takes_the_next_client_once_the_notice_i
     assert_eq!(next.node.players.len(), 2);
     assert_eq!(host.node.players.len(), 2);
 }
+
+use arena_net::password::RoomPassword;
+type Client = Connection<MemorySocket>;
+struct Room {
+    bus: Rc<RefCell<Bus>>,
+    ticks: u64,
+    host: Client,
+}
+impl Room {
+    fn new(profile: NetworkProfile, password: Option<&str>) -> Self {
+        let bus = Rc::new(RefCell::new(Bus {
+            wire: VirtualWire::new(profile, 41),
+            now: 0,
+        }));
+        let socket = MemorySocket::new(bus.clone(), 0);
+        let mut host = Connection::host_with_io(settings(), manifest(), socket).unwrap();
+        host.set_password(password.and_then(RoomPassword::new));
+        Self {
+            bus,
+            ticks: 0,
+            host,
+        }
+    }
+    fn guest(&self, socket: u16) -> Client {
+        let io = MemorySocket::new(self.bus.clone(), socket);
+        Connection::client_with_io(settings(), manifest(), io, addr(0)).unwrap()
+    }
+    fn run(&mut self, seconds: u64, guests: &mut [&mut Client]) {
+        for _ in 0..seconds * HZ {
+            self.ticks += 1;
+            let now = self.ticks * 1_000_000 / HZ;
+            self.bus.borrow_mut().now = now;
+            self.host.poll(now).unwrap();
+            for g in guests.iter_mut() {
+                g.poll(now).unwrap();
+            }
+        }
+    }
+}
+/// Everything the player was told since the last call.
+fn told(guest: &mut Client) -> Vec<String> {
+    guest
+        .node
+        .notices
+        .drain(..)
+        .filter_map(|n| match n {
+            Notice::Password { refused: false } => Some("password?".into()),
+            Notice::Password { refused: true } => Some("wrong password".into()),
+            Notice::Connected(slot) => Some(format!("connected {slot}")),
+            Notice::Disconnected(reason) => Some(reason),
+            _ => None,
+        })
+        .collect()
+}
+fn lossy() -> NetworkProfile {
+    let mut p = NetworkProfile::ideal();
+    p.upstream_ms = 100;
+    p.downstream_ms = 100;
+    p.jitter_ms = 40;
+    p.loss_per_10000 = 2500;
+    p.duplicate_per_10000 = 2000;
+    p
+}
+
+#[test]
+fn a_locked_room_admits_nobody_until_the_right_password() {
+    for profile in [NetworkProfile::ideal(), lossy()] {
+        let mut room = Room::new(profile, Some("rivet"));
+        let mut guest = room.guest(1);
+        // The player may type for longer than the connection timeout.
+        room.run(20, &mut [&mut guest]);
+        assert_eq!(told(&mut guest), ["password?"]);
+        assert_eq!(room.host.node.players.len(), 1);
+        assert!(room.host.node.links.is_empty() && guest.node.players.is_empty());
+
+        for wrong in ["Rivet", "bolt"] {
+            guest.set_password(RoomPassword::new(wrong));
+            room.run(10, &mut [&mut guest]);
+            assert_eq!(told(&mut guest), ["wrong password"]);
+            assert_eq!(room.host.node.players.len(), 1);
+            assert_eq!(guest.node.stage, Stage::Lobby, "the player can try again");
+        }
+        guest.set_password(RoomPassword::new("rivet"));
+        room.run(10, &mut [&mut guest]);
+        assert_eq!(told(&mut guest), ["connected 1"]);
+        assert_eq!(room.host.node.players.len(), 2);
+        assert_eq!(guest.node.players.len(), 2);
+    }
+}
+
+#[test]
+fn an_open_room_never_asks_and_a_full_locked_room_says_so_first() {
+    let mut room = Room::new(NetworkProfile::ideal(), None);
+    let mut first = room.guest(1);
+    room.run(2, &mut [&mut first]);
+    assert_eq!(told(&mut first), ["connected 1"]);
+    // Locking the lobby later keeps the players who are already in.
+    room.host.set_password(RoomPassword::new("late"));
+    room.run(2, &mut [&mut first]);
+    assert_eq!(room.host.node.players.len(), 2);
+    let mut second = room.guest(2);
+    room.run(2, &mut [&mut first, &mut second]);
+    assert_eq!(told(&mut second), ["The lobby is full"]);
+    room.host
+        .node
+        .drop_peer(PeerId(1), Departure::Left)
+        .unwrap();
+    let mut third = room.guest(3);
+    room.run(2, &mut [&mut third]);
+    assert_eq!(told(&mut third), ["password?"]);
+    // Opening the room lets a player in who is still looking at the prompt.
+    room.host.set_password(None);
+    room.run(2, &mut [&mut third]);
+    assert_eq!(told(&mut third), ["connected 1"]);
+}
+
+#[test]
+fn a_captured_password_answer_does_not_admit_another_address() {
+    /// Records what the guest sends, then repeats it from a second socket.
+    fn replay(room: &Room, from: u16, packets: &[Vec<u8>]) {
+        for bytes in packets {
+            let mut bus = room.bus.borrow_mut();
+            let now = bus.now;
+            let packet = Datagram {
+                from: PeerId(from as u64),
+                to: HOST,
+                bytes: bytes.clone(),
+            };
+            bus.wire.send(now, packet).unwrap();
+        }
+    }
+    let mut room = Room::new(NetworkProfile::ideal(), Some("rivet"));
+    let mut guest = room.guest(1);
+    guest.set_password(RoomPassword::new("rivet"));
+    let mut hellos = vec![];
+    for tick in 1..=HZ {
+        let now = tick * 1_000_000 / HZ;
+        room.ticks = tick;
+        room.bus.borrow_mut().now = now;
+        guest.poll(now).unwrap();
+        let sent = room.bus.borrow_mut().wire.receive(now, HOST);
+        for p in sent {
+            if p.bytes.starts_with(b"OAH2") {
+                hellos.push(p.bytes.clone());
+            }
+            room.bus.borrow_mut().wire.send(now, p).unwrap();
+        }
+        room.host.poll(now).unwrap();
+    }
+    assert_eq!(told(&mut guest), ["connected 1"]);
+    assert!(hellos.len() >= 2, "a question and an answer");
+    room.host
+        .node
+        .drop_peer(PeerId(1), Departure::Left)
+        .unwrap();
+    for from in [1, 2] {
+        replay(&room, from, &hellos);
+        room.run(1, &mut []);
+        assert_eq!(room.host.node.players.len(), 1);
+    }
+}

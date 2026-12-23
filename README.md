@@ -6,7 +6,7 @@
 
 **ra2-rs** is a ground-up Rust reimplementation of *Robot Arena 2: Design & Destroy* (2003). A new physics simulation and renderer bring the original robots, parts and arenas to Windows, Linux and macOS. Open a saved design in the workshop, change its wiring and take it into any of the five original Exhibition modes, from Deathmatch to King of the Hill.
 
-Multiplayer was rebuilt from scratch. Your robot responds to your controls immediately, while the game smooths out movement between network updates. To play online, choose **Iroh native networking** and share the eight-digit room code with a friend. One player hosts the match, with no dedicated game server to run or ports to forward.
+Multiplayer was rebuilt from scratch. Your robot responds to your controls immediately, while the game smooths out movement between network updates. To play online, choose **Iroh native networking** and share the eight-digit room code with a friend. One player hosts the match, with no dedicated game server to run or ports to forward. The host can lock the room with a password, and repainted robot parts look the same on every player's screen.
 
 ## Downloads
 

@@ -54,6 +54,7 @@ fn select_robot(game: &mut NativeGame, size: usize) {
                 ready: false,
             },
             vec![slot + 1; size],
+            vec![],
         ))
         .unwrap();
 }

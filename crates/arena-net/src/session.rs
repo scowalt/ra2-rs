@@ -1,6 +1,8 @@
 //! Native-match session DTOs. No GUI, socket addresses, BOT parser or Bevy entities.
 use crate::{
     lobby::{Digest, MAX_BOT_BYTES, Manifest},
+    password::Answer,
+    textures::{MAX_ROBOT_TEXTURES, TextureRef},
     *,
 };
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,17 @@ pub enum Control {
     Hello {
         nonce: u64,
         manifest: Manifest,
+        password: Option<Answer>,
+    },
+    /// The room is locked and this Hello carried no answer to its current challenge.
+    Challenge {
+        nonce: u64,
+        challenge: u128,
+    },
+    /// The answer to this challenge used another password. The host admitted nobody.
+    WrongPassword {
+        nonce: u64,
+        challenge: u128,
     },
     Welcome {
         nonce: u64,
@@ -85,7 +98,16 @@ pub enum Control {
         reason: String,
     },
     Connected,
-    Select(Player),
+    Select(Player, Vec<TextureRef>),
+    /// Host only. Textures of the robot in another player's slot.
+    Textures {
+        slot: u8,
+        textures: Vec<TextureRef>,
+    },
+    /// Asks for texture content. A host that is still downloading it answers later.
+    NeedTexture(Digest),
+    /// Guest only. Texture content now available on that machine.
+    HaveTextures(Vec<Digest>),
     Need(Digest),
     Offer {
         digest: Digest,
@@ -177,7 +199,19 @@ impl Control {
             Self::Alias(alias) if alias.trim().is_empty() || alias.len() > 64 => {
                 return Err(Error::Limit);
             }
-            Self::Select(p) => p.validate()?,
+            Self::Select(p, textures) => {
+                p.validate()?;
+                crate::textures::validate(textures)?;
+            }
+            Self::Textures { slot, textures } => {
+                if *slot as usize >= MAX_PLAYERS {
+                    return Err(Error::Limit);
+                }
+                crate::textures::validate(textures)?;
+            }
+            Self::HaveTextures(digests) if digests.len() > MAX_ROBOT_TEXTURES => {
+                return Err(Error::Limit);
+            }
             Self::Roster {
                 settings, players, ..
             } => {

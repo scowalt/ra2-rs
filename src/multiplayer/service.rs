@@ -1,6 +1,6 @@
 //! Networking runs in real time on its own thread; loading arenas or pausing gameplay
 //! cannot stop packet acknowledgements, discovery, heartbeat or connection timeouts.
-use arena_net::{lobby::Manifest, session::*, *};
+use arena_net::{lobby::Manifest, password::RoomPassword, session::*, *};
 use arena_net_io::{
     ip::Connection,
     native::{Contact, ContactSearch, HostInvite, IrohPath, JoinTarget, NativeGame, Publication},
@@ -15,7 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 pub enum Command {
-    Host(Settings, Manifest, u16),
+    Host(Settings, Manifest, u16, Option<RoomPassword>),
+    /// Locks or opens the room of a host, or answers for a guest.
+    Password(Option<RoomPassword>),
     Connect(Settings, Manifest, SocketAddr),
     PublishInvite(HostInvite),
     JoinIroh(Settings, Manifest, JoinTarget),
@@ -186,6 +188,12 @@ impl Game {
             Self::Native(c) => c.node(),
         }
     }
+    fn set_password(&mut self, password: Option<RoomPassword>) {
+        match self {
+            Self::Ip(c) => c.set_password(password),
+            Self::Native(c) => c.set_password(password),
+        }
+    }
     fn poll(&mut self, now: u64) -> Result<()> {
         match self {
             Self::Ip(c) => c.poll(now),
@@ -226,11 +234,20 @@ impl Service {
                             Command::Host(..) | Command::Connect(..) | Command::JoinIroh(..)
                         );
                         let result: Result<()> = match command {
-                            Command::Host(s, m, port) => {
+                            Command::Host(s, m, port, password) => {
                                 browser = None;
-                                NativeGame::lan_host(s, m, port)
-                                    .map(|c| connection = Some(Game::Native(c)))
+                                NativeGame::lan_host(s, m, port).map(|mut c| {
+                                    c.set_password(password);
+                                    connection = Some(Game::Native(c));
+                                })
                             }
+                            Command::Password(password) => match &mut connection {
+                                Some(game) => {
+                                    game.set_password(password);
+                                    Ok(())
+                                }
+                                None => Err(Error::Phase),
+                            },
                             Command::Connect(s, m, a) => {
                                 browser = None;
                                 Connection::connect(s, m, a).map(|c| connection = Some(Game::Ip(c)))

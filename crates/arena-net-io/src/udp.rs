@@ -122,6 +122,8 @@ pub struct Advertisement {
     pub port: u16,
     pub occupied: u8,
     pub capacity: u8,
+    /// Joining needs a password.
+    pub locked: bool,
     pub nonce: u64,
 }
 impl Advertisement {
@@ -134,7 +136,7 @@ impl Advertisement {
         {
             return Err(Error::Limit);
         }
-        let mut b = b"OAL2".to_vec();
+        let mut b = b"OAL3".to_vec();
         b.extend(PROTOCOL.to_le_bytes());
         b.extend(self.nonce.to_le_bytes());
         b.extend(self.lobby_id.to_le_bytes());
@@ -142,6 +144,7 @@ impl Advertisement {
         b.extend([
             self.occupied,
             self.capacity,
+            u8::from(self.locked),
             self.name.len() as u8,
             self.host.len() as u8,
         ]);
@@ -150,7 +153,7 @@ impl Advertisement {
         Ok(b)
     }
     pub fn decode(b: &[u8], nonce: u64) -> Result<Self> {
-        if b.len() < 28 || &b[..4] != b"OAL2" {
+        if b.len() < 29 || &b[..4] != b"OAL3" {
             return Err(Error::Malformed);
         }
         if u16::from_le_bytes(b[4..6].try_into().unwrap()) != PROTOCOL {
@@ -159,8 +162,11 @@ impl Advertisement {
         if u64::from_le_bytes(b[6..14].try_into().unwrap()) != nonce {
             return Err(Error::Conflict);
         }
-        let split = 28 + b[26] as usize;
-        if b.len() != split + b[27] as usize {
+        if b[26] > 1 {
+            return Err(Error::Malformed);
+        }
+        let split = 29 + b[27] as usize;
+        if b.len() != split + b[28] as usize {
             return Err(Error::Malformed);
         }
         let label = |bytes| {
@@ -169,12 +175,13 @@ impl Advertisement {
                 .map_err(|_| Error::Malformed)
         };
         let a = Self {
-            name: label(&b[28..split])?,
+            name: label(&b[29..split])?,
             host: label(&b[split..])?,
             lobby_id: u64::from_le_bytes(b[14..22].try_into().unwrap()),
             port: u16::from_le_bytes(b[22..24].try_into().unwrap()),
             occupied: b[24],
             capacity: b[25],
+            locked: b[26] == 1,
             nonce,
         };
         a.encode()?;

@@ -3,7 +3,7 @@ use super::*;
 use crate::editor::catalog::Catalog;
 use arena_core::{Model, robot::RobotDefinition};
 use arena_runtime::{
-    content::{FileTextures, TextureBytes, TextureSource},
+    content::{ComponentTextures, FileTextures, TextureBytes, TextureSource},
     render::{self, RenderSettings, TextureCache},
 };
 use ra2_formats::{
@@ -387,9 +387,13 @@ pub(crate) fn robot(
                 model
             };
             let file = if i > 0 {
-                Some(FileTextures::new(
-                    catalog.components[&models[i].key].source.parent().unwrap(),
-                ))
+                Some(ComponentTextures {
+                    files: FileTextures::new(
+                        catalog.components[&models[i].key].source.parent().unwrap(),
+                    ),
+                    component: &models[i].key,
+                    overrides: &garage.textures,
+                })
             } else {
                 None
             };
