@@ -51,6 +51,9 @@ pub struct WiringAnalysis {
     /// Weapons that work while their control is held (flamethrower, magnet).
     held: Vec<bool>,
     side_scale: f32,
+    /// Share of a forward request that a hovercraft engine can deliver: it only
+    /// pushes along the chassis's own front, so -1 with the nose at the back.
+    hover_share: f32,
 }
 
 impl WiringAnalysis {
@@ -191,7 +194,22 @@ impl WiringAnalysis {
             continuous,
             held,
             side_scale,
+            hover_share: nose.cos(),
         }
+    }
+
+    /// `nose`, unless the robot can only drive with its own front ahead. Scripts
+    /// name robots, so a player's robot can share a name with one built sideways.
+    pub fn usable_nose(robot: &RobotDefinition, rig: &Rig, nose: f32) -> f32 {
+        if !Self::facing(robot, rig, nose).drives() && Self::new(robot, rig).drives() {
+            0.0
+        } else {
+            nose
+        }
+    }
+
+    fn drives(&self) -> bool {
+        !self.wheels.is_empty() || (!self.hovers.is_empty() && self.hover_share.abs() > 0.05)
     }
 
     /// Car-like chassis: turning needs the wheels to roll.
@@ -337,7 +355,7 @@ impl AiControls {
             weights[i] = 1.0;
         }
         for &i in &self.analysis.hovers {
-            desired[i].drive = forward;
+            desired[i].drive = forward * self.analysis.hover_share;
             desired[i].steer = turn;
             weights[i] = 1.0;
         }
@@ -481,6 +499,8 @@ mod tests {
         robot::{ControlBinding, Controller, RobotComponent},
     };
 
+    use std::f32::consts::{FRAC_PI_2, PI};
+
     fn component(class: &str) -> RobotComponent {
         RobotComponent {
             parent: Some(0),
@@ -614,9 +634,18 @@ mod tests {
         let blind = WiringAnalysis::new(&r, &rig);
         assert_eq!((blind.wheel_count(), blind.weapons().len()), (0, 3));
 
-        let analysis = WiringAnalysis::facing(&r, &rig, std::f32::consts::FRAC_PI_2);
+        let analysis = WiringAnalysis::facing(&r, &rig, FRAC_PI_2);
         assert_eq!(analysis.wheel_count(), 2);
         assert_eq!(analysis.weapons(), &[5]);
+        // A robot that shares its name but drives forwards keeps its own front.
+        let (plain, plain_rig) = fixture();
+        for (robot, rig, nose, usable) in [
+            (&r, &rig, FRAC_PI_2, FRAC_PI_2),
+            (&plain, &plain_rig, FRAC_PI_2, 0.0),
+            (&plain, &plain_rig, PI, PI),
+        ] {
+            assert_eq!(WiringAnalysis::usable_nose(robot, rig, nose), usable);
+        }
         let mut ai = AiControls::new(analysis);
         let mut native = Controls::default();
         let mut drive = |forward, turn| {
@@ -930,6 +959,19 @@ mod tests {
                 }],
                 ..Default::default()
             };
+            // The engine still pushes along the chassis when the weapon is at the back.
+            let mut backwards = AiControls::new(WiringAnalysis::facing(&r, &rig, PI));
+            let out = Controls::default().evaluate(
+                &r,
+                &backwards.samples(Intent {
+                    forward: 1.0,
+                    turn: 0.0,
+                    fire: false,
+                }),
+            );
+            assert_eq!((out[first].drive, out[first].steer), (-1.0, 0.0));
+            assert_eq!(WiringAnalysis::usable_nose(&r, &rig, PI), PI);
+            assert_eq!(WiringAnalysis::usable_nose(&r, &rig, FRAC_PI_2), 0.0);
             let analysis = WiringAnalysis::new(&r, &rig);
             assert_eq!(analysis.weapons(), &[first + 1], "a zone is not a weapon");
             let mut ai = AiControls::new(analysis);

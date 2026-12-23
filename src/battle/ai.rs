@@ -99,10 +99,13 @@ pub(crate) fn update(
             let body = *robot.bodies.first()?;
             let pose = poses.get(body).ok()?;
             let nose = *facing_cache.entry(body).or_insert_with(|| {
-                robot
-                    .document
-                    .as_ref()
-                    .map_or(0.0, |document| combat_nose(document, &catalog))
+                let Some(document) = &robot.document else {
+                    return 0.0;
+                };
+                let nose = combat_nose(document, &catalog);
+                robot.rig.as_ref().map_or(nose, |rig| {
+                    ai_controls::WiringAnalysis::usable_nose(document, rig, nose)
+                })
             });
             let forward = pose.rotation * Quat::from_rotation_y(nose) * Vec3::NEG_Z;
             let health = robot
@@ -432,11 +435,12 @@ fn native_nose(bindings: &str, robot_name: &str) -> Option<f32> {
 
 /// A Python angle as the bindings write it: `math.pi`, `-math.pi / 2` or a number.
 fn radians(value: &str) -> Option<f32> {
+    let value = value.replace(' ', "");
     let (value, divisor) = match value.split_once('/') {
-        Some((value, divisor)) => (value, divisor.trim().parse::<f32>().ok()?),
-        None => (value, 1.0),
+        Some((value, divisor)) => (value, divisor.parse::<f32>().ok()?),
+        None => (value.as_str(), 1.0),
     };
-    let angle = match value.trim() {
+    let angle = match value {
         "math.pi" => PI,
         "-math.pi" => -PI,
         number => number.parse::<f32>().ok()?,
@@ -506,11 +510,12 @@ mod tests {
     }
     #[test]
     fn reads_original_combat_facing_without_running_python() {
-        let bindings = "# list.append( (\"Dummy\", \"Rammer\", {'nose': math.pi}) )\nlist.append( (\"BackSlash\", \"Flipper\", { 'nose' : math.pi, 'weapons': (16, 17) }) )\nlist.append( (\"Scout\", \"Flipper\", {}) )\nlist.append( (\"LugNut\", \"Rammer\", { 'nose' : -math.pi / 2, 'turnspeed' : 1.0 }) )\nlist.append( (\"Odd\", \"Rammer\", { 'nose' : side() }) )\nlist.append( (\"Number\", \"Rammer\", { 'nose': 1.5 }) )";
+        let bindings = "# list.append( (\"Dummy\", \"Rammer\", {'nose': math.pi}) )\nlist.append( (\"BackSlash\", \"Flipper\", { 'nose' : math.pi, 'weapons': (16, 17) }) )\nlist.append( (\"Scout\", \"Flipper\", {}) )\nlist.append( (\"LugNut\", \"Rammer\", { 'nose' : -math.pi / 2, 'turnspeed' : 1.0 }) )\nlist.append( (\"Odd\", \"Rammer\", { 'nose' : side() }) )\nlist.append( (\"Number\", \"Rammer\", { 'nose': 1.5 }) )\nlist.append( (\"Spaced\", \"Rammer\", { 'nose': - math.pi }) )";
         assert_eq!(native_nose(bindings, "backslash"), Some(-PI));
         assert_eq!(native_nose(bindings, "Scout"), Some(0.0));
         assert_eq!(native_nose(bindings, "LugNut"), Some(FRAC_PI_2));
         assert_eq!(native_nose(bindings, "Number"), Some(-1.5));
+        assert_eq!(native_nose(bindings, "Spaced"), Some(PI));
         assert_eq!(native_nose(bindings, "Odd"), Some(0.0));
         assert_eq!(native_nose(bindings, "Dummy"), None);
     }
