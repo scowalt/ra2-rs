@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Plays competition events end to end on the real UI against a throwaway copy of the game's
-# Teams folder, so the installed game is never written. Screenshots land in $1 (default logs/event).
+# Teams folder and a throwaway settings file, so the installed game is never written.
+# Screenshots land in $1 (default logs/event).
 #   RA2_GAME_DIR  installed game (default ../RobotArena2)
 #   RA2_BIN       executable to run (default target/debug/ra2-rs)
 set -euo pipefail
@@ -18,4 +19,5 @@ while IFS= read -r entry; do
     fi
 done < <(ls -A "$game")
 cd "$sandbox"
-RA2_EVENT_SHOTS=$shots "$bin" --event-check --game-dir "$sandbox"
+RA2_EVENT_SHOTS=$shots "$bin" --event-check --game-dir "$sandbox" \
+    --settings-file "$sandbox/settings.ron"
