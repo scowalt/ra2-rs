@@ -250,6 +250,55 @@ approach_test!(
     -1.
 );
 
+// Robots built sideways: the original scripts give them a nose of -90 degrees.
+approach_test!(lugnut_ai_front, "AI/Team9/Bot1.bot", "front", 0., 1.);
+approach_test!(lugnut_ai_left, "AI/Team9/Bot1.bot", "left", 1., 0.);
+approach_test!(lugnut_ai_right, "AI/Team9/Bot1.bot", "right", -1., 0.);
+approach_test!(lugnut_ai_behind, "AI/Team9/Bot1.bot", "behind", 0., -1.);
+approach_test!(tornado_ai_front, "AI/Team13/Bot1.bot", "front", 0., 1.);
+approach_test!(tornado_ai_left, "AI/Team13/Bot1.bot", "left", 1., 0.);
+approach_test!(tornado_ai_right, "AI/Team13/Bot1.bot", "right", -1., 0.);
+approach_test!(tornado_ai_behind, "AI/Team13/Bot1.bot", "behind", 0., -1.);
+
+/// Atom Smasher barely turns towards an opponent almost straight behind it, so
+/// its AI keeps deciding that it is stuck. It must still beat the count-out.
+#[test]
+#[ignore = "requires original robot and garage assets (RA2_GAME_DIR)"]
+fn a_stuck_ai_robot_is_not_counted_out() {
+    let Duel {
+        mut app, target, ..
+    } = duel("Teams/Team0/Bot4.bot", Vec2::new(0.28, -0.96));
+    let opponent = {
+        let mut session = app.world_mut().resource_mut::<Session>();
+        // battle::step eliminates a robot without a working control board.
+        let document = session.robots[1].document.clone();
+        let parts = document.as_ref().unwrap().components.len();
+        session.robots[0].document = document;
+        session.robots[0].damage.health.parts =
+            vec![arena_core::health::PartHealth::new(100., true); parts];
+        session.robots[0].bodies[0]
+    };
+    start_ai(&mut app);
+    app.add_systems(FixedUpdate, super::step.after(PhysicsSet::Writeback));
+    let second = crate::STEP.recip() as usize;
+    for tick in 0..60 * second {
+        // The opponent shuffles just enough to stay in the match.
+        let shift = Vec3::X * 0.3 * (tick / (4 * second) % 2) as f32;
+        app.world_mut()
+            .get_mut::<Transform>(opponent)
+            .unwrap()
+            .translation = target + shift;
+        app.update();
+        let session = app.world().resource::<Session>();
+        assert!(
+            !session.counted_out[1],
+            "counted out after {} s",
+            tick / second
+        );
+        assert_eq!(session.phase, Phase::Playing);
+    }
+}
+
 #[test]
 #[ignore = "requires original Scout, Sting Ray and garage assets (RA2_GAME_DIR)"]
 fn native_ai_robots_approach_and_contact_each_other() {
