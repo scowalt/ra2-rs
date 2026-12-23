@@ -145,6 +145,28 @@ fn motor(joint: &Joint, query: &mut Query<&mut ImpulseJoint>, speed: f32, force:
         data.set_motor_max_force(axis, force * joint.force_scale);
     }
 }
+/// Whether any part of the robot reaches into a zone, as the original's `ZoneEvent` reports
+/// it for every body. Only `Electricity` ignores all but the chassis.
+fn on_zone(
+    robot: &RobotInstance,
+    zones: &[Zone],
+    chassis_only: bool,
+    poses: &Query<&Transform>,
+) -> bool {
+    zones.iter().any(|zone| {
+        let probe = zone.probe();
+        robot
+            .bodies
+            .iter()
+            .zip(&robot.damage.bodies)
+            .take(if chassis_only { 1 } else { usize::MAX })
+            .any(|(entity, parts)| {
+                poses
+                    .get(*entity)
+                    .is_ok_and(|body| probe.touches_body(parts, body))
+            })
+    })
+}
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn tick(
     mut commands: Commands,
@@ -165,16 +187,6 @@ pub(crate) fn tick(
         return;
     }
     let dt = crate::STEP as f32;
-    let positions = session
-        .robots
-        .iter()
-        .filter_map(|r| {
-            r.bodies
-                .first()
-                .and_then(|e| poses.get(*e).ok())
-                .map(|p| (r.id, p.translation, r.running))
-        })
-        .collect::<Vec<_>>();
     let context = session.context;
     let mut sounds = vec![];
     let Session {
@@ -200,16 +212,17 @@ pub(crate) fn tick(
         }
     }
     for trap in hazards_runtime {
-        let members = positions
+        let chassis_only = trap.kind == Kind::Electricity;
+        let members = robots
             .iter()
-            .filter(|(_, p, running)| *running && trap.zones.iter().any(|z| z.contains(*p)))
-            .map(|(id, _, _)| *id)
+            .filter(|r| r.running && on_zone(r, &trap.zones, chassis_only, &poses))
+            .map(|r| r.id)
             .collect::<std::collections::BTreeSet<_>>();
         let occupied = !members.is_empty();
         let entering = occupied && !trap.occupied;
-        let button = positions
+        let button = robots
             .iter()
-            .any(|(_, p, r)| *r && trap.buttons.iter().any(|z| z.contains(*p)));
+            .any(|r| r.running && on_zone(r, &trap.buttons, false, &poses));
         let button_enter = button && !trap.button_occupied;
         trap.clock += dt;
         trap.phase_clock += dt;
@@ -652,6 +665,77 @@ mod tests {
             .damage
             .strikes
             .clone()
+    }
+
+    /// Who a trap notices with a robot whose parts reach 1 m along x from their body,
+    /// for a zone that ends at x = 5.
+    fn noticed(kind: Kind, bodies: &[f32]) -> (bool, Vec<u32>) {
+        let mut app = App::new();
+        app.add_systems(Update, tick);
+        let context = app.world_mut().spawn_empty().id();
+        let model = model();
+        let mut robot = RobotInstance::new(1, context, Default::default());
+        robot.running = true;
+        for &x in bodies {
+            let body = app.world_mut().spawn(Transform::from_xyz(x, 0., 0.)).id();
+            robot.bodies.push(body);
+            robot.damage.bodies.push(BodyParts {
+                solids: vec![Solid {
+                    component: 0,
+                    tool: false,
+                    profile: Default::default(),
+                    position: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    collider: Collider::cuboid(1., 0.25, 1.),
+                }],
+                ..Default::default()
+            });
+        }
+        let spec = Hazard {
+            key: "trap".into(),
+            kind,
+            joints: vec![],
+            zones: vec![],
+            buttons: vec![],
+            power: 0.,
+            delay: 0.,
+            speed: 0.,
+            location: Vec3::ZERO,
+            velocity: Vec3::Y,
+            ray_offset: 0.,
+        };
+        let zone = Zone::from_object(&model, "zone").unwrap();
+        let trap = Trap::new(
+            spec,
+            vec![],
+            vec![zone],
+            vec![],
+            Vec3::ZERO,
+            String::new(),
+            0,
+        );
+        app.insert_resource(Session {
+            robots: vec![robot],
+            hazards_runtime: vec![trap],
+            phase: Phase::Playing,
+            context,
+            ..Default::default()
+        });
+        app.update();
+        let trap = &app.world().resource::<Session>().hazards_runtime[0];
+        (trap.occupied, trap.zapping.clone())
+    }
+
+    #[test]
+    fn any_part_over_the_plate_sets_off_a_hazard_but_only_the_chassis_draws_electricity() {
+        let (edge, clear) = (5.9, 6.1);
+        for kind in [Kind::Spikes, Kind::Saw, Kind::Hammer, Kind::Flame] {
+            assert!(noticed(kind, &[edge]).0, "{kind:?} ignored the front");
+            assert!(noticed(kind, &[clear, edge]).0, "{kind:?} ignored a wheel");
+            assert!(!noticed(kind, &[clear]).0, "{kind:?} fired at nobody");
+        }
+        assert_eq!(noticed(Kind::Electricity, &[edge]).1, [1]);
+        assert!(noticed(Kind::Electricity, &[clear, edge]).1.is_empty());
     }
 
     #[test]

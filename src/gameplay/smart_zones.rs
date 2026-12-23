@@ -58,13 +58,13 @@ fn pose(t: &Transform) -> Pose {
     Pose::from_parts(t.translation, t.rotation)
 }
 /// One zone in the world. Its box rejects most shapes before the exact test.
-struct Probe<'a> {
+pub(crate) struct Probe<'a> {
     hull: &'a Collider,
     pose: Pose,
     bounds: parry::bounding_volume::Aabb,
 }
 impl<'a> Probe<'a> {
-    fn new(hull: &'a Collider, body: &Transform) -> Self {
+    pub fn new(hull: &'a Collider, body: &Transform) -> Self {
         let pose = pose(body);
         Self {
             hull,
@@ -83,6 +83,14 @@ impl<'a> Probe<'a> {
             )
             .is_ok_and(|hit| hit.intersecting)
     }
+    pub fn touches_body(&self, parts: &damage::BodyParts, body: &Transform) -> bool {
+        parts.solids.iter().any(|s| {
+            self.touches(
+                &s.collider,
+                pose(body) * Pose::from_parts(s.position, s.rotation),
+            )
+        })
+    }
     fn touches_robot(
         &self,
         robot: &RobotInstance,
@@ -93,14 +101,9 @@ impl<'a> Probe<'a> {
             .iter()
             .zip(&robot.damage.bodies)
             .any(|(entity, parts)| {
-                poses.get(*entity).is_ok_and(|body| {
-                    parts.solids.iter().any(|s| {
-                        self.touches(
-                            &s.collider,
-                            pose(body) * Pose::from_parts(s.position, s.rotation),
-                        )
-                    })
-                })
+                poses
+                    .get(*entity)
+                    .is_ok_and(|body| self.touches_body(parts, body))
             })
     }
 }
