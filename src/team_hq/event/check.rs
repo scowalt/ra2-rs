@@ -26,7 +26,6 @@ struct Capture(Handle<Image>);
 #[derive(Resource)]
 struct Scores {
     opponents: Vec<u32>,
-    best_rank: u32,
 }
 
 #[derive(Resource)]
@@ -157,7 +156,7 @@ fn shown(world: &World, name: &str) -> String {
     text
 }
 /// The AI scores in Teams.txt must be exactly what the finished events earned the AI teams, the
-/// whole bracket must be scored, and the ranks must follow the League tab's rule.
+/// whole bracket must be scored, and the rank must follow the League tab's rule.
 fn expect_scores(world: &mut World) {
     let run = world
         .resource::<Event>()
@@ -185,8 +184,8 @@ fn expect_scores(world: &mut World) {
     let s = season(world);
     assert_eq!(s.opponents, scores.opponents);
     let rank = 1 + s.opponents.iter().filter(|&&p| p > s.points).count() as u32;
-    scores.best_rank = scores.best_rank.min(rank);
-    assert_eq!((s.current_rank, s.best_rank), (rank, scores.best_rank));
+    assert_eq!(s.current_rank, rank);
+    assert_eq!(s.best_rank, 16, "no season is finished yet");
     world.insert_resource(scores);
 }
 /// The results window stands before the arena, with `prizes` prizes in it; every other page on black.
@@ -259,7 +258,6 @@ fn script() -> Vec<Step> {
         w.insert_resource(baseline);
         w.insert_resource(Scores {
             opponents: vec![0; 15],
-            best_rank: 16,
         });
         w.resource_mut::<Navigation>().page = Page::TeamSelect;
     }));
@@ -408,7 +406,8 @@ fn script() -> Vec<Step> {
         assert_eq!(s.opponents.iter().sum::<u32>(), 250);
         assert_eq!(s.fastest_win, fastest);
         assert!(s.prizes.is_empty());
-        assert_eq!(s.schedule, Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(s.schedule, Some((0..9).collect()));
+        assert_eq!(s.completed, [0]);
         assert_eq!(teams(w).records[0].robot_in_event(), None);
         let root = &w.resource::<Headquarters>().root;
         assert!(!root.join("Teams/Team0/Event.txt").exists());
@@ -464,7 +463,7 @@ fn script() -> Vec<Step> {
             s.prizes,
             [b"UI\\teamhq\\events\\trophies\\Masters Trophy.tga".to_vec()]
         );
-        assert_eq!(s.schedule, Some(vec![2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(s.completed, [0, 1]);
     }));
     s.extend(click("continue button"));
     s.push(on_page(Page::TeamHQ));
@@ -503,7 +502,7 @@ fn script() -> Vec<Step> {
         assert_eq!(s.points, 200);
         assert_eq!((s.total_events, s.wins, s.events_won), (3, 7, 2));
         assert_eq!(s.prizes.len(), 2);
-        assert_eq!(s.schedule, Some(vec![2, 3, 4, 6, 7, 8]));
+        assert_eq!(s.completed, [0, 1, 5]);
     }));
     s.extend(click("continue button"));
     s.push(on_page(Page::TeamHQ));
@@ -541,7 +540,7 @@ fn script() -> Vec<Step> {
             (4, 7, 1, 2)
         );
         assert_eq!(s.prizes.len(), 2);
-        assert_eq!(s.schedule, Some(vec![2, 3, 6, 7, 8]));
+        assert_eq!(s.completed, [0, 1, 5, 4]);
     }));
     s.extend(click("continue button"));
     s.push(on_page(Page::TeamHQ));
@@ -585,7 +584,7 @@ fn script() -> Vec<Step> {
             (s.total_events, s.wins, s.losses, s.events_won),
             (5, 7, 2, 2)
         );
-        assert_eq!(s.schedule, Some(vec![2, 6, 7, 8]));
+        assert_eq!(s.completed, [0, 1, 5, 4, 3]);
     }));
     s.extend(click("continue button"));
     s.push(on_page(Page::TeamHQ));
@@ -614,8 +613,233 @@ fn script() -> Vec<Step> {
         assert_eq!(s.after_match, Page::Exhibition);
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["events remaining"], "Events remaining: 4");
-        info!("PASS: competition events from the Events tab through bracket, matches, resume, forfeit, prizes and Teams.txt");
+    }));
+    s.extend(two_season_ends());
+    s.push(act(|w| {
+        info!("PASS: competition events from the Events tab through bracket, matches, resume, forfeit, prizes, two season ends and Teams.txt");
         w.write_message(AppExit::Success);
+    }));
+    s
+}
+
+/// Forfeits the next open event of the season up to its results window.
+fn forfeit_next_event() -> Vec<Step> {
+    let mut s = click("events button").to_vec();
+    s.push(act(|w| {
+        let season = season(w);
+        let open = season
+            .schedule
+            .unwrap()
+            .into_iter()
+            .find(|id| !season.completed.contains(id))
+            .expect("an open event");
+        press(w, &format!("event:{open}")).expect("the event's cell");
+    }));
+    s.push(act(|w| {
+        let window = w.query::<(Entity, &Window)>().single(w).unwrap().0;
+        w.write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Released,
+            window,
+        });
+    }));
+    s.push(Step::Wait(14));
+    s.extend(click("robot:0"));
+    s.extend(click("enter event button"));
+    s.push(on_page(Page::Event));
+    s.push(Step::Wait(8));
+    s.extend(click("forfeit button"));
+    s.extend(click("yes button"));
+    s.push(until("the results window", |w| {
+        w.resource::<Event>().finished.is_some()
+    }));
+    s.push(Step::Wait(8));
+    s
+}
+/// Leaves Team HQ, rewrites the scores in Teams.txt to steer the final place, and comes back.
+fn set_scores(points: u32, opponents: impl Fn(u32) -> u32 + Send + Sync + 'static) -> Vec<Step> {
+    let mut s = click("select team button").to_vec();
+    s.push(on_page(Page::TeamSelect));
+    s.push(act(move |w| {
+        w.resource_mut::<Navigation>().page = Page::Main;
+        let mut db = teams(w);
+        let mut season = db.records[0].season().unwrap();
+        season.points = points;
+        season.opponents = (0..15).map(&opponents).collect();
+        db.records[0].set_season(&season).unwrap();
+        let root = &w.resource::<Headquarters>().root;
+        std::fs::write(root.join("Teams/Teams.txt"), db.encode()).unwrap();
+    }));
+    s.push(Step::Wait(8));
+    s.extend(open_team_hq());
+    s.push(on_page(Page::TeamHQ));
+    s
+}
+fn open_team_hq() -> Vec<Step> {
+    let mut s = vec![act(|w| {
+        w.resource_mut::<Navigation>().page = Page::TeamSelect
+    })];
+    s.push(Step::Wait(8));
+    s.extend(click("team:0"));
+    s.extend(click("continue button"));
+    s
+}
+fn grid_names(world: &World) -> Vec<(String, String, String, bool)> {
+    let state = world.resource::<legacy_ui::State>();
+    let text = |cell: &legacy_ui::Cell, name: &str| {
+        let mut text = String::new();
+        let template = cell.template.clone().unwrap();
+        template.find(name).unwrap().visit(&mut |w| {
+            if w.kind == "Text" && text.is_empty() {
+                text = w.value("_Text").into();
+            }
+        });
+        text
+    };
+    state.cells["results grid"]
+        .iter()
+        .map(|cell| {
+            (
+                text(cell, "rank"),
+                text(cell, "league team name"),
+                text(cell, "points"),
+                cell.selected,
+            )
+        })
+        .collect()
+}
+
+/// Ends the first season in sixteenth place, after leaving and reopening Team HQ on the way, and
+/// the second one in first place.
+fn two_season_ends() -> Vec<Step> {
+    let mut s = vec![];
+    for _ in 0..3 {
+        s.extend(forfeit_next_event());
+        s.extend(click("continue button"));
+        s.push(on_page(Page::TeamHQ));
+        s.push(Step::Wait(8));
+    }
+    s.extend(set_scores(110, |i| 1000 + i));
+    s.extend(forfeit_next_event());
+    s.push(act(|w| {
+        let s = season(w);
+        assert_eq!((s.seasons_played, s.completed.len()), (0, 9));
+        assert_eq!(s.total_events, 9);
+    }));
+    s.extend(click("continue button"));
+    s.extend(look("24-season-results-last-place"));
+    s.push(act(|w| {
+        assert_eq!(page(w), Page::Event);
+        let rows = grid_names(w);
+        assert_eq!(rows.len(), 16);
+        let last = &rows[15];
+        assert_eq!(
+            (last.0.as_str(), last.1.as_str(), last.2.as_str(), last.3),
+            ("16", "The Rookies", "110", true)
+        );
+        assert_eq!(rows.iter().filter(|r| r.3).count(), 1);
+        let ui = w.resource::<legacy_ui::State>();
+        assert!(ui.values["message"].contains("16th"));
+    }));
+    for _ in 0..12 {
+        s.extend(click("Down"));
+    }
+    s.extend(look("25-season-results-scrolled"));
+    s.push(act(|w| {
+        let output = w.resource::<Output>();
+        let limit = output.scroll_limits["results grid"];
+        assert!(limit > 0);
+        assert_eq!(
+            w.resource::<legacy_ui::State>().scroll["results grid"],
+            limit
+        );
+        // The game is closed on the results: the season is still open on disk.
+        assert_eq!(season(w).seasons_played, 0);
+        w.insert_resource(Event::default());
+    }));
+    s.extend(open_team_hq());
+    s.push(on_page(Page::Event));
+    s.extend(look("26-season-results-reopened"));
+    s.push(act(|w| assert_eq!(grid_names(w).len(), 16)));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(look("27-second-season-schedule"));
+    s.push(act(|w| {
+        let s = season(w);
+        assert_eq!((s.seasons_played, s.best_rank, s.points), (1, 16, 0));
+        assert_eq!(s.opponents, [0; 15]);
+        assert_eq!(s.prizes.len(), 2);
+        let schedule = s.schedule.unwrap();
+        let unique: std::collections::BTreeSet<_> = schedule.iter().collect();
+        assert_eq!((schedule.len(), unique.len()), (9, 9));
+        assert!(schedule.iter().all(|&id| id < 25));
+        assert!(s.completed.is_empty());
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.values["schedule title"], "Event Schedule - Season 2");
+        assert_eq!(ui.values["events remaining"], "Events remaining: 9");
+        let cells: Vec<_> = ui.cells["event grid"]
+            .iter()
+            .map(|c| c.key.clone())
+            .collect();
+        let wanted: Vec<_> = schedule.iter().map(|id| format!("event:{id}")).collect();
+        assert_eq!(cells, wanted);
+    }));
+
+    for _ in 0..8 {
+        s.extend(forfeit_next_event());
+        s.extend(click("continue button"));
+        s.push(on_page(Page::TeamHQ));
+        s.push(Step::Wait(8));
+    }
+    s.extend(set_scores(5000, |i| i * 10));
+    s.extend(forfeit_next_event());
+    s.extend(click("continue button"));
+    s.extend(look("28-season-results-first-place"));
+    s.push(act(|w| {
+        let rows = grid_names(w);
+        assert_eq!((rows[0].0.as_str(), rows[0].3), ("1", true));
+        assert_eq!(
+            (rows[0].1.as_str(), rows[0].2.as_str()),
+            ("The Rookies", "5000")
+        );
+        let ui = w.resource::<legacy_ui::State>();
+        assert!(ui.values["message"].contains("First place"));
+    }));
+    s.extend(click("continue button"));
+    s.extend(look("29-golden-sawblade"));
+    s.push(act(|w| {
+        assert_eq!(page(w), Page::Event);
+        let root = w.resource::<legacy_ui::State>().root.clone().unwrap();
+        assert_eq!(root.name(), "golden saw window");
+        assert_eq!(season(w).seasons_played, 1);
+    }));
+    s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(click("history button"));
+    s.extend(look("30-history-golden-sawblade"));
+    s.push(act(|w| {
+        let s = season(w);
+        assert_eq!((s.seasons_played, s.best_rank, s.points), (2, 1, 0));
+        assert_eq!(s.total_events, 18);
+        assert_eq!(s.prizes.len(), 3);
+        assert_eq!(s.prizes[2], br"teamhq\golden_sawblade.tga");
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.values["best rank"], "1");
+        assert_eq!(ui.values["total seasons"], "3");
+        assert_eq!(
+            ui.cells["prizes grid"].last().unwrap().image,
+            "teamhq/golden_sawblade.tga"
+        );
+    }));
+    s.extend(click("league button"));
+    s.extend(look("31-semi-professional-league"));
+    s.push(act(|w| {
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(
+            ui.values["competition level"],
+            "SEMI-PROFESSIONAL LEAGUE STANDINGS"
+        );
+        assert_eq!(ui.values["season"], "Season 3");
     }));
     s
 }

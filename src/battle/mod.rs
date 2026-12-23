@@ -72,6 +72,7 @@ pub(crate) struct Session {
     pub revision: u64,
     pub score: [f32; 4],
     pub follow: crate::gameplay::camera::Rig,
+    pub cameras: arena_core::camera::Selector,
     pub presentation: crate::content::introduction::Timeline,
     pub intro_cue: usize,
     pub announcement: u64,
@@ -119,6 +120,7 @@ impl Default for Session {
             revision: 0,
             score: [0.; 4],
             follow: default(),
+            cameras: default(),
             presentation: default(),
             intro_cue: 0,
             announcement: 0,
@@ -510,6 +512,7 @@ pub(crate) fn lifecycle(
         match result {
             Ok(()) => {
                 s.follow = default();
+                s.cameras = arena_core::camera::Selector::new(s.arenas[s.arena].cameras.clone());
                 s.remaining = s.minutes as f32 * 60.;
                 s.announcement = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

@@ -345,15 +345,55 @@ impl Reader<'_> {
                 self.indices(color_count)?;
             }
         }
-        let mut faces = vec![];
         self.context = format!("mesh {name}: normals");
-        for (i, (mut triangle, material)) in indices.into_iter().enumerate() {
-            self.vector()?; // Exported face normals can disagree with the corner normals.
-            let mut normals = [
-                reflect(self.vector()?).normalize_or_zero(),
-                reflect(self.vector()?).normalize_or_zero(),
-                reflect(self.vector()?).normalize_or_zero(),
-            ];
+        let mut raw_normals = Vec::with_capacity(indices.len());
+        let (mut valid_faces, mut fn_id, mut fn_xzy, mut cn_id, mut cn_xzy) =
+            (0usize, 0., 0., 0., 0.);
+        for &(triangle, _) in &indices {
+            let face_normal = self.vector()?;
+            let corners = [self.vector()?, self.vector()?, self.vector()?];
+            let [a, b, c] = triangle.map(|j| reflect(vertices[j]));
+            let expected = -(b - a).cross(c - a).normalize_or_zero();
+            if expected.length_squared() > 0.5 {
+                valid_faces += 1;
+                let fn_unit = face_normal.normalize_or_zero();
+                fn_id += expected.dot(fn_unit);
+                fn_xzy += expected.dot(Vec3::new(fn_unit.x, fn_unit.z, fn_unit.y));
+                for n in corners {
+                    let u = n.normalize_or_zero();
+                    cn_id += expected.dot(u) / 3.;
+                    cn_xzy += expected.dot(Vec3::new(u.x, u.z, u.y)) / 3.;
+                }
+            }
+            raw_normals.push(corners);
+        }
+        // Some fan exporters leave face and vertex normals in 3ds Max Z-up (Y/Z
+        // swapped), and often negated relative to the face winding. Fix the
+        // basis before comparing against geometric winding and shading.
+        let swap_yz = valid_faces > 0
+            && fn_xzy > 0.9 * valid_faces as f32
+            && fn_xzy > fn_id.abs() + 0.05 * valid_faces as f32
+            && cn_xzy.abs() > cn_id.abs() + 0.05 * valid_faces as f32;
+        let negate_swapped = swap_yz && cn_xzy < 0.;
+        if swap_yz {
+            self.report.warnings.push(format!(
+                "Mesh {name}: converted Y/Z-swapped{} vertex normals",
+                if negate_swapped { " inverted" } else { "" }
+            ));
+        }
+        let mut faces = vec![];
+        for (i, ((mut triangle, material), corners)) in
+            indices.into_iter().zip(raw_normals).enumerate()
+        {
+            let mut normals = corners.map(|n| {
+                let n = if swap_yz {
+                    let s = Vec3::new(n.x, n.z, n.y);
+                    if negate_swapped { -s } else { s }
+                } else {
+                    n
+                };
+                reflect(n).normalize_or_zero()
+            });
             // Exporters differ even within one mesh. Compare in reflected space
             // and keep every per-corner attribute paired with its vertex.
             let [a, b, c] = triangle.map(|j| vertices[j]);
@@ -677,7 +717,16 @@ pub fn decode(bytes: &[u8]) -> Result<ImportedModel> {
     };
     let c = r.chunk(18)?;
     let count = r.count(12)?;
-    for _ in 0..count {
+    let allow_eof =
+        c.length == u32::MAX as usize || c.start.checked_add(c.length) == Some(bytes.len());
+    for i in 0..count {
+        if i > 0 && allow_eof && r.pos == bytes.len() {
+            r.report.warnings.push(format!(
+                "Object list declared {count} objects but ended at EOF after {i}"
+            ));
+            break;
+        }
+        r.context = format!("object {i}");
         r.object(&mut model)?;
     }
     r.finish(&c);
@@ -825,6 +874,139 @@ mod tests {
             assert_eq!(mesh.uv_channels[&2].faces[i], [1, 0, 2]);
             for (j, v) in face.vertices.iter().enumerate() {
                 assert!(face.normals[j].abs_diff_eq(reflect(corners[*v]).normalize(), 1e-6));
+            }
+        }
+    }
+
+    fn push_str(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&((s.len() + 1) as u32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+        out.push(0);
+    }
+
+    fn push_chunk(out: &mut Vec<u8>, id: u32, payload: &[u8]) {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+    }
+
+    fn gmi_with_object_list(
+        declared_count: u32,
+        declared_length: Option<u32>,
+        attachments: usize,
+        trailing: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GMI");
+        for w in [3u32, 1, 0, 0] {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        let mut scene = Vec::new();
+        push_str(&mut scene, "test");
+        scene.extend_from_slice(&[0u8; 24]);
+        push_chunk(&mut out, 1, &scene);
+        let mats = 0u32.to_le_bytes();
+        push_chunk(&mut out, 7, &mats);
+
+        let mut list = declared_count.to_le_bytes().to_vec();
+        for i in 0..attachments {
+            let mut att = Vec::new();
+            push_str(&mut att, &format!("Point{i:02}"));
+            let mut tm = Vec::new();
+            push_str(&mut tm, "tm");
+            for v in [1f32, 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.] {
+                tm.extend_from_slice(&v.to_le_bytes());
+            }
+            push_chunk(&mut att, 17, &tm);
+            push_str(&mut att, "Type = Attach\nID = 1");
+            push_chunk(&mut list, 21, &att);
+        }
+        list.extend_from_slice(trailing);
+        let len = declared_length.unwrap_or(list.len() as u32);
+        out.extend_from_slice(&18u32.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&list);
+        out
+    }
+
+    #[test]
+    fn object_list_ending_at_clean_eof_decodes_with_warning() {
+        for declared_length in [None, Some(u32::MAX)] {
+            let ok = decode(&gmi_with_object_list(3, declared_length, 1, &[])).unwrap();
+            assert_eq!(ok.model.attachments.len(), 1);
+            assert!(
+                ok.report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("declared 3 objects") && w.contains("after 1")),
+                "{:?}",
+                ok.report.warnings
+            );
+        }
+        // Truncated object list whose declared length extends past EOF must fail.
+        assert!(decode(&gmi_with_object_list(3, Some(9999), 1, &[])).is_err());
+        assert!(decode(&gmi_with_object_list(1, None, 0, &[])).is_err());
+        assert!(decode(&gmi_with_object_list(2, Some(u32::MAX), 1, &[21, 0])).is_err());
+    }
+
+    #[test]
+    fn yz_swapped_inverted_normals_are_converted_before_winding_check() {
+        // Two tilted triangles with distinct Y and Z face normals so Y/Z swap is unambiguous.
+        let pts = [
+            Vec3::new(0., 0., 0.),
+            Vec3::new(1., 0., 0.),
+            Vec3::new(0., 1., 0.2),
+            Vec3::new(0., 0.2, 1.),
+        ];
+        let tris = [[0usize, 1, 2], [0, 3, 1]];
+        let mut words = vec![16u32, 2, 0, 0, pts.len() as u32, tris.len() as u32, 0, 0, 0];
+        for v in pts {
+            words.extend(v.to_array().map(f32::to_bits));
+        }
+        for [a, b, c] in tris {
+            words.extend([a as u32, b as u32, c as u32, 0]);
+        }
+        words.push(0); // no additional UV channels
+        for [a, b, c] in tris {
+            let expected = -(pts[b] - pts[a]).cross(pts[c] - pts[a]).normalize();
+            let swapped_fn = Vec3::new(expected.x, expected.z, expected.y);
+            let swapped_inv_cn = -swapped_fn;
+            words.extend(swapped_fn.to_array().map(f32::to_bits));
+            for _ in 0..3 {
+                words.extend(swapped_inv_cn.to_array().map(f32::to_bits));
+            }
+        }
+        words.push(1);
+        words[2] = ((words.len() - 3) * 4) as u32;
+        let bytes = words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let mut reader = Reader {
+            bytes: &bytes,
+            pos: 0,
+            context: String::new(),
+            report: Default::default(),
+        };
+        let mesh = reader.mesh("armor".into(), None, Mat4::IDENTITY).unwrap();
+        assert!(
+            reader
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Y/Z-swapped inverted"))
+        );
+        for (i, face) in mesh.faces.iter().enumerate() {
+            assert_eq!(face.vertices, tris[i]);
+            let [a, b, c] = tris[i].map(|j| pts[j]);
+            let expected = reflect(-(b - a).cross(c - a)).normalize();
+            for n in face.normals {
+                assert!(
+                    n.abs_diff_eq(expected, 1e-5),
+                    "got {n:?}, want {expected:?}"
+                );
             }
         }
     }

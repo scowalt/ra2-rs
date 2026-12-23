@@ -4,6 +4,7 @@ mod bracket;
 pub(crate) mod check;
 mod flow;
 mod run;
+mod season_end;
 mod settle;
 mod showcase;
 pub(super) mod spec;
@@ -15,7 +16,7 @@ use bevy::prelude::*;
 
 pub(super) use flow::{Event, active_run, enter, open_cell};
 pub(super) use run::EventRun;
-pub(super) use settle::{Availability, calendar, league_rank};
+pub(super) use settle::{Availability, calendar};
 pub(super) use spec::EventSpec;
 
 pub(super) struct EventPlugin;

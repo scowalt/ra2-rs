@@ -679,7 +679,7 @@ fn poll(
     keys: Res<ButtonInput<KeyCode>>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
 ) {
-    if s.network && keys.just_pressed(KeyCode::F4) {
+    if s.network && keys.just_pressed(KeyCode::F8) {
         net.diagnostics = !net.diagnostics;
     }
     if !options.multiplayer_check && nav.page == Page::Multiplayer && net.service.is_none() {

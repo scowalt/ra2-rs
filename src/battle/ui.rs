@@ -269,16 +269,16 @@ pub(crate) fn bind(
         "time".into(),
         format!("{}:{:02}", seconds / 60, seconds % 60),
     );
+    let camera = super::camera::label(&s);
+    let watched = s
+        .robot(s.watched)
+        .filter(|_| s.local_slot.is_none() && !matches!(s.phase, Phase::Introduction(_)))
+        .and_then(|r| r.document.as_ref());
     state.values.insert(
         "camera textbox".into(),
-        if matches!(s.phase, Phase::Introduction(_)) {
-            "Arena Introduction".into()
-        } else if s.local_slot.is_none()
-            && let Some(robot) = s.robot(s.watched).and_then(|r| r.document.as_ref())
-        {
-            format!("Watching {} - {}", robot.name, s.follow.mode.label())
-        } else {
-            s.follow.mode.label().into()
+        match watched {
+            Some(robot) => format!("Watching {} - {camera}", robot.name),
+            None => camera.into(),
         },
     );
     // Spectators pick a robot on its card. With Damage Messages off, only the name is left of it.

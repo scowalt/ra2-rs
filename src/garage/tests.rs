@@ -2410,3 +2410,494 @@ fn community_robot_drives_and_spins_in_garage() {
         "robot tipped: {tilt:.1} deg, {rise:.3} m"
     );
 }
+
+#[test]
+fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
+    use arena_core::{
+        Attachment, Body, CollisionGeometry, Face, JointKind, Material, Model, ModelJoint, Object,
+        robot::{ControlBinding, Controller, MountPlacement, RobotComponent},
+    };
+    use ra2_formats::components::ComponentDefinition;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let box_model = |name: &str, half: Vec3, center: Vec3, mass: f32| -> Model {
+        let [hx, hy, hz] = half.to_array();
+        let vertices = [
+            [-hx, -hy, -hz],
+            [hx, -hy, -hz],
+            [hx, hy, -hz],
+            [-hx, hy, -hz],
+            [-hx, -hy, hz],
+            [hx, -hy, hz],
+            [hx, hy, hz],
+            [-hx, hy, hz],
+        ]
+        .into_iter()
+        .map(|p| Vec3::from_array(p) + center)
+        .collect();
+        let faces = [
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 6, 5],
+            [4, 7, 6],
+            [0, 4, 5],
+            [0, 5, 1],
+            [3, 2, 6],
+            [3, 6, 7],
+            [1, 5, 6],
+            [1, 6, 2],
+            [0, 3, 7],
+            [0, 7, 4],
+        ]
+        .into_iter()
+        .map(|v| Face {
+            vertices: v,
+            material: 0,
+            uv: [[0.; 2]; 3],
+            normals: [Vec3::Y; 3],
+        })
+        .collect();
+        Model {
+            materials: BTreeMap::from([(
+                0,
+                Material {
+                    name: "metal".into(),
+                    color: [0.5; 3],
+                    alpha: 1.0,
+                    two_sided: false,
+                    texture: None,
+                    opacity_texture: None,
+                    submaterials: BTreeMap::new(),
+                },
+            )]),
+            objects: vec![Object {
+                name: name.into(),
+                visible: true,
+                parent: None,
+                transform: Mat4::IDENTITY,
+                vertices,
+                faces,
+                material: 0,
+                uv_channels: BTreeMap::new(),
+            }],
+            bodies: vec![Body {
+                name: name.into(),
+                transform: Mat4::IDENTITY,
+                mass,
+                restitution: 0.0,
+                friction: 0.5,
+                geometry: CollisionGeometry::Convex,
+                proxy: name.into(),
+                display_proxy: String::new(),
+                use_display_proxy: false,
+                disabled: false,
+                initially_sleeping: false,
+                children: vec![],
+            }],
+            attachments: vec![Attachment {
+                name: "Point01".into(),
+                transform: Mat4::IDENTITY,
+                properties: BTreeMap::from([("id".into(), "1".into())]),
+            }],
+            joints: vec![],
+        }
+    };
+
+    let mut servo = box_model("base", Vec3::splat(0.1), Vec3::ZERO, 2.0);
+    let arm_obj = box_model(
+        "axle",
+        Vec3::new(0.15, 0.2, 0.7),
+        Vec3::new(0., 0., -0.5),
+        120.0,
+    );
+    servo.objects.push(arm_obj.objects[0].clone());
+    servo.bodies.push(arm_obj.bodies[0].clone());
+    servo.joints.push(ModelJoint {
+        name: "Hinge01".into(),
+        bodies: ["base".into(), "axle".into()],
+        pivot: Vec3::ZERO,
+        axis: Vec3::NEG_X,
+        kind: JointKind::Hinge {
+            limited: true,
+            friction: 0.0,
+            limits: [-0.6, 0.6],
+        },
+    });
+
+    let mut chassis = box_model(
+        "chassis",
+        Vec3::new(0.9, 0.25, 0.9),
+        Vec3::new(0., 0.25, 0.),
+        350.0,
+    );
+    chassis.bodies.clear();
+    let board = box_model("board", Vec3::splat(0.05), Vec3::ZERO, 1.0);
+    let battery = box_model("battery", Vec3::splat(0.05), Vec3::ZERO, 5.0);
+
+    let mut catalog = crate::editor::catalog::Catalog::default();
+    for (key, def, model) in [
+        (
+            "components/crusher.txt",
+            "base = ServoMotor\nmaster = base\npower = 2 600\nelecmaxinoutrate = -25\nhitpoints = 10000\n",
+            servo,
+        ),
+        (
+            "components/board.txt",
+            "base = ControlBoard\nhitpoints = 10000\n",
+            board,
+        ),
+        (
+            "components/battery.txt",
+            "base = Battery\nelectotal = 100000\nelecmaxinoutrate = 10000\nhitpoints = 10000\n",
+            battery,
+        ),
+    ] {
+        catalog.components.insert(
+            key.into(),
+            crate::editor::catalog::ComponentAsset {
+                key: key.into(),
+                reference: key.into(),
+                definition: ComponentDefinition::parse(def),
+                model: Arc::new(model),
+                source: std::path::PathBuf::from(key),
+                preview: String::new(),
+            },
+        );
+    }
+
+    let mut robot = arena_core::editor::Workshop::new().robot;
+    robot.name = "HeavyCrusher".into();
+    robot.chassis.model = Some(chassis);
+    robot.chassis.surface_density = 40.0;
+    robot.components = vec![
+        RobotComponent {
+            parent: None,
+            parent_mount: 0,
+            own_mount: 0,
+            mounting: MountPlacement::default(),
+            class: "Chassis".into(),
+            definition: String::new(),
+            settings: BTreeMap::new(),
+        },
+        RobotComponent {
+            parent: Some(0),
+            parent_mount: 0,
+            own_mount: 1,
+            mounting: MountPlacement {
+                position: Vec3::new(0., 1.15, -0.3),
+                ..MountPlacement::default()
+            },
+            class: "ServoMotor".into(),
+            definition: "Components\\crusher.txt".into(),
+            settings: BTreeMap::new(),
+        },
+        RobotComponent {
+            parent: Some(0),
+            parent_mount: 0,
+            own_mount: 1,
+            mounting: MountPlacement {
+                position: Vec3::new(0., 0.2, 0.2),
+                ..MountPlacement::default()
+            },
+            class: "ControlBoard".into(),
+            definition: "Components\\board.txt".into(),
+            settings: BTreeMap::new(),
+        },
+        RobotComponent {
+            parent: Some(0),
+            parent_mount: 0,
+            own_mount: 1,
+            mounting: MountPlacement {
+                position: Vec3::new(0., 0.2, -0.2),
+                ..MountPlacement::default()
+            },
+            class: "Battery".into(),
+            definition: "Components\\battery.txt".into(),
+            settings: BTreeMap::new(),
+        },
+    ];
+    robot.controllers = vec![Controller {
+        name: "Crush".into(),
+        position: [0, 0],
+        kind: 1,
+        keys: vec![vec![0, 0, 45, 0], vec![0, 0, 44, 0]],
+    }];
+    robot.bindings = vec![
+        ControlBinding {
+            component: 1,
+            action: "Spin Clockwise".into(),
+            controller: [0, 0],
+            key: 0,
+        },
+        ControlBinding {
+            component: 1,
+            action: "Spin Counter-clockwise".into(),
+            controller: [0, 0],
+            key: 1,
+        },
+    ];
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin));
+    app.insert_resource(Time::<Fixed>::from_seconds(crate::STEP))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            crate::STEP,
+        )))
+        .insert_resource(TimestepMode::Fixed {
+            dt: crate::STEP as f32,
+            substeps: 1,
+        })
+        .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule());
+    let mut editor = Editor {
+        mode: Mode::Test,
+        ..Default::default()
+    };
+    editor.document.load(robot.clone());
+    app.insert_resource(editor)
+        .insert_resource(Navigation {
+            page: Page::Workshop,
+            back: Page::Main,
+        })
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .insert_resource(catalog);
+    let context = app
+        .world_mut()
+        .spawn((
+            GarageContext,
+            RapierContextSimulation::default(),
+            RapierConfiguration::new(1.0),
+        ))
+        .id();
+    app.world_mut().spawn((
+        RigidBody::Fixed,
+        Collider::cuboid(20., 0.5, 20.),
+        Transform::from_xyz(0., -0.5, 0.),
+        CollisionGroups::new(Group::GROUP_1, Group::ALL),
+        RapierContextEntityLink(context),
+    ));
+    let camera = app.world_mut().spawn_empty().id();
+    app.insert_resource(Garage {
+        instance: RobotInstance {
+            active: true,
+            running: true,
+            placement: Some(Transform::IDENTITY),
+            ..RobotInstance::new(0, context, crate::config::GarageConfig::default())
+        },
+        camera,
+        target: default(),
+        obstacles: vec![],
+        environment: vec![],
+        reset: false,
+        obstacle: 0,
+        loaded_obstacle: 0,
+        yaw: 0.,
+        pitch: 0.,
+        distance: 4.,
+        hud_time: 0.,
+    });
+    app.add_systems(
+        Startup,
+        |mut commands: Commands,
+         mut garage: ResMut<Garage>,
+         editor: Res<Editor>,
+         catalog: Res<crate::editor::catalog::Catalog>,
+         mut meshes: ResMut<Assets<Mesh>>,
+         mut materials: ResMut<Assets<StandardMaterial>>,
+         mut images: ResMut<Assets<Image>>| {
+            spawn::robot(
+                &mut commands,
+                &mut garage,
+                &editor.document.robot,
+                &catalog,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+            )
+            .unwrap();
+        },
+    )
+    .add_systems(
+        FixedUpdate,
+        (drive::motors, damage::capture, tyres::contacts)
+            .chain()
+            .before(PhysicsSet::SyncBackend),
+    );
+
+    let measure = |app: &mut App| -> f32 {
+        let mut q = app.world_mut().query::<(&drive::Motor, &ImpulseJoint)>();
+        let data = *q.iter(app.world()).next().unwrap().1.data.as_ref();
+        let g = app.world().resource::<Garage>();
+        let j = &g.rig.as_ref().unwrap().joints[0];
+        let p = app.world().get::<Transform>(g.bodies[j.parent]).unwrap();
+        let c = app.world().get::<Transform>(g.bodies[j.child]).unwrap();
+        drive::joint_position(p, c, &data, false)
+    };
+
+    for _ in 0..120 {
+        app.update();
+    }
+    let settled = measure(&mut app);
+    assert!(
+        settled.abs() < 0.15,
+        "heavy servo arm sagged under gravity: {settled:.3} rad"
+    );
+    for _ in 0..120 {
+        press_native_keys(&mut app, &robot, &[45]);
+        app.update();
+    }
+    let positive = measure(&mut app);
+    assert!(
+        positive > 0.4,
+        "heavy servo arm did not reach positive limit: {positive:.3} rad"
+    );
+    for _ in 0..180 {
+        press_native_keys(&mut app, &robot, &[44]);
+        app.update();
+    }
+    let negative = measure(&mut app);
+    assert!(
+        negative < -0.4,
+        "heavy servo arm did not reach negative limit: {negative:.3} rad"
+    );
+}
+
+#[test]
+#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
+fn community_robot_drives_and_actuates_weapons_in_garage() {
+    let path =
+        std::env::var("RA2_COMMUNITY_BOT").unwrap_or_else(|_| "Robot Designs/Razer.bot".into());
+    let (mut app, robot) = native_garage(&path);
+    for _ in 0..240 {
+        app.update();
+    }
+    let body = app.world().resource::<Garage>().bodies[0];
+    let start = *app.world().get::<Transform>(body).unwrap();
+    let rest_up = start.rotation.inverse() * Vec3::Y;
+    let rig = app.world().resource::<Garage>().rig.clone().unwrap();
+    let mut stick = crate::touch::DriveMap::new(&robot, &rig).expect("no drive stick");
+    let mut steer = arena_input::Steer::default();
+    let want = (start.rotation * Vec3::NEG_Z).xz().normalize();
+    let mut tilt = 0_f32;
+    for _ in 0..240 {
+        let nose = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+        let levels = stick.drive_levels(nose.to_array(), want.to_array(), &mut steer);
+        apply_key_levels(&mut app, &robot, |code| {
+            levels
+                .iter()
+                .filter(|(k, _)| *k == code)
+                .map(|(_, v)| *v)
+                .fold(0., f32::max)
+        });
+        app.update();
+        let t = app.world().get::<Transform>(body).unwrap();
+        tilt = tilt.max(
+            (t.rotation.inverse() * Vec3::Y)
+                .angle_between(rest_up)
+                .to_degrees(),
+        );
+    }
+    let driven = (app.world().get::<Transform>(body).unwrap().translation - start.translation)
+        .xz()
+        .dot(want);
+    assert!(driven > 1.5, "robot did not drive forward: {driven:.3} m");
+    assert!(tilt < 5., "robot tipped while driving: {tilt:.1} deg");
+
+    let measure = |app: &mut App, joint_index: usize| -> f32 {
+        let mut q = app.world_mut().query::<(&drive::Motor, &ImpulseJoint)>();
+        let data = *q
+            .iter(app.world())
+            .find(|(m, _)| m.0 == joint_index)
+            .unwrap()
+            .1
+            .data
+            .as_ref();
+        let g = app.world().resource::<Garage>();
+        let j = &g.rig.as_ref().unwrap().joints[joint_index];
+        let p = app.world().get::<Transform>(g.bodies[j.parent]).unwrap();
+        let c = app.world().get::<Transform>(g.bodies[j.child]).unwrap();
+        drive::joint_position(p, c, &data, false)
+    };
+
+    let keys_for = |component: usize| -> Vec<i32> {
+        let mut out = vec![];
+        for b in robot.bindings.iter().filter(|b| b.component == component) {
+            if let Some(code) = robot
+                .controllers
+                .iter()
+                .find(|c| c.position == b.controller)
+                .and_then(|c| c.keys.get(b.key))
+                .and_then(|k| k.get(k.len().saturating_sub(2)).copied())
+                && !out.contains(&code)
+            {
+                out.push(code);
+            }
+        }
+        out
+    };
+
+    if let Some(servo) = rig
+        .joints
+        .iter()
+        .position(|j| j.kind == ActuatorKind::Servo)
+    {
+        let rest_servo = measure(&mut app, servo);
+        assert!(
+            rest_servo.abs() < 0.15,
+            "servo weapon sagged before actuation: {rest_servo:.3} rad"
+        );
+        let keys = keys_for(rig.joints[servo].component);
+        assert!(keys.len() >= 2, "servo weapon needs two direction bindings");
+        for _ in 0..180 {
+            press_native_keys(&mut app, &robot, &[keys[0]]);
+            app.update();
+        }
+        let first = measure(&mut app, servo);
+        for _ in 0..180 {
+            press_native_keys(&mut app, &robot, &[keys[1]]);
+            app.update();
+        }
+        let second = measure(&mut app, servo);
+        assert!(
+            (first - second).abs() > 0.7,
+            "servo weapon arc too small: first={first:.3}, second={second:.3}"
+        );
+    }
+
+    let bursts: Vec<_> = rig
+        .joints
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.kind == ActuatorKind::Burst)
+        .map(|(i, _)| i)
+        .collect();
+    if !bursts.is_empty() {
+        let burst_keys: Vec<i32> = bursts
+            .iter()
+            .flat_map(|&ji| keys_for(rig.joints[ji].component))
+            .collect();
+        assert!(!burst_keys.is_empty(), "burst joints have no bound keys");
+        let mut peaks = vec![0_f32; bursts.len()];
+        for f in 0..180 {
+            press_native_keys(&mut app, &robot, if f < 20 { &burst_keys } else { &[] });
+            app.update();
+            for (k, &ji) in bursts.iter().enumerate() {
+                peaks[k] = peaks[k].max(measure(&mut app, ji).abs());
+            }
+        }
+        for (k, &ji) in bursts.iter().enumerate() {
+            assert!(
+                peaks[k] > 1.0,
+                "burst joint {ji} did not fire: peak {:.3} rad",
+                peaks[k]
+            );
+            let final_angle = measure(&mut app, ji);
+            assert!(
+                final_angle.abs() < 0.1,
+                "burst joint {ji} did not return: {final_angle:.3} rad"
+            );
+        }
+    }
+}
