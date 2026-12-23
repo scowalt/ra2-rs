@@ -164,15 +164,24 @@ pub(crate) fn contacts(
             continue;
         }
         let count = patches.len() as f32;
-
-        let driven = garage.rig.as_ref().map_or(1, |r| {
-            r.joints
-                .iter()
-                .filter(|j| {
-                    j.kind == ActuatorKind::Spin && !garage.damage.bodies[j.child].wheels.is_empty()
-                })
-                .count()
-        }) as f32;
+        // Wheels turned by a motor that a control reaches. The others are idlers:
+        // they carry weight and resist sliding, but neither pull nor brake.
+        let powered: BTreeSet<Entity> = garage
+            .rig
+            .iter()
+            .flat_map(|r| &r.joints)
+            .filter(|j| {
+                j.kind == ActuatorKind::Spin
+                    && !garage.damage.bodies[j.child].wheels.is_empty()
+                    && garage
+                        .document
+                        .as_ref()
+                        .is_none_or(|d| d.wired(j.component))
+            })
+            .map(|j| garage.bodies[j.child])
+            .collect();
+        let driven = powered.len() as f32;
+        let pulling = patches.keys().filter(|p| powered.contains(&p.0)).count() as f32;
         let connected = garage.damage.connected_properties();
         let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
         let mut grounded = BTreeSet::new();
@@ -209,8 +218,12 @@ pub(crate) fn contacts(
             });
             let mut point = patch.point / patch.samples;
             let up = patch.normal.normalize_or_zero();
+            // Native 4856f0 gives each driven wheel its full thrust, however many
+            // idlers the robot has, so idlers must not dilute the traction budget.
+            let idler = !powered.contains(&entity);
+            let share = if idler { count } else { pulling };
             let load = configuration.gravity.length() * crate::STEP as f32
-                / (connected.effective_inv_mass.x * count).max(0.00001);
+                / (connected.effective_inv_mass.x * share).max(0.00001);
             let axle = drive.map_or_else(
                 || (pose.rotation * tread.axle).normalize_or_zero(),
                 |(data, _, parent, _)| parent.rotation * data.local_basis1() * Vec3::X,
@@ -294,14 +307,21 @@ pub(crate) fn contacts(
                 let inv = inverse(&connected, point, forward) * count
                     + other_motion.map_or(0., |(_, p)| inverse(p, point, forward));
                 let limit = (tread.grip * load).min(if motor.max_force > 0. {
-                    motor.max_force / radius * crate::STEP as f32 * driven / count
+                    motor.max_force / radius * crate::STEP as f32 * driven / share
                 } else {
                     tread.grip * load
                 });
                 // Solver adaptation: RPM sets the surface-speed goal; force and
                 // resource budgets still cap traction. Zero input keeps passive
                 // rolling drag instead of disabling ground resistance entirely.
-                let response = if motor.max_force > 0. { 8. } else { 4. };
+                // Idlers use the original's rolling resistance (6f3de8).
+                let response = if idler {
+                    0.5
+                } else if motor.max_force > 0. {
+                    8.
+                } else {
+                    4.
+                };
                 if inv > 0. {
                     impulse += forward
                         * ((target - relative.dot(forward))

@@ -2834,6 +2834,12 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
         .dot(want);
     assert!(driven > 1.5, "robot did not drive forward: {driven:.3} m");
     assert!(tilt < 5., "robot tipped while driving: {tilt:.1} deg");
+    let (speed, turn) = key_handling(&robot, stick.codes());
+    assert!(speed > 4., "robot is slow under held keys: {speed:.2} m/s");
+    assert!(
+        turn > 60.,
+        "robot barely turns under held keys: {turn:.0} deg"
+    );
 
     let measure = |app: &mut App, joint_index: usize| -> f32 {
         let mut q = app.world_mut().query::<(&drive::Motor, &ImpulseJoint)>();
@@ -2930,4 +2936,49 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
             );
         }
     }
+}
+
+/// The top speed and the largest turn, in degrees, that holding one key for 1.5 s
+/// gives. No steering assistance, so a robot that can't be steered by hand shows.
+fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) -> (f32, f32) {
+    let (mut speed, mut turn) = (0_f32, 0_f32);
+    for key in keys {
+        let mut app = garage_with(robot.clone());
+        for _ in 0..240 {
+            app.update();
+        }
+        let body = app.world().resource::<Garage>().bodies[0];
+        press_native_keys(&mut app, robot, &[key]);
+        let nose =
+            |app: &App| (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+        let (mut last, mut yaw) = (nose(&app), 0_f32);
+        for _ in 0..180 {
+            app.update();
+            let now = nose(&app);
+            yaw += last.angle_to(now);
+            last = now;
+            let v = app.world().get::<Velocity>(body).unwrap().linear.xz();
+            speed = speed.max(v.length());
+        }
+        turn = turn.max(yaw.abs().to_degrees());
+    }
+    (speed, turn)
+}
+
+#[test]
+#[ignore = "requires native C.R.U.S.H.; a drive motor without a control must not brake"]
+fn unwired_drive_motors_roll_freely() {
+    let wired = crate::test_assets::robot("Teams/Team0/Bot0.bot");
+    let mut idling = wired.clone();
+    // Its A and D keys use motors 3 and 4 only.
+    idling.bindings.retain(|b| ![1, 2].contains(&b.component));
+    let (full, _) = key_handling(&wired, [17]);
+    let (half, _) = key_handling(&idling, [17]);
+    let (_, turn) = key_handling(&idling, [30]);
+    println!("IDLERS speed {half:.2} of {full:.2} m/s, turn {turn:.0} deg");
+    assert!(
+        half > 0.8 * full,
+        "idle wheels brake: {half:.2} of {full:.2} m/s"
+    );
+    assert!(turn > 100., "idle wheels stall the turn: {turn:.0} deg");
 }
