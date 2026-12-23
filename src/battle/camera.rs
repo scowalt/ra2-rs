@@ -258,6 +258,7 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
             .init_resource::<Time>()
+            .init_resource::<crate::multiplayer::Multiplayer>()
             .add_message::<bevy::input::mouse::MouseWheel>()
             .add_systems(Update, update);
             Self { app, camera, body }
@@ -323,6 +324,31 @@ mod tests {
         assert_eq!(m.pose().translation, Vec3::new(0., 0.45, 0.));
         assert!(m.pose().forward().abs_diff_eq(Vec3::Z, 1e-5));
         assert!((m.fov() - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn watch_camera_turns_to_the_robot_a_spectator_picks() {
+        let mut m = Match::new();
+        let world = m.app.world_mut();
+        let body = world
+            .spawn((
+                RobotBody,
+                Transform::from_xyz(0., 0., 10.),
+                Velocity::zero(),
+            ))
+            .id();
+        let mut robot = RobotInstance::new(2, Entity::PLACEHOLDER, default());
+        robot.bodies.push(body);
+        let mut session = world.resource_mut::<Session>();
+        session.robots.push(robot);
+        session.local_slot = None;
+        m.press(KeyCode::F4);
+        assert!(m.pose().forward().abs_diff_eq(Vec3::X, 1e-5));
+        assert_eq!(m.press(KeyCode::ArrowRight), "Pole");
+        assert!(m.pose().forward().abs_diff_eq(Vec3::Z, 1e-5));
+        m.app.world_mut().resource_mut::<Session>().watch(0);
+        m.app.update();
+        assert!(m.pose().forward().abs_diff_eq(Vec3::X, 1e-5));
     }
 
     #[test]
