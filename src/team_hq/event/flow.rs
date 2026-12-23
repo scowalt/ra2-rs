@@ -48,6 +48,8 @@ pub struct Event {
     pub help: bool,
     pub message: Option<String>,
     pub revision: u64,
+    /// The round the announcer has already opened since the bracket was entered.
+    announced: Option<usize>,
     exhibition: Option<Exhibition>,
 }
 impl Event {
@@ -69,6 +71,16 @@ impl Event {
     }
     pub fn touch(&mut self) {
         self.revision += 1;
+    }
+    /// Lines for the bracket page, once per round: a replayed draw or a look at Options adds none.
+    pub fn announce(&mut self) -> Vec<String> {
+        let Some(run) = self.run.as_ref().filter(|run| !run.finished()) else {
+            return vec![];
+        };
+        if self.announced.replace(run.rounds_won()) == Some(run.rounds_won()) {
+            return vec![];
+        }
+        run.announcement()
     }
 }
 
@@ -642,6 +654,35 @@ pub(super) mod tests {
                 assert_eq!(season.events_won, u32::from(wins == rounds));
             }
         }
+    }
+
+    #[test]
+    fn each_round_is_announced_once_when_its_bracket_appears() {
+        let sandbox = Sandbox::new("announce");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        assert_eq!(event.announce(), ["Event_Round1", "Event_HeadToRound2"]);
+        assert!(event.announce().is_empty());
+
+        let run = event.run.as_mut().unwrap();
+        run.begin_match().unwrap();
+        run.finish_match(MatchResult::Draw);
+        assert!(event.announce().is_empty());
+
+        play_round(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(event.announce(), ["Event_Round2", "Event_HeadToRound3"]);
+        play_round(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(event.announce(), ["Event_Round3", "Event_HeadToFinal"]);
+
+        let mut resumed = Event::default();
+        resumed.show(0, hq.active_event(0).unwrap());
+        assert_eq!(resumed.announce(), ["Event_Round3", "Event_HeadToFinal"]);
+
+        play_round(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(event.announce(), ["Event_Round4"]);
+        play_round(&mut hq, &data, &mut event).unwrap();
+        assert!(event.announce().is_empty());
     }
 
     #[test]

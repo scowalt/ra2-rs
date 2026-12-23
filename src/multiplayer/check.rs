@@ -1044,6 +1044,7 @@ fn inspect(world: &mut World) {
                 .press(KeyCode::KeyW);
             world.resource_mut::<Multiplayer>().diagnostics = true;
             shot(world, &h, "client-battle");
+            tap(world, KeyCode::F1, None);
             h.stage = 13;
         }
         13 => {
@@ -1051,6 +1052,12 @@ fn inspect(world: &mut World) {
             assert!(
                 stats.steps > 20 && stats.pending > 0,
                 "Client did not predict unacknowledged inputs"
+            );
+            assert!(
+                world
+                    .resource::<crate::controls_reminder::ControlsReminder>()
+                    .is_open(),
+                "F1 did not open the controls reminder over a network match"
             );
             let e = world.resource::<battle::Session>().robots[1].bodies[0];
             assert!(

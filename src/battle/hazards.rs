@@ -3,6 +3,7 @@ use super::arena::{Joint, Zone};
 use super::*;
 use crate::content::arenas::Hazard;
 pub(crate) use crate::content::arenas::HazardKind as Kind;
+use arena_core::commentary::Moment;
 use bevy::asset::RenderAssetUsages;
 #[derive(Component)]
 pub(crate) struct HazardVisual;
@@ -233,6 +234,7 @@ pub(crate) fn tick(
         robots,
         hazards_runtime,
         arena_state,
+        commentary,
         ..
     } = &mut *session;
     for spring in &arena_state.springs {
@@ -384,6 +386,7 @@ pub(crate) fn tick(
                 if entering && trap.phase == 0 {
                     trap.phase = 1;
                     sounds.push(("Sounds/hzd_trapdoor.wav".into(), trap.sound_position));
+                    commentary.commentator.notice(Moment::FallingBlocks);
                     for &(e, group) in &arena_state.debris {
                         if group == trap.index {
                             commands.entity(e).insert(RigidBody::Dynamic);
@@ -416,6 +419,7 @@ pub(crate) fn tick(
                         trap.spec.velocity.length() * trap.clock.min(1.),
                     ) {
                         robots[robot].damage.pending.push((part, 25., point));
+                        commentary.commentator.notice(Moment::Burned);
                     }
                 }
             }
@@ -440,6 +444,7 @@ pub(crate) fn tick(
                             && let Ok(p) = poses.get(body)
                         {
                             r.damage.pending.push((0, 25., p.translation));
+                            commentary.commentator.notice(Moment::Shocked);
                             if members.contains(&r.id)
                                 && let Ok(mut impulse) = impulses.get_mut(body)
                             {
@@ -492,6 +497,15 @@ pub(crate) fn tick(
                     {
                         if matches!(trap.kind, Kind::Saw | Kind::Rotator) {
                             r.damage.pending.push((0, 3., point));
+                        }
+                        let moment = match (trap.kind, trap.phase) {
+                            (Kind::Hammer, 1) => Some(Moment::Hammered),
+                            (Kind::Smasher, 1) => Some(Moment::Crushed),
+                            (Kind::Rotator, _) => Some(Moment::ClawRide),
+                            _ => None,
+                        };
+                        if let Some(moment) = moment {
+                            commentary.commentator.notice(moment);
                         }
                         sounds.push((trap.hit_sound.clone(), point));
                     }

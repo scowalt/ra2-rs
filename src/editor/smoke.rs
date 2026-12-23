@@ -40,7 +40,7 @@ pub fn run(
     mut events: ResMut<Events>,
     mut commands: Commands,
     mut exit: MessageWriter<crate::shutdown::ExitRequest>,
-    music: Query<&AudioSink, With<crate::frontend::WorkshopMusic>>,
+    music: Query<(&AudioSink, &crate::frontend::Track)>,
     mut window: Single<(Entity, &mut Window), With<bevy::window::PrimaryWindow>>,
 ) {
     if !options.editor_smoke_test
@@ -92,10 +92,13 @@ pub fn run(
     };
     match check.stage {
         0 => {
-            let music = music
-                .single()
-                .expect("Workshop music must have an audio sink");
-            assert!(!music.is_paused() && !music.empty());
+            for (sink, track) in &music {
+                let expected = *track == crate::frontend::Track::Workshop;
+                assert_eq!(!sink.is_paused(), expected, "{track:?}");
+            }
+            let mut playing = music.iter().filter(|(sink, _)| !sink.is_paused());
+            let (workshop, _) = playing.next().expect("Workshop music has an audio sink");
+            assert!(!workshop.empty());
             assert!(output.hits.iter().any(|h| h.name == "chassis button"));
             shot(&mut commands, "overview");
         }
