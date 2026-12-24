@@ -316,7 +316,8 @@ impl Tactics {
                 tactic = Tactic::Idle;
             }
         }
-        if danger_here {
+        // A robot that is stuck in a danger has to get free first.
+        if danger_here && self.recovery_time <= 0.0 {
             // Escape even with no opponent; combine outward vectors from all zones.
             let mut escape = [0.0, 0.0];
             for h in world.hazards.iter().filter(|h| {
@@ -655,6 +656,22 @@ mod tests {
         let d = Tactics::new(0).decide(&w, 0.1);
         assert_eq!(d.tactic, Tactic::Attack);
         assert!(d.direction[0] > 0.99, "{d:?}");
+    }
+    #[test]
+    fn a_robot_that_is_stuck_in_a_danger_frees_itself() {
+        let me = robot(0, 0, 1.5, 0.0);
+        let hazard = [Hazard {
+            area: Rect {
+                min: [1.0, -4.0],
+                max: [9.0, 4.0],
+            },
+            dangerous: true,
+        }];
+        let enemies = [robot(1, 1, 10.0, 0.0)];
+        let w = world(me, &enemies, &[], &hazard);
+        let mut tactics = Tactics::new(0);
+        let recovers = (0..30).any(|_| tactics.decide(&w, 0.1).tactic == Tactic::Recover);
+        assert!(recovers);
     }
     #[test]
     fn leaves_a_danger_past_the_corner_of_a_drop() {

@@ -10,8 +10,12 @@ use std::{collections::BTreeMap, f32::consts::PI};
 
 /// Seconds that a robot needs to change its course.
 const REACTION: f32 = 0.4;
+/// Half the width of the lane that the tactics look along.
+const TACTICAL_RADIUS: f32 = 0.6;
 /// Metres of floor that a robot looks at before it creeps on.
 const AHEAD: f32 = 0.8;
+/// Seconds that a robot fights on in a danger before it gets out.
+const ENDURANCE: f32 = 3.0;
 
 /// The arena's floors, as the computer robots know them.
 #[derive(Default)]
@@ -56,6 +60,8 @@ pub(super) struct Brain {
     scan_timer: f32,
     /// Where to drive first when the straight way is not clear.
     detour: Option<Vec2>,
+    /// Seconds spent in or right beside a danger.
+    heat: f32,
     stuck: StuckPolicy,
 }
 
@@ -253,6 +259,7 @@ pub(crate) fn update(
             obstacles: Vec::new(),
             scan_timer: 0.0,
             detour: None,
+            heat: 0.0,
             stuck: StuckPolicy::default(),
         });
         brain.scan_timer -= crate::STEP as f32;
@@ -283,7 +290,7 @@ pub(crate) fn update(
                 hazards: &hazards,
                 ground: &|to, clearance| ground(to.into(), clearance),
                 clearance: radius,
-                radius: 0.6,
+                radius: TACTICAL_RADIUS,
             },
             crate::STEP as f32,
         );
@@ -298,14 +305,27 @@ pub(crate) fn update(
             session.immobility_countdown[robot.id as usize - 1] > 0,
             crate::STEP as f32,
         );
+        let endangered = dangers
+            .iter()
+            .any(|&area| inside(area, location, TACTICAL_RADIUS));
+        brain.heat = if endangered {
+            brain.heat + crate::STEP as f32
+        } else {
+            0.0
+        };
+        let leaves = brain.heat > ENDURANCE;
         if rescan {
             // Off the hill, the hill comes first.
             let goal = hill
-                .filter(|_| !objective.is_some_and(|area| inside(area, location)))
+                .filter(|_| !objective.is_some_and(|area| inside(area, location, 0.0)))
                 .or(target);
-            brain.detour = goal
-                .zip(floors)
-                .and_then(|(goal, floors)| floors.detour(self_position, goal, radius, &dangers));
+            brain.detour = floors.and_then(|floors| {
+                if leaves {
+                    floors.refuge(self_position, radius, &dangers)
+                } else {
+                    floors.detour(self_position, goal?, radius, &dangers)
+                }
+            });
         }
         let travelling = matches!(
             decision.tactic,
@@ -315,6 +335,14 @@ pub(crate) fn update(
         let mut to_go = 0.0;
         if let Some(waypoint) = detour {
             (direction, to_go) = (waypoint - location).normalize_and_length();
+        } else if decision.tactic == ai_tactics::Tactic::Avoid
+            && !leaves
+            && let Some((target, floors)) = target.zip(floors)
+            && floors.within_reach(self_position, target, radius)
+            && super::ai_obstacles::line_clear(location, target.xz(), &brain.obstacles)
+        {
+            // The tactics turn away from a danger or an edge beside an opponent.
+            direction = (target.xz() - location).normalize_or_zero();
         }
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
@@ -346,16 +374,19 @@ pub(crate) fn update(
             drive = -velocity.normalize().dot(forward);
         } else if drive != 0.0 && falls(forward * drive.signum() * AHEAD) {
             let back = -drive.signum();
-            drive = if falls(forward * back * AHEAD) {
-                0.0
-            } else {
+            drive = if !falls(forward * back * AHEAD) {
                 back * 0.5
+            } else if turn.abs() < 0.3 {
+                // Edges on both sides and nowhere to turn: standing still loses.
+                -back * 0.25
+            } else {
+                0.0
             };
             if steers {
                 turn = -turn;
             }
         }
-        let active = f32::from(!waiting);
+        let active = f32::from(!waiting || endangered);
         let intent = ai_controls::Intent {
             forward: drive * active,
             turn: turn * active,
@@ -432,8 +463,9 @@ fn reach(
     })
 }
 
-fn inside(area: ai_tactics::Rect, point: Vec2) -> bool {
-    point.cmpge(area.min.into()).all() && point.cmple(area.max.into()).all()
+fn inside(area: ai_tactics::Rect, point: Vec2, margin: f32) -> bool {
+    point.cmpge(Vec2::from(area.min) - margin).all()
+        && point.cmple(Vec2::from(area.max) + margin).all()
 }
 
 fn weapon_intent(

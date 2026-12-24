@@ -337,6 +337,13 @@ impl Floors {
         true
     }
 
+    /// Whether a robot at arm's length from an opponent can go straight at it.
+    pub(crate) fn within_reach(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
+        from.xz().distance(to.xz()) < 2.0 * radius
+            && (from.y - to.y).abs() < HEADROOM
+            && self.carries(from, to.xz(), 0.0)
+    }
+
     /// The point to drive to first on the way from one robot to another place, or
     /// `None` when the straight line will do or nothing leads there. `avoid` holds
     /// areas that are only crossed when there is no other way.
@@ -345,22 +352,29 @@ impl Floors {
             return None;
         }
         let (start, goal) = (self.locate(from)?, self.locate(to)?);
-        // At arm's length the tactics know better, unless a drop lies in between.
-        let near = from.xz().distance(to.xz()) < 2.0 * radius && (from.y - to.y).abs() < HEADROOM;
-        if near && self.carries(from, to.xz(), 0.0) || self.straight(start, goal, radius, avoid) {
+        if self.within_reach(from, to, radius) || self.straight(start, goal, radius, avoid) {
             return None;
         }
-        let mut path = self.path(start, goal, radius, avoid)?;
-        // Whether to follow an opponent into a danger is left to the tactics.
-        while path
-            .last()
-            .is_some_and(|&spot| self.within(spot, 0.0, avoid))
-        {
-            path.pop();
-        }
+        self.first(&self.path(start, goal, radius, avoid)?, radius, avoid)
+    }
+
+    /// The point to drive to first on the shortest way out of the areas in `avoid`,
+    /// to a place that is clear of walls and drops as well.
+    pub(crate) fn refuge(&self, from: Vec3, radius: f32, avoid: &[Rect]) -> Option<Vec2> {
+        let start = self.locate(from.is_finite().then_some(from)?)?;
+        let safe = |spot| !self.within(spot, 1.0, avoid) && self.spots[spot].room() >= radius;
+        self.first(
+            &self.search(start, radius, avoid, |_| 0.0, safe)?,
+            radius,
+            avoid,
+        )
+    }
+
+    /// The farthest point of a path that a robot can drive straight to.
+    fn first(&self, path: &[usize], radius: f32, avoid: &[Rect]) -> Option<Vec2> {
         let next = (1..path.len())
             .rev()
-            .find(|&i| self.straight(start, path[i], radius, avoid))
+            .find(|&i| self.straight(path[0], path[i], radius, avoid))
             .unwrap_or(1);
         path.get(next.max(2))
             .or(path.last().filter(|_| path.len() > 1))
@@ -369,16 +383,35 @@ impl Floors {
 
     fn path(&self, start: usize, goal: usize, radius: f32, avoid: &[Rect]) -> Option<Vec<usize>> {
         let end = self.centre(self.spots[goal].cell);
+        self.search(
+            start,
+            radius,
+            avoid,
+            |at| at.distance(end),
+            |spot| spot == goal,
+        )
+    }
+
+    /// The cheapest way to the first spot that is `found`. `ahead` is a lower bound
+    /// of what is left to go from a point.
+    fn search(
+        &self,
+        start: usize,
+        radius: f32,
+        avoid: &[Rect],
+        ahead: impl Fn(Vec2) -> f32,
+        found: impl Fn(usize) -> bool,
+    ) -> Option<Vec<usize>> {
         let mut cost = vec![f32::INFINITY; self.spots.len()];
         let mut previous = vec![usize::MAX; self.spots.len()];
         let mut queue = BinaryHeap::new();
-        let ahead = |at: Vec2, cost: f32| Reverse(((cost + at.distance(end)) * 1000.0) as u32);
+        let ahead = |at: Vec2, cost: f32| Reverse(((cost + ahead(at)) * 1000.0) as u32);
         cost[start] = 0.0;
         queue.push((ahead(self.centre(self.spots[start].cell), 0.0), start));
         let mut done = vec![false; self.spots.len()];
         while let Some((_, spot)) = queue.pop() {
-            if spot == goal {
-                let mut path = vec![goal];
+            if found(spot) {
+                let mut path = vec![spot];
                 while *path.last()? != start {
                     path.push(previous[*path.last()?]);
                 }
@@ -588,6 +621,24 @@ mod tests {
         assert!(tightest >= 1.21, "{tightest}");
     }
 
+    #[test]
+    fn a_robot_leaves_a_danger_away_from_the_edge_beside_it() {
+        let floors = beside_the_flames();
+        // Straight out to the nearest side lies the corner of the pit.
+        for start in [Vec3::new(3.81, 0.1, 10.67), Vec3::new(4.2, 0.1, 10.4)] {
+            let mut at = start;
+            while let Some(next) = floors.refuge(at, 1.21, &FLAMES) {
+                assert!(at.distance(start) < 6., "wanders off to {at}");
+                let step = at.xz() + (next - at.xz()).clamp_length_max(0.25);
+                at = Vec3::new(step.x, at.y, step.y);
+                let corner = at.xz().distance(Vec2::new(2.81, 10.63));
+                assert!(corner > 0.8, "{at} is {corner} m from the corner");
+            }
+            let spot = floors.locate(at).unwrap();
+            assert!(!floors.within(spot, 0.6, &FLAMES) && floors.spots[spot].room() > 1.2);
+        }
+    }
+
     /// Without a way to follow, the tactics turn away from the flames and circle.
     #[test]
     fn a_robot_has_a_way_up_to_an_opponent_beside_a_danger() {
@@ -649,8 +700,8 @@ mod tests {
         assert!(!drive(&hall, from, to, &danger).iter().any(inside));
         let lane = Floors::new(&slab([-10., 10.], [-2., 2.], [0., 0.])).unwrap();
         assert!(drive(&lane, from, to, &danger).iter().any(inside));
-        // Whether to follow an opponent into it is up to the tactics.
-        let stop = hall.detour(from, Vec3::Y * 0.1, 1.0, &danger).unwrap();
-        assert!(stop.x < -1., "{stop}");
+        // An opponent who stands in it is not safe there.
+        let opponent = Vec3::Y * 0.1;
+        assert!(drive(&hall, from, opponent, &danger).iter().any(inside));
     }
 }
