@@ -62,8 +62,8 @@ pub(super) struct Brain {
     detour: Option<Vec2>,
     /// Seconds spent in or right beside a danger.
     heat: f32,
-    /// Seconds left to free a wheel that hangs over an edge.
-    hanging: f32,
+    /// Seconds since this robot's count-out began to show.
+    counting: f32,
     stuck: StuckPolicy,
 }
 
@@ -262,7 +262,7 @@ pub(crate) fn update(
             scan_timer: 0.0,
             detour: None,
             heat: 0.0,
-            hanging: 0.0,
+            counting: 0.0,
             stuck: StuckPolicy::default(),
         });
         brain.scan_timer -= crate::STEP as f32;
@@ -301,11 +301,12 @@ pub(crate) fn update(
         let mut direction = Vec2::from_array(decision.direction).normalize_or_zero();
         let location = Vec2::from_array(me.position);
         let target = decision.target.and_then(|id| positions.get(&id).copied());
+        let counting_out = session.immobility_countdown[robot.id as usize - 1] > 0;
         let waiting = brain.stuck.update(
             decision.target.zip(target.map(|p| Vec2::new(p.x, p.z))),
             location,
             decision.tactic == ai_tactics::Tactic::Recover,
-            session.immobility_countdown[robot.id as usize - 1] > 0,
+            counting_out,
             crate::STEP as f32,
         );
         let endangered = dangers
@@ -371,23 +372,20 @@ pub(crate) fn update(
         } else {
             dot.max(0.25)
         };
-        // A turn can give all the power to a wheel that hangs over the edge.
-        let hangs = floors.is_some_and(|floors| floors.at_edge(self_position, radius));
-        if !hangs {
-            brain.hanging = 0.0;
-        } else if decision.tactic == ai_tactics::Tactic::Recover {
-            brain.hanging = 2.5;
-        }
-        brain.hanging -= crate::STEP as f32;
+        brain.counting = if counting_out && decision.tactic != ai_tactics::Tactic::Idle {
+            brain.counting + crate::STEP as f32
+        } else {
+            0.0
+        };
         let falls = |to: Vec2| !ground(location + to, ai_tactics::BRINK);
         let over = velocity.length() > 1.0 && falls(velocity * REACTION);
         if over {
             drive = -velocity.normalize().dot(forward);
-        } else if brain.hanging > 0.0 {
-            // The wheel on the floor swings the robot round the edge below it. Go on in
-            // one direction until both wheels are on the floor, and then drive off.
-            let back_falls = falls(-forward * AHEAD);
-            drive = if back_falls { 1.0 } else { -1.0 };
+        } else if brain.counting > 0.0 {
+            // Like the original: 2 s back, 2 s forward, until it moves. Straight on,
+            // because a turn can give all the power to a wheel that hangs over an edge.
+            let back = (brain.counting / 2.0) as u32 % 2 == 0;
+            drive = if back { -1.0 } else { 1.0 };
             turn = 0.0;
         } else if drive != 0.0 && falls(forward * drive.signum() * AHEAD) {
             let back = -drive.signum();

@@ -171,7 +171,8 @@ fn scout_leaves_the_pit_and_drives_onto_the_bridge() {
 }
 
 /// The player stands beside a flame corner or in it. A robot that comes out of the
-/// pit has to attack, and must not stop between the flames and the edge.
+/// pit has to attack, and must not stop between the flames and the edge. The count-out
+/// begins to show after 5 s; a robot that is stuck has to be free soon after that.
 fn check_attack_at_the_flames(path: &str, opponent: Vec2) {
     let (mut app, bodies) = on_the_bridge_arena(
         path,
@@ -191,7 +192,7 @@ fn check_attack_at_the_flames(path: &str, opponent: Vec2) {
             (anchor, since) = (me, tick);
         }
         assert!(
-            tick - since < 5 * second,
+            tick - since < 9 * second,
             "{path} stands still at {me} after {} s",
             tick / second
         );
