@@ -155,7 +155,7 @@ pub(super) fn update(
                     true,
                     QueryFilter::default()
                         .exclude_sensors()
-                        .groups(CollisionGroups::new(Group::ALL, Group::GROUP_1)),
+                        .groups(CollisionGroups::new(Group::ALL, super::arena::SCENERY)),
                 )
             {
                 distance = (hit - 0.25).max(0.2);

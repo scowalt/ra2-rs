@@ -221,7 +221,10 @@ fn floor_below(contexts: &ReadRapierContext<()>, context: Entity, point: Vec3) -
             true,
             QueryFilter::default()
                 .exclude_sensors()
-                .groups(CollisionGroups::new(Group::ALL, Group::GROUP_1)),
+                .groups(CollisionGroups::new(
+                    Group::ALL,
+                    crate::battle::arena::SCENERY,
+                )),
         )
         .map(|(_, distance)| origin.y - distance)
 }

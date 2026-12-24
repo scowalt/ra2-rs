@@ -503,7 +503,6 @@ pub(crate) fn lifecycle(
                 s.hazards,
                 &s.arenas[s.arena],
                 &catalog,
-                &config.garage,
                 &mut meshes,
                 &mut materials,
                 &mut images,

@@ -73,7 +73,6 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
                     false,
                     &descriptor,
                     &catalog,
-                    &GarageConfig::default(),
                     &mut meshes,
                     &mut materials,
                     &mut images,

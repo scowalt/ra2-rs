@@ -327,19 +327,10 @@ pub(crate) fn tick(
                     (_, 2) => (-3., 300.),
                     _ => (0., 20000.),
                 };
-                for (i, j) in trap.joints.iter().enumerate() {
-                    motor(
-                        j,
-                        &mut joints,
-                        speed
-                            * if trap.kind == Kind::Smasher && i == 1 {
-                                -1.
-                            } else {
-                                1.
-                            },
-                        force,
-                        trap.phase == 0,
-                    );
+                // The script gives a smasher's second arm negative speeds, but both arms can
+                // only turn the positive way from rest.
+                for j in &trap.joints {
+                    motor(j, &mut joints, speed, force, trap.phase == 0);
                 }
             }
             Kind::TrapDoor => {
