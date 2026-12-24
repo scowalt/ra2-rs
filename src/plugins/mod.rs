@@ -4,6 +4,7 @@
 //! The layer may use the core. The core never names the layer: where a plugin needs something from
 //! it, the core gets a small extension point that does nothing by default.
 mod commentary;
+mod cut_fades;
 mod round_calls;
 mod turning_prize;
 
@@ -37,6 +38,14 @@ const REGISTRY: &[Registered] = &[
             description: "The announcer opens each round of an event",
         },
         add: round_calls::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: cut_fades::ID,
+            name: "Fades Between Shots",
+            description: "Arena introductions dip to black at camera cuts",
+        },
+        add: cut_fades::add,
     },
     Registered {
         item: PluginItem {

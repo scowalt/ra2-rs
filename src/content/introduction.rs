@@ -19,7 +19,7 @@ enum Action {
 pub(crate) struct Introduction {
     pub music: Option<String>,
     fade_out: f32,
-    /// Length of the script's fade from black; ours also joins the shots with it.
+    /// Length of the script's fade from black.
     black: f32,
     actions: Vec<(Gate, Action)>,
 }
@@ -229,32 +229,22 @@ impl Timeline {
             shot.fov[0] + (shot.fov[1] - shot.fov[0]) * t,
         ))
     }
-    /// Opacity of the black over the scene: full at the opening, at every camera cut and at the
-    /// end, where the match camera takes over, and clear from `black` seconds away from them.
+    /// Opacity of the black over the scene. The scripts fade from black at the opening and cut
+    /// hard from one shot to the next and to the match camera.
     pub fn blackout(&self, age: f32) -> f32 {
-        let cuts = self.shots.iter().skip(1).map(|s| s.start);
-        cuts.chain([0., self.duration])
-            .map(|cut| dip(age - cut, self.black))
-            .fold(0., f32::max)
-    }
-    /// The match camera's own fade in, `age` seconds after the introduction ended or was skipped.
-    pub fn reveal(&self, age: f32) -> f32 {
-        dip(age, self.black)
-    }
-}
-fn dip(distance: f32, length: f32) -> f32 {
-    if length > 0. {
-        (1. - distance.abs() / length).max(0.)
-    } else {
-        0.
+        if self.black > 0. {
+            (1. - age / self.black).clamp(0., 1.)
+        } else {
+            0.
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const SCRIPT: &str = "
+    pub const SCRIPT: &str = "
     def Introduction(self):
         plus.fadeFromBlack(.25)
         yield .25
@@ -269,7 +259,7 @@ mod tests {
 ";
 
     #[test]
-    fn the_scene_dips_to_black_at_every_cut_and_is_clear_between_them() {
+    fn only_the_opening_fades_from_black_and_every_cut_is_hard() {
         let intro = Introduction::parse(SCRIPT).unwrap();
         let full = intro.timeline(true, [true; 4], 1);
         assert_eq!(full.duration, 10.25);
@@ -277,38 +267,21 @@ mod tests {
             (0., 1.),
             (0.125, 0.5),
             (0.25, 0.),
-            (2., 0.),
-            (4., 0.),
-            (4.125, 0.5),
-            (4.25, 1.),
-            (4.375, 0.5),
-            (4.5, 0.),
-            (6.25, 1.),
-            (8., 0.),
-            (10.125, 0.5),
-            (10.25, 1.),
+            (4.25, 0.),
+            (6.25, 0.),
+            (10.25, 0.),
         ] {
-            assert!((full.blackout(age) - black).abs() < 1e-5, "{age}");
+            assert_eq!(full.blackout(age), black, "{age}");
         }
-        // The camera jumps exactly while the screen is black.
         let x = |age| full.camera(age).unwrap().0.x;
         assert!(x(4.249) < 1. && x(4.25) >= 5.);
-        // Without the hazard shot its cut is gone as well.
-        let short = intro.timeline(false, [true; 4], 1);
-        assert_eq!((short.blackout(4.25), short.blackout(6.25)), (1., 0.));
-        assert_eq!(
-            [0., 0.125, 0.25, 3.].map(|t| full.reveal(t)),
-            [1., 0.5, 0., 0.]
-        );
     }
 
     #[test]
-    fn a_script_without_a_fade_is_never_blacked_out() {
+    fn a_script_without_a_fade_opens_on_the_scene() {
         let script = SCRIPT.replace("plus.fadeFromBlack(.25)", "pass");
         let intro = Introduction::parse(&script).unwrap();
-        let timeline = intro.timeline(true, [true; 4], 1);
-        assert_eq!((timeline.blackout(0.), timeline.blackout(4.25)), (0., 0.));
-        assert_eq!(timeline.reveal(0.), 0.);
+        assert_eq!(intro.timeline(true, [true; 4], 1).blackout(0.), 0.);
     }
 
     #[test]
@@ -346,13 +319,9 @@ mod tests {
                 assert!(root.join(path).is_file(), "{path}");
             }
             assert_eq!(full.black, 0.25, "{}", arena.name);
-            let mut cuts: Vec<_> = full.shots.iter().skip(1).map(|s| s.start).collect();
-            cuts.push(full.duration);
-            let mut last = 0.;
-            for cut in cuts {
-                let middle = full.blackout((last + cut) / 2.);
-                assert_eq!((full.blackout(cut), middle), (1., 0.), "{}", arena.name);
-                last = cut;
+            assert_eq!(full.blackout(0.), 1., "{}", arena.name);
+            for cut in full.shots.iter().skip(1).map(|s| s.start) {
+                assert_eq!(full.blackout(cut), 0., "{}", arena.name);
             }
             let (position, rotation, fov) = full.camera(0.).unwrap();
             assert!(position.is_finite() && rotation.is_finite() && (0.1..1.6).contains(&fov));

@@ -8,7 +8,7 @@ pub(crate) mod ai_tests;
 mod announcer;
 pub(crate) mod arena;
 mod audio;
-mod blackout;
+pub(crate) mod blackout;
 mod camera;
 pub(crate) mod hazards;
 mod immobility;
@@ -24,8 +24,9 @@ pub(crate) use announcer::{Announcer, Scene};
 use arena_core::match_rules::Mode;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};
 use bevy_rapier3d::prelude::*;
+pub(crate) use blackout::Darkness;
 pub(crate) const LAYER: usize = 10;
-const COUNTDOWN: f32 = 3.;
+pub(crate) const COUNTDOWN: f32 = 3.;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
     Setup,
@@ -273,7 +274,13 @@ impl Plugin for BattlePlugin {
                 Startup,
                 blackout::setup.after(crate::frontend::FrontendSetup),
             )
-            .add_systems(Update, blackout::update.after(lifecycle))
+            .init_resource::<Darkness>()
+            .add_systems(
+                Update,
+                (blackout::measure, blackout::paint)
+                    .chain()
+                    .after(lifecycle),
+            )
             .add_systems(Update, hazards::animate.after(lifecycle))
             .add_systems(
                 Update,

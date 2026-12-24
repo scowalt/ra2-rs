@@ -1,15 +1,19 @@
-//! Black over the arena, under the HUD: the introduction's opening, camera cuts and hand-over.
+//! Black over the arena, under the HUD: the introduction opens with a fade from black.
 use super::*;
 
 #[derive(Component)]
-pub(super) struct Black;
+pub(crate) struct Black;
 
-fn opacity(session: &Session) -> f32 {
-    match session.phase {
+/// Opacity of the black in this frame, set anew by `measure`. A system that runs between `measure`
+/// and `paint` can darken the scene further.
+#[derive(Resource, Default)]
+pub(crate) struct Darkness(pub f32);
+
+pub(crate) fn measure(session: Res<Session>, mut darkness: ResMut<Darkness>) {
+    darkness.0 = match session.phase {
         Phase::Introduction(age) => session.presentation.blackout(age),
-        Phase::Countdown(left) => session.presentation.reveal(COUNTDOWN - left),
         _ => 0.,
-    }
+    };
 }
 
 pub(super) fn setup(
@@ -33,13 +37,14 @@ pub(super) fn setup(
     ));
 }
 
-pub(super) fn update(
+pub(crate) fn paint(
     session: Res<Session>,
+    darkness: Res<Darkness>,
     cameras: Query<&Camera, With<MatchCamera>>,
     mut black: Query<(&mut Node, &mut BackgroundColor), With<Black>>,
 ) {
     let shown = cameras.get(session.camera).is_ok_and(|c| c.is_active);
-    let alpha = if shown { opacity(&session) } else { 0. };
+    let alpha = if shown { darkness.0 } else { 0. };
     for (mut node, mut color) in &mut black {
         let display = if alpha > 0. {
             Display::Flex
@@ -58,27 +63,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_match_camera_fades_in_once_and_play_is_never_dimmed() {
-        let mut session = Session {
+    fn only_the_opening_of_the_introduction_is_dark() {
+        let mut app = App::new();
+        app.insert_resource(Session {
             presentation: crate::content::introduction::Timeline {
                 duration: 20.,
                 black: 0.25,
                 ..default()
             },
             ..default()
-        };
-        let mut at = |phase| {
-            session.phase = phase;
-            opacity(&session)
-        };
-        assert_eq!(at(Phase::Introduction(0.)), 1.);
-        assert_eq!(at(Phase::Introduction(10.)), 0.);
-        assert_eq!(at(Phase::Introduction(20.)), 1.);
-        assert_eq!(at(Phase::Countdown(3.)), 1.);
-        assert_eq!(at(Phase::Countdown(2.875)), 0.5);
-        assert_eq!(at(Phase::Countdown(2.75)), 0.);
-        assert_eq!(at(Phase::Countdown(0.1)), 0.);
-        assert_eq!(at(Phase::Playing), 0.);
-        assert_eq!(at(Phase::Finished(None)), 0.);
+        })
+        .init_resource::<Darkness>()
+        .add_systems(Update, measure);
+        for (phase, black) in [
+            (Phase::Introduction(0.), 1.),
+            (Phase::Introduction(0.125), 0.5),
+            (Phase::Introduction(10.), 0.),
+            (Phase::Introduction(20.), 0.),
+            (Phase::Countdown(3.), 0.),
+            (Phase::Playing, 0.),
+            (Phase::Finished(None), 0.),
+        ] {
+            app.world_mut().resource_mut::<Session>().phase = phase.clone();
+            app.update();
+            assert_eq!(app.world().resource::<Darkness>().0, black, "{phase:?}");
+        }
     }
 }
