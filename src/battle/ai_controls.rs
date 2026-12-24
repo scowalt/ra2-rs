@@ -34,6 +34,8 @@ struct Wheel {
     component: usize,
     forward_sign: f32,
     side: f32,
+    /// Distance in front of the middle of the chassis.
+    along: f32,
 }
 
 /// Immutable wiring and geometry derived from one robot and its resolved rig.
@@ -42,6 +44,8 @@ pub struct WiringAnalysis {
     robot: RobotDefinition,
     wheels: Vec<Wheel>,
     steering: Vec<(usize, f32)>,
+    /// One key drives the fixed wheels of the two sides apart.
+    tank: bool,
     /// Hovercraft engines: forward and turn are direct commands.
     hovers: Vec<usize>,
     weapons: Vec<usize>,
@@ -129,6 +133,7 @@ impl WiringAnalysis {
                         component: joint.component,
                         forward_sign: tangent.signum(),
                         side: if side.is_finite() { side } else { 0.0 },
+                        along: position.dot(forward),
                     });
                     continue;
                 }
@@ -198,11 +203,44 @@ impl WiringAnalysis {
                 }
             }
         }
+        // A robot can turn like a tank and have steered wheels as well, as BEAR does.
+        let steered = |w: &Wheel| steering.iter().any(|&(i, _)| i == w.component);
+        let fixed: Vec<Wheel> = wheels.iter().copied().filter(|w| !steered(w)).collect();
+        let push = |w: &Wheel, (c, key): (usize, usize)| {
+            let mut command = Command::default();
+            for b in robot.bindings.iter().filter(|b| {
+                b.component == w.component
+                    && b.key == key
+                    && b.controller == robot.controllers[c].position
+            }) {
+                command.apply(&robot.components[b.component].class, &b.action, 1.0, false);
+            }
+            command.drive * w.forward_sign
+        };
+        let tank = slots.iter().any(|&slot| {
+            fixed.iter().any(|w| push(w, slot) > 0.0) && fixed.iter().any(|w| push(w, slot) < 0.0)
+        });
+        for w in &mut wheels {
+            if steered(w) || !steering.is_empty() && !tank {
+                w.side = 0.0;
+            }
+        }
+        // Wheels that steer behind the fixed axle swing the tail, not the nose.
+        let axle = fixed.iter().map(|w| w.along).sum::<f32>() / fixed.len() as f32;
+        for (component, sign) in &mut steering {
+            if wheels
+                .iter()
+                .any(|w| w.component == *component && w.along < axle)
+            {
+                *sign = -*sign;
+            }
+        }
         let side_scale = wheels.iter().map(|w| w.side.abs()).fold(0.0_f32, f32::max);
         Self {
             robot: robot.clone(),
             wheels,
             steering,
+            tank,
             hovers,
             weapons,
             slots,
@@ -233,9 +271,10 @@ impl WiringAnalysis {
         !self.wheels.is_empty() || !self.hovers.is_empty() && self.hover_share.abs() > 0.5
     }
 
-    /// Car-like chassis: turning needs the wheels to roll.
+    /// Car-like chassis: turning needs the wheels to roll. A robot that also turns
+    /// like a tank is not one.
     pub fn has_steering(&self) -> bool {
-        !self.steering.is_empty()
+        !self.steering.is_empty() && !self.tank
     }
     /// Number of wheel joints whose direction could be inferred.
     #[cfg(test)]
@@ -361,14 +400,8 @@ impl AiControls {
             } else {
                 0.0
             };
-            desired[wheel.component].drive = (forward
-                - if self.analysis.steering.is_empty() {
-                    turn * side
-                } else {
-                    0.0
-                })
-            .clamp(-1.0, 1.0)
-                * wheel.forward_sign;
+            desired[wheel.component].drive =
+                (forward - turn * side).clamp(-1.0, 1.0) * wheel.forward_sign;
             weights[wheel.component] = 1.0;
         }
         for &(i, sign) in &self.analysis.steering {
@@ -1039,6 +1072,129 @@ mod tests {
         );
         assert_eq!((commands[1].drive, commands[3].drive), (-1.0, 1.0));
         assert_eq!(commands[i].steer, -1.0);
+    }
+
+    /// Two fixed wheels on `Forward`, and a pair of steered wheels `behind` them.
+    /// With `tank`, `LeftRight` also drives the fixed wheels apart.
+    fn car(behind: bool, tank: bool) -> (RobotDefinition, Rig) {
+        let (mut r, mut rig) = fixture();
+        r.bindings.retain(|b| b.component == 5);
+        r.components
+            .extend([component("Steering"), component("Wheel")]);
+        let mut wire = |part: usize, controller: i32, actions: [&str; 2]| {
+            for (key, action) in actions.into_iter().enumerate() {
+                r.bindings.push(ControlBinding {
+                    component: part,
+                    controller: [controller, 0],
+                    key,
+                    action: action.into(),
+                });
+            }
+        };
+        let (cw, ccw) = ("Spin Clockwise", "Spin Counter-clockwise");
+        wire(1, 0, [ccw, cw]);
+        wire(3, 0, [cw, ccw]);
+        wire(6, 0, ["Backward", "Forward"]);
+        if tank {
+            wire(1, 1, [cw, ccw]);
+            wire(3, 1, [cw, ccw]);
+        }
+        // Behind the fixed wheels, a left turn takes wheels that point right.
+        let turn = if behind {
+            ["Right", "Left"]
+        } else {
+            ["Left", "Right"]
+        };
+        wire(6, 1, turn);
+        // The knuckle, then the hub that carries the steered wheel.
+        let z = if behind { 1.0 } else { -1.0 };
+        for _ in 0..2 {
+            rig.bodies.push(RigBody {
+                name: String::new(),
+                frame: Mat4::from_translation(Vec3::new(0.0, 0.0, z)),
+                mass: 1.0,
+            });
+        }
+        rig.component_bodies.extend([2, 4]);
+        rig.objects.extend([vec![], vec![4]]);
+        let mut hub = joint(6, 4, Vec3::X, ActuatorKind::Spin);
+        hub.parent = 3;
+        rig.joints
+            .extend([joint(6, 3, Vec3::Y, ActuatorKind::Steering), hub]);
+        (r, rig)
+    }
+
+    #[test]
+    fn a_car_steers_by_its_own_turn_keys_wherever_its_steered_wheels_are() {
+        for (behind, tank) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (r, rig) = car(behind, tank);
+            let analysis = WiringAnalysis::new(&r, &rig);
+            assert_eq!(analysis.has_steering(), !tank);
+            for forward in [-1.0_f32, -0.5, 0.0, 0.3, 1.0] {
+                for turn in [-1.0_f32, -0.6, 0.3, 1.0] {
+                    let samples = AiControls::new(analysis.clone()).samples(Intent {
+                        forward,
+                        turn,
+                        fire: false,
+                    });
+                    let keys = |level: f32| vec![level.max(0.0), (-level).max(0.0)];
+                    assert_eq!(
+                        samples[..2],
+                        [keys(forward), keys(turn)],
+                        "behind {behind}, tank {tank}: forward {forward}, turn {turn}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original BEAR and Sentinel (RA2_GAME_DIR)"]
+    fn native_cars_turn_the_way_they_are_told() {
+        // Heading change to the left, in degrees, after 1.5 s of one request.
+        let turned = |path: &str, forward: f32, turn: f32| {
+            let mut d = crate::battle::ai_tests::duel(path, bevy::prelude::Vec2::Y);
+            let rig = d.app.world().resource::<super::super::Session>().robots[1]
+                .rig
+                .clone()
+                .unwrap();
+            let mut ai = AiControls::new(WiringAnalysis::new(&d.robot, &rig));
+            let mut yaw = 0.0;
+            for _ in 0..180 {
+                let samples = ai.samples(Intent {
+                    forward,
+                    turn,
+                    fire: false,
+                });
+                let mut session = d.app.world_mut().resource_mut::<super::super::Session>();
+                let me = &mut session.robots[1];
+                me.commands = me.controls.evaluate(&d.robot, &samples);
+                d.app.update();
+                let velocity = d
+                    .app
+                    .world()
+                    .get::<bevy_rapier3d::prelude::Velocity>(d.body);
+                yaw += velocity.unwrap().angular.y * crate::STEP as f32;
+            }
+            yaw.to_degrees()
+        };
+        for turn in [0.6_f32, 1.0, -0.6, -1.0] {
+            for (path, forward) in [
+                ("AI/Team2/Bot2.bot", 1.0),
+                ("AI/Team2/Bot2.bot", 0.3),
+                ("AI/Team2/Bot2.bot", 0.0),
+                ("AI/Team2/Bot2.bot", -0.5),
+                ("AI/Team0/Bot2.bot", 1.0),
+                ("AI/Team0/Bot2.bot", 0.3),
+            ] {
+                let yaw = turned(path, forward, turn);
+                println!("{path}: forward {forward}, turn {turn}: {yaw:.0} deg");
+                assert!(
+                    yaw * turn.signum() > 10.0,
+                    "{path}: forward {forward}, turn {turn}: {yaw:.0} deg"
+                );
+            }
+        }
     }
 
     #[test]
