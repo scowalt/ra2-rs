@@ -16,6 +16,40 @@ pub(crate) struct Tread {
 }
 #[derive(Component, Default, Clone)]
 pub(crate) struct Tyres(pub Vec<Tread>);
+/// The original's push from one driven wheel on the floor at full command, in newtons:
+/// 2 × torque × 100 × 0.7 × grip (4f5780, 4855a6, 485900). Neither the robot's weight
+/// nor its number of wheels limits it.
+pub(crate) fn native_thrust(torque: f32, grip: f32) -> f32 {
+    140. * torque * grip
+}
+
+/// Traction here is limited by weight, far below the original's thrust. Some robots
+/// stand on their panels or flipper with the wheels just off the floor, where only the
+/// original's ground sensor reaches. Full hull friction then holds them in a turn that
+/// the original makes, so while they steer the hull gives up the same share of its
+/// friction as the wheels give up of their thrust.
+fn drag(
+    frictions: &mut Query<&mut Friction>,
+    garage: &RobotInstance,
+    share: f32,
+    floor: Option<f32>,
+) {
+    for (entity, parts) in garage.bodies.iter().zip(&garage.damage.bodies) {
+        let (Some(own), Ok(mut friction)) = (parts.hull, frictions.get_mut(*entity)) else {
+            continue;
+        };
+        let next = match floor {
+            Some(floor) if share < 1. => Friction {
+                coefficient: (own.coefficient + floor) * 0.5 * share,
+                combine_rule: CoefficientCombineRule::Min,
+            },
+            _ => own,
+        };
+        if *friction != next {
+            *friction = next;
+        }
+    }
+}
 #[derive(Default)]
 struct Patch {
     point: Vec3,
@@ -46,8 +80,14 @@ pub(crate) fn contacts(
     )>,
     mut impulses: Query<&mut ExternalImpulse>,
     mut joints: Query<&mut ImpulseJoint>,
+    mut frictions: Query<&mut Friction>,
 ) {
-    for garage in instances(&host, battle.as_deref()).filter(|r| r.running) {
+    for garage in instances(&host, battle.as_deref()) {
+        // A robot that is out of the match brakes with its whole hull.
+        if !garage.running {
+            drag(&mut frictions, garage, 1., None);
+            continue;
+        }
         let Ok((configuration, sim, colliders, rigids)) = contexts.get(garage.context) else {
             continue;
         };
@@ -57,6 +97,7 @@ pub(crate) fn contacts(
             continue;
         }
         let mut patches = BTreeMap::<(Entity, usize, Entity), Patch>::new();
+        let mut resting = BTreeSet::new();
         for pair in sim.contact_pairs(colliders, rigids) {
             let (Some(a), Some(b)) = (pair.collider1(), pair.collider2()) else {
                 continue;
@@ -86,6 +127,9 @@ pub(crate) fn contacts(
                         continue;
                     }
                     for contact in manifold.points().filter(|c| c.dist() < 0.025) {
+                        if contact.dist() < 0.005 {
+                            resting.insert(wheel);
+                        }
                         let p1 = manifold.subshape_pose1().map_or(contact.local_p1(), |t| {
                             t.transform_point(contact.local_p1())
                         });
@@ -161,6 +205,7 @@ pub(crate) fn contacts(
             },
         );
         if patches.is_empty() {
+            drag(&mut frictions, garage, 1., None);
             continue;
         }
         let count = patches.len() as f32;
@@ -185,6 +230,14 @@ pub(crate) fn contacts(
         let connected = garage.damage.connected_properties();
         let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
         let mut grounded = BTreeSet::new();
+        let (mut thrust, mut native) = (0_f32, 0_f32);
+        // Requested speeds of the driven wheels along one direction, -1..=1.
+        let mut along = None;
+        let (mut slowest, mut fastest) = (1_f32, -1_f32);
+        let floor = patches
+            .keys()
+            .find_map(|(_, _, other)| frictions.get(*other).ok())
+            .map(|f| f.coefficient);
         let mut supports = BTreeMap::<Entity, u32>::new();
         for (entity, _, _) in patches.keys() {
             *supports.entry(*entity).or_default() += 1;
@@ -214,7 +267,7 @@ pub(crate) fn contacts(
                     .iter()
                     .find(|(i, _)| *i == component)?
                     .1;
-                Some((data, motor, parent, radius))
+                Some((data, motor, parent, radius, spec))
             });
             let mut point = patch.point / patch.samples;
             let up = patch.normal.normalize_or_zero();
@@ -226,7 +279,7 @@ pub(crate) fn contacts(
                 / (connected.effective_inv_mass.x * share).max(0.00001);
             let axle = drive.map_or_else(
                 || (pose.rotation * tread.axle).normalize_or_zero(),
-                |(data, _, parent, _)| parent.rotation * data.local_basis1() * Vec3::X,
+                |(data, _, parent, ..)| parent.rotation * data.local_basis1() * Vec3::X,
             );
             let forward = axle.cross(up).normalize_or_zero();
             let lateral = up.cross(forward).normalize_or_zero();
@@ -241,7 +294,7 @@ pub(crate) fn contacts(
             let mut recipient = entity;
             let mut receiver = properties;
             let mut impulse = Vec3::ZERO;
-            if let Some((data, motor, parent, radius)) = drive {
+            if let Some((data, motor, parent, radius, spec)) = drive {
                 // Native 4dbf90/4856f0 applies wheel forces to the host at the
                 // wheel anchor. Driving through the rotating low-poly proxy's
                 // instantaneous friction and inertia makes tank steering stall.
@@ -311,6 +364,23 @@ pub(crate) fn contacts(
                 } else {
                     tread.grip * load
                 });
+                if !idler {
+                    let along = *along.get_or_insert(forward);
+                    let pace = if motor.max_force > 0. {
+                        motor.target_vel / spec.speed.max(0.001)
+                    } else {
+                        0.
+                    } * axis.dot(axle)
+                        * forward.dot(along);
+                    slowest = slowest.min(pace);
+                    fastest = fastest.max(pace);
+                }
+                if motor.max_force > 0. {
+                    let command = (motor.target_vel / spec.speed.max(0.001)).abs().min(1.)
+                        * garage.damage.health.parts[spec.component].effectiveness();
+                    thrust += limit;
+                    native += native_thrust(spec.force, tread.grip) * command * crate::STEP as f32;
+                }
                 // Solver adaptation: RPM sets the surface-speed goal; force and
                 // resource budgets still cap traction. Zero input keeps passive
                 // rolling drag instead of disabling ground resistance entirely.
@@ -369,6 +439,14 @@ pub(crate) fn contacts(
                     ExternalImpulse::at_point(-impulse, point, p.center_of_mass);
             }
         }
+        // One side stopped is already a full turn; a straight run is none.
+        let turn = (fastest - slowest).clamp(0., 1.);
+        let share = if native > 0. && turn > 0.01 && powered.is_disjoint(&resting) {
+            1. - turn * (1. - (thrust / native).min(1.))
+        } else {
+            1.
+        };
+        drag(&mut frictions, garage, share, floor);
         for entity in grounded {
             if let Ok(mut joint) = joints.get_mut(entity) {
                 // Traction already used the original powered torque budget. Wheel
@@ -409,5 +487,43 @@ pub(crate) fn contacts(
                 commands.entity(entity).insert(impulse);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// The hull's friction after a step at this share of the original's thrust.
+    fn hull_friction(share: f32, floor: Option<f32>) -> Friction {
+        let mut world = World::new();
+        let body = world.spawn(Friction::coefficient(0.01)).id();
+        let mut robot = RobotInstance::new(1, body, default());
+        robot.bodies.push(body);
+        robot.damage.bodies.push(damage::BodyParts {
+            hull: Some(Friction::coefficient(0.3)),
+            ..default()
+        });
+        world
+            .run_system_once(move |mut frictions: Query<&mut Friction>| {
+                drag(&mut frictions, &robot, share, floor)
+            })
+            .unwrap();
+        *world.get::<Friction>(body).unwrap()
+    }
+
+    #[test]
+    fn a_driven_hull_drags_in_proportion_to_its_wheels_thrust() {
+        let driven = hull_friction(0.1, Some(0.5));
+        assert_eq!(driven.combine_rule, CoefficientCombineRule::Min);
+        assert!((driven.coefficient - 0.04).abs() < 1e-6, "{driven:?}");
+    }
+
+    #[test]
+    fn a_robot_that_does_not_drive_keeps_its_own_friction() {
+        let own = Friction::coefficient(0.3);
+        assert_eq!(hull_friction(1., Some(0.5)), own);
+        assert_eq!(hull_friction(0.1, None), own);
     }
 }

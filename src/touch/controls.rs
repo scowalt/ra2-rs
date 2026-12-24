@@ -130,6 +130,7 @@ pub fn signature(robot: &RobotDefinition) -> u64 {
             }
         }
     }
+    eat(&robot.heading.to_bits().to_le_bytes());
     // Rewiring a motor can reverse travel without changing any key.
     for binding in &robot.bindings {
         eat(&binding.component.to_le_bytes());
@@ -389,12 +390,15 @@ impl Surface {
         &mut self,
         hardware: impl IntoIterator<Item = KeyCode>,
     ) -> Vec<(KeyCode, bool)> {
-        let reverse = self.visible
-            && !self.edit
-            && self.stick.map.as_ref().is_some_and(|m| m.reversed_arrows);
+        let reverse = match &self.stick.map {
+            Some(map) if self.visible && !self.edit => map.reversed_arrows,
+            _ => default(),
+        };
         let hardware = hardware.into_iter().map(|key| match key {
-            KeyCode::ArrowUp if reverse => KeyCode::ArrowDown,
-            KeyCode::ArrowDown if reverse => KeyCode::ArrowUp,
+            KeyCode::ArrowUp if reverse.drive => KeyCode::ArrowDown,
+            KeyCode::ArrowDown if reverse.drive => KeyCode::ArrowUp,
+            KeyCode::ArrowLeft if reverse.turn => KeyCode::ArrowRight,
+            KeyCode::ArrowRight if reverse.turn => KeyCode::ArrowLeft,
             _ => key,
         });
         let wanted: BTreeSet<KeyCode> = self
@@ -1052,7 +1056,7 @@ fn hardware_arrows_follow_drive_direction() {
     }
     assert_ne!(signature(&robot), signature(&rewired));
     let updated = super::DriveMap::new(&rewired, garage.rig.as_ref().unwrap()).unwrap();
-    assert!(!updated.reversed_arrows);
+    assert_eq!(updated.reversed_arrows, default());
     let mut surface = Surface {
         visible: true,
         ..default()
@@ -1065,7 +1069,13 @@ fn hardware_arrows_follow_drive_direction() {
         [(ArrowDown, false), (ArrowUp, true)]
     );
     assert_eq!(surface.key_changes([]), [(ArrowUp, false)]);
-    for key in [ArrowLeft, ArrowRight, Space, KeyM] {
+    assert_eq!(surface.key_changes([ArrowLeft]), [(ArrowRight, true)]);
+    assert_eq!(
+        surface.key_changes([ArrowRight]),
+        [(ArrowRight, false), (ArrowLeft, true)]
+    );
+    assert_eq!(surface.key_changes([]), [(ArrowLeft, false)]);
+    for key in [Space, KeyM] {
         assert_eq!(surface.key_changes([key]), [(key, true)]);
         assert_eq!(surface.key_changes([]), [(key, false)]);
     }
@@ -1092,7 +1102,8 @@ fn hardware_arrows_follow_drive_direction() {
             app.update();
         }
         let delta = app.world().get::<Transform>(body).unwrap().translation - start.translation;
-        let distance = delta.dot(start.rotation * Vec3::NEG_Z);
+        let distance =
+            delta.dot(start.rotation * Quat::from_rotation_y(robot.front()) * Vec3::NEG_Z);
         println!("{key:?} forward displacement {distance:.2} m");
         assert!(distance * sign > 0.2);
         surface.key_changes([]);

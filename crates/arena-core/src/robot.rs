@@ -96,6 +96,16 @@ pub struct RobotDefinition {
 }
 
 impl RobotDefinition {
+    /// Yaw, from the chassis's -Z side, of the side nearest to the Workshop's heading
+    /// arrow. The robot enters the arena with that arrow forward.
+    pub fn front(&self) -> f32 {
+        use std::f32::consts::FRAC_PI_2;
+        if self.heading.is_finite() {
+            (-self.heading / FRAC_PI_2).round() * FRAC_PI_2
+        } else {
+            0.
+        }
+    }
     /// Whether any control reaches this component.
     pub fn wired(&self, component: usize) -> bool {
         self.bindings.iter().any(|b| b.component == component)

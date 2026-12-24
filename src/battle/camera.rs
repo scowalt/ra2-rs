@@ -92,6 +92,7 @@ pub(super) fn update(
     let robot = s
         .robot(s.camera_slot())
         .and_then(|r| poses.get(*r.bodies.first()?).ok());
+    let front = s.robot(s.camera_slot()).map_or(0., |r| r.front);
     let shot = match s.cameras.view() {
         View::Player => None,
         View::Static(c) => Some((
@@ -130,7 +131,7 @@ pub(super) fn update(
         } else {
             0.
         };
-        let frame = s.follow.sample(p, v.linear, dt);
+        let frame = s.follow.sample(p, front, v.linear, dt);
         let focus = frame.focus;
         let context = context.single().ok();
         let clip = |eye: Vec3| {

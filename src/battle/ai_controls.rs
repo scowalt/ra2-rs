@@ -46,6 +46,8 @@ pub struct WiringAnalysis {
     hovers: Vec<usize>,
     weapons: Vec<usize>,
     slots: Vec<(usize, usize)>,
+    /// The slots that move the robot.
+    drive_slots: Vec<(usize, usize)>,
     reload_ticks: Vec<u32>,
     continuous: Vec<bool>,
     /// Weapons that work while their control is held (flamethrower, magnet).
@@ -60,19 +62,24 @@ impl WiringAnalysis {
     /// Analyze actual component bindings and rigid bodies. Invalid bindings and
     /// degenerate joint axes are ignored, as in the native control evaluator.
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Self {
-        Self::facing(robot, rig, 0.0)
+        Self::facing(robot, rig, Self::front(robot, rig))
+    }
+
+    /// Yaw of the side that a player drives by and that the camera follows: the
+    /// Workshop's front, unless that side is across wheels which only roll along Z.
+    pub fn front(robot: &RobotDefinition, rig: &Rig) -> f32 {
+        let front = robot.front();
+        if !Self::facing(robot, rig, front).drives() && Self::facing(robot, rig, 0.0).drives() {
+            0.0
+        } else {
+            front
+        }
     }
 
     /// As [`Self::new`], for a robot that drives and fights with another side of
-    /// its chassis in front: `nose` is that side's yaw from the chassis's front.
+    /// its chassis in front: `nose` is that side's yaw from the chassis's -Z side.
     pub fn facing(robot: &RobotDefinition, rig: &Rig, nose: f32) -> Self {
-        let heading = if robot.heading.is_finite() {
-            robot.heading
-        } else {
-            0.0
-        };
-        let rotation = arena_core::Quat::from_rotation_y(heading);
-        let forward = rotation * arena_core::Quat::from_rotation_y(nose) * Vec3::NEG_Z;
+        let forward = arena_core::Quat::from_rotation_y(nose) * Vec3::NEG_Z;
         let left = Vec3::Y.cross(forward);
         let mut wheels = Vec::new();
         let mut steering = Vec::new();
@@ -111,13 +118,13 @@ impl WiringAnalysis {
                 // Rolling without slip makes the centre velocity opposite to
                 // the contact point velocity ω × (-up): v = ω × up.
                 // The tyre solver uses the same axle × ground-normal direction.
-                let tangent = (rotation * joint.axis).cross(Vec3::Y).dot(forward);
+                let tangent = joint.axis.cross(Vec3::Y).dot(forward);
                 if tangent.is_finite() && tangent.abs() > 0.05 {
                     let position = rig
                         .bodies
                         .get(body)
                         .map_or(joint.anchor, |b| b.frame.w_axis.truncate());
-                    let side = (rotation * position).dot(left);
+                    let side = position.dot(left);
                     wheels.push(Wheel {
                         component: joint.component,
                         forward_sign: tangent.signum(),
@@ -156,7 +163,7 @@ impl WiringAnalysis {
             reload_ticks[cannon.component] =
                 (arena_core::device::CANNON_RECHARGE * CONTROL_HZ * 1.25) as u32;
         }
-        let hovers = rig
+        let hovers: Vec<usize> = rig
             .devices
             .iter()
             .filter(|d| d.kind == DeviceKind::Hovercraft)
@@ -168,6 +175,7 @@ impl WiringAnalysis {
             .map(|c| DeviceKind::of(&c.class).is_some_and(DeviceKind::held))
             .collect();
         let mut slots = Vec::new();
+        let mut drive_slots = Vec::new();
         for b in &robot.bindings {
             if b.component >= robot.components.len() {
                 continue;
@@ -177,9 +185,17 @@ impl WiringAnalysis {
                 .iter()
                 .position(|c| c.position == b.controller)
                 && b.key < robot.controllers[i].keys.len()
-                && !slots.contains(&(i, b.key))
             {
-                slots.push((i, b.key));
+                let slot = (i, b.key);
+                if !slots.contains(&slot) {
+                    slots.push(slot);
+                }
+                let drives = wheels.iter().any(|w| w.component == b.component)
+                    || steering.iter().any(|&(c, _)| c == b.component)
+                    || hovers.contains(&b.component);
+                if drives && !drive_slots.contains(&slot) {
+                    drive_slots.push(slot);
+                }
             }
         }
         let side_scale = wheels.iter().map(|w| w.side.abs()).fold(0.0_f32, f32::max);
@@ -190,6 +206,7 @@ impl WiringAnalysis {
             hovers,
             weapons,
             slots,
+            drive_slots,
             reload_ticks,
             continuous,
             held,
@@ -203,12 +220,17 @@ impl WiringAnalysis {
     /// with one built sideways. Turn sideways only if nothing drives it otherwise.
     pub fn usable_nose(robot: &RobotDefinition, rig: &Rig, nose: f32) -> f32 {
         let backwards = nose.cos() < -0.99;
-        let own = Self::new(robot, rig);
-        if !backwards && !(own.wheels.is_empty() && own.hovers.is_empty()) {
+        let own = Self::facing(robot, rig, 0.0);
+        if !backwards && own.drives() {
             0.0
         } else {
             nose
         }
+    }
+
+    /// Whether a wheel or a hovercraft engine can move the robot along its front.
+    pub fn drives(&self) -> bool {
+        !self.wheels.is_empty() || !self.hovers.is_empty() && self.hover_share.abs() > 0.5
     }
 
     /// Car-like chassis: turning needs the wheels to roll.
@@ -401,40 +423,9 @@ impl AiControls {
             desired[i].fire = active && self.cooldown[i] == 0;
             weights[i] = 0.6;
         }
-        // Coordinate descent evaluates the complete native wiring each time. This
-        // respects shared bindings, switch latches and action-level toggles.
-        for _ in 0..3 {
-            let mut changed = false;
-            for &(ci, key) in &self.analysis.slots {
-                let original = samples[ci][key];
-                let mut best = original;
-                let mut best_score = self.score(&samples, &desired, &weights);
-                let analog = robot.controllers[ci].kind != 2;
-                let levels = [
-                    0.0,
-                    1.0,
-                    forward.abs(),
-                    turn.abs(),
-                    (forward + turn).abs().min(1.0),
-                    (forward - turn).abs().min(1.0),
-                ];
-                for level in levels {
-                    if !analog && level != 0.0 && level != 1.0 {
-                        continue;
-                    }
-                    samples[ci][key] = level;
-                    let s = self.score(&samples, &desired, &weights);
-                    if s + 1e-5 < best_score {
-                        best_score = s;
-                        best = level;
-                    }
-                }
-                samples[ci][key] = best;
-                changed |= (best - original).abs() > 1e-5;
-            }
-            if !changed {
-                break;
-            }
+        self.descend(&mut samples, &desired, &weights, forward, turn);
+        if self.press_pair(&mut samples, &desired, &weights, forward, turn) {
+            self.descend(&mut samples, &desired, &weights, forward, turn);
         }
         let before = self.controls.snapshot();
         let actual = self.controls.evaluate(robot, &samples);
@@ -457,6 +448,100 @@ impl AiControls {
             None
         };
         samples
+    }
+
+    /// Levels worth trying on a key of controller `ci` for this request.
+    fn levels(&self, ci: usize, forward: f32, turn: f32) -> Vec<f32> {
+        let mut levels = vec![0.0, 1.0];
+        if self.analysis.robot.controllers[ci].kind != 2 {
+            for level in [
+                forward.abs(),
+                turn.abs(),
+                (forward + turn).abs().min(1.0),
+                (forward - turn).abs().min(1.0),
+            ] {
+                if !levels.contains(&level) {
+                    levels.push(level);
+                }
+            }
+        }
+        levels
+    }
+
+    /// Coordinate descent evaluates the complete native wiring each time. This
+    /// respects shared bindings, switch latches and action-level toggles.
+    fn descend(
+        &self,
+        samples: &mut [Vec<f32>],
+        desired: &[Command],
+        weights: &[f32],
+        forward: f32,
+        turn: f32,
+    ) {
+        for _ in 0..3 {
+            let mut changed = false;
+            for &(ci, key) in &self.analysis.slots {
+                let original = samples[ci][key];
+                let mut best = original;
+                let mut best_score = self.score(samples, desired, weights);
+                for level in self.levels(ci, forward, turn) {
+                    samples[ci][key] = level;
+                    let s = self.score(samples, desired, weights);
+                    if s + 1e-5 < best_score {
+                        best_score = s;
+                        best = level;
+                    }
+                }
+                samples[ci][key] = best;
+                changed |= (best - original).abs() > 1e-5;
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Driving forward in a full turn stops the wheels of one side. With separate
+    /// Forward and turn keys that takes both at once, and neither helps alone.
+    /// Returns whether a pair of drive keys came closer to the request.
+    fn press_pair(
+        &self,
+        samples: &mut [Vec<f32>],
+        desired: &[Command],
+        weights: &[f32],
+        forward: f32,
+        turn: f32,
+    ) -> bool {
+        // A real gain, not a cheaper way to do the same.
+        const GAIN: f32 = 0.01;
+        let mut best_score = self.score(samples, desired, weights) - GAIN;
+        if best_score <= 0.0 {
+            return false;
+        }
+        let mut best = None;
+        let slots = &self.analysis.drive_slots;
+        for (n, &(ca, ka)) in slots.iter().enumerate() {
+            for &(cb, kb) in &slots[n + 1..] {
+                let original = (samples[ca][ka], samples[cb][kb]);
+                for a in self.levels(ca, forward, turn) {
+                    for b in self.levels(cb, forward, turn) {
+                        samples[ca][ka] = a;
+                        samples[cb][kb] = b;
+                        let s = self.score(samples, desired, weights);
+                        if s < best_score {
+                            best_score = s;
+                            best = Some([(ca, ka, a), (cb, kb, b)]);
+                        }
+                    }
+                }
+                samples[ca][ka] = original.0;
+                samples[cb][kb] = original.1;
+            }
+        }
+        for (c, k, level) in best.into_iter().flatten() {
+            samples[c][k] = level;
+        }
+        best.is_some()
     }
 
     fn score(&self, samples: &[Vec<f32>], desired: &[Command], weights: &[f32]) -> f32 {
@@ -672,6 +757,51 @@ mod tests {
         assert_eq!(drive(0.0, 0.0), [0.0, 0.0]);
     }
     #[test]
+    fn a_full_turn_while_driving_presses_two_keys_at_once() {
+        let (mut r, rig) = fixture();
+        // Forward and Back on one control, Left and Right on another. The left
+        // motor drives forward counter-clockwise, the right one clockwise.
+        r.bindings.retain(|b| b.component == 5);
+        for (c, key, left, right) in [
+            (0, 0, "Counter-clockwise", "Clockwise"),
+            (0, 1, "Clockwise", "Counter-clockwise"),
+            (1, 0, "Clockwise", "Clockwise"),
+            (1, 1, "Counter-clockwise", "Counter-clockwise"),
+        ] {
+            for (part, way) in [(1, left), (3, right)] {
+                r.bindings.push(ControlBinding {
+                    component: part,
+                    controller: [c, 0],
+                    key,
+                    action: format!("Spin {way}"),
+                });
+            }
+        }
+        let mut ai = AiControls::new(WiringAnalysis::new(&r, &rig));
+        let mut native = Controls::default();
+        for (forward, turn, wheels) in [
+            (1.0, 0.0, [1.0, 1.0]),
+            (1.0, 1.0, [0.0, 1.0]),
+            (1.0, -1.0, [1.0, 0.0]),
+            (-1.0, 1.0, [-1.0, 0.0]),
+            (-1.0, -1.0, [0.0, -1.0]),
+        ] {
+            let out = native.evaluate(
+                &r,
+                &ai.samples(Intent {
+                    forward,
+                    turn,
+                    fire: false,
+                }),
+            );
+            assert_eq!(
+                [-out[1].drive, out[3].drive],
+                wheels,
+                "forward {forward}, turn {turn}"
+            );
+        }
+    }
+    #[test]
     fn switches_and_on_off_actions_release_and_toggle() {
         let (mut r, rig) = fixture();
         r.controllers[0].kind = 2;
@@ -690,9 +820,9 @@ mod tests {
         assert_eq!((out[1].drive, out[3].drive), (0.0, 0.0));
     }
     #[test]
-    fn heading_rotates_geometry_and_invalid_bindings_are_ignored() {
+    fn heading_picks_the_front_and_invalid_bindings_are_ignored() {
         let (mut r, rig) = fixture();
-        r.heading = std::f32::consts::FRAC_PI_2;
+        r.heading = PI;
         r.bindings.push(ControlBinding {
             component: 999,
             controller: [99, 99],
@@ -708,7 +838,7 @@ mod tests {
                 fire: false,
             }),
         );
-        assert_eq!((out[1].drive, out[3].drive), (-1.0, 1.0));
+        assert_eq!((out[1].drive, out[3].drive), (1.0, -1.0));
     }
     /// Run with RA2_GAME_DIR pointing at the original game data.
     #[test]

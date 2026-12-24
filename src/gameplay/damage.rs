@@ -19,6 +19,9 @@ pub(crate) struct Solid {
 }
 #[derive(Default, Clone)]
 pub(crate) struct BodyParts {
+    /// Own friction of a body without wheels. It drags on the floor when the robot
+    /// is built to stand on its panels or its flipper.
+    pub hull: Option<Friction>,
     pub solids: Vec<Solid>,
     pub visuals: Vec<(usize, Entity)>,
     pub masses: Vec<(usize, f32)>,

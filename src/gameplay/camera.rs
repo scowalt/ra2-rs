@@ -89,10 +89,11 @@ impl Rig {
             Mode::Player => self.distance = (self.distance - steps * 0.4).clamp(3., 16.),
         }
     }
-    pub fn sample(&mut self, robot: &Transform, velocity: Vec3, dt: f32) -> Frame {
+    /// `front` is the yaw of the robot's front from its chassis's -Z side.
+    pub fn sample(&mut self, robot: &Transform, front: f32, velocity: Vec3, dt: f32) -> Frame {
         // Project the authored front onto the floor, retaining the last heading
         // when the robot tips onto its nose. Roll never rolls the camera.
-        let forward = robot.rotation * Vec3::NEG_Z;
+        let forward = robot.rotation * Quat::from_rotation_y(front) * Vec3::NEG_Z;
         let heading = if Vec2::new(forward.x, forward.z).length_squared() > 0.01 {
             forward.x.atan2(forward.z) + std::f32::consts::PI
         } else {
@@ -138,35 +139,49 @@ mod tests {
         let mut rig = Rig::default();
         let robot = Transform::default();
         assert_eq!(rig.mode, Mode::Automatic);
-        assert_eq!(rig.sample(&robot, Vec3::ZERO, 0.).distance, 10.5);
+        assert_eq!(rig.sample(&robot, 0., Vec3::ZERO, 0.).distance, 10.5);
         rig.orbit(Vec2::splat(10.));
         rig.zoom(1.);
         rig.cycle();
         assert_eq!(rig.mode, Mode::Player);
-        assert_eq!(rig.sample(&robot, Vec3::ZERO, 0.).distance, 6.);
+        assert_eq!(rig.sample(&robot, 0., Vec3::ZERO, 0.).distance, 6.);
         rig.orbit(Vec2::new(25., 10.));
         rig.zoom(1.);
-        let manual = rig.sample(&robot, Vec3::ZERO, 0.);
+        let manual = rig.sample(&robot, 0., Vec3::ZERO, 0.);
         rig.cycle();
-        assert!((rig.sample(&robot, Vec3::ZERO, 0.).distance - 9.9).abs() < 1e-5);
+        assert!((rig.sample(&robot, 0., Vec3::ZERO, 0.).distance - 9.9).abs() < 1e-5);
         rig.cycle();
-        let restored = rig.sample(&robot, Vec3::ZERO, 0.);
+        let restored = rig.sample(&robot, 0., Vec3::ZERO, 0.);
         assert_eq!(
             (manual.yaw, manual.pitch, manual.distance),
             (restored.yaw, restored.pitch, restored.distance)
         );
     }
     #[test]
+    fn the_camera_stays_behind_the_front_that_the_workshop_arrow_shows() {
+        let front = -std::f32::consts::PI;
+        let robot = Transform::from_rotation(Quat::from_rotation_y(-front));
+        for mode in [Mode::Automatic, Mode::Player] {
+            let mut rig = Rig {
+                mode,
+                ..Rig::default()
+            };
+            let frame = rig.sample(&robot, front, Vec3::ZERO, 0.);
+            // This robot faces -Z in the world, so the eye belongs on its +Z side.
+            assert!((frame.eye(frame.pitch) - frame.focus).z > 1., "{mode:?}");
+        }
+    }
+    #[test]
     fn automatic_follow_is_frame_rate_independent_and_takes_short_turns() {
         fn run(hz: u32) -> Frame {
             let mut rig = Rig::default();
             let mut pose = Transform::from_rotation(Quat::from_rotation_y(3.1));
-            rig.sample(&pose, Vec3::ZERO, 0.);
+            rig.sample(&pose, 0., Vec3::ZERO, 0.);
             pose.translation.x = 4.;
             pose.rotation = Quat::from_rotation_y(-3.1);
-            let mut frame = rig.sample(&pose, Vec3::ZERO, 1. / hz as f32);
+            let mut frame = rig.sample(&pose, 0., Vec3::ZERO, 1. / hz as f32);
             for _ in 1..hz {
-                frame = rig.sample(&pose, Vec3::ZERO, 1. / hz as f32);
+                frame = rig.sample(&pose, 0., Vec3::ZERO, 1. / hz as f32);
             }
             frame
         }

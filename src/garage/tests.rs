@@ -2343,7 +2343,8 @@ fn community_robot_drives_and_spins_in_garage() {
     let weapon = std::env::var("RA2_COMMUNITY_WEAPON").map_or(57, |key| key.parse().unwrap());
     let mut stick = crate::touch::DriveMap::new(&robot, rig).expect("no drive stick");
     let mut steer = arena_input::Steer::default();
-    let want = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z)
+    let want = stick
+        .nose(app.world().get::<Transform>(body).unwrap().rotation)
         .xz()
         .normalize();
     if keys.is_none() {
@@ -2375,7 +2376,9 @@ fn community_robot_drives_and_spins_in_garage() {
         if let Some(keys) = &keys {
             press_native_keys(&mut app, &robot, keys);
         } else {
-            let nose = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+            let nose = stick
+                .nose(app.world().get::<Transform>(body).unwrap().rotation)
+                .xz();
             let direction = if frame < 120 { Vec2::ZERO } else { want };
             let levels = stick.drive_levels(nose.to_array(), direction.to_array(), &mut steer);
             apply_key_levels(&mut app, &robot, |code| {
@@ -2809,10 +2812,12 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
     let rig = app.world().resource::<Garage>().rig.clone().unwrap();
     let mut stick = crate::touch::DriveMap::new(&robot, &rig).expect("no drive stick");
     let mut steer = arena_input::Steer::default();
-    let want = (start.rotation * Vec3::NEG_Z).xz().normalize();
+    let want = stick.nose(start.rotation).xz().normalize();
     let mut tilt = 0_f32;
     for _ in 0..240 {
-        let nose = (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+        let nose = stick
+            .nose(app.world().get::<Transform>(body).unwrap().rotation)
+            .xz();
         let levels = stick.drive_levels(nose.to_array(), want.to_array(), &mut steer);
         apply_key_levels(&mut app, &robot, |code| {
             levels
@@ -2924,9 +2929,10 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
             }
         }
         for (k, &ji) in bursts.iter().enumerate() {
+            let stroke = (rig.joints[ji].stop - rig.joints[ji].start).abs();
             assert!(
-                peaks[k] > 1.0,
-                "burst joint {ji} did not fire: peak {:.3} rad",
+                peaks[k] > 0.9 * stroke,
+                "burst joint {ji} did not fire: peak {:.3} of {stroke:.3} rad",
                 peaks[k]
             );
             let final_angle = measure(&mut app, ji);
@@ -2963,6 +2969,112 @@ fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) ->
         turn = turn.max(yaw.abs().to_degrees());
     }
     (speed, turn)
+}
+
+/// Scout on skids: its wheels stay a little above the floor, within the reach of
+/// their ground sensors, and its hull carries the weight.
+fn scout_on_skids() -> (App, RobotDefinition) {
+    let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let wheels: Vec<_> = garage
+        .bodies
+        .iter()
+        .zip(&garage.damage.bodies)
+        .filter(|(_, parts)| !parts.wheels.is_empty())
+        .map(|(entity, _)| *entity)
+        .collect();
+    // The floor supports the hull but lets these tyres through.
+    for wheel in wheels {
+        app.world_mut()
+            .entity_mut(wheel)
+            .insert(CollisionGroups::new(Group::NONE, Group::NONE));
+    }
+    for _ in 0..240 {
+        app.update();
+    }
+    (app, robot)
+}
+
+#[test]
+#[ignore = "requires native Scout"]
+fn a_robot_that_stands_on_its_hull_still_turns() {
+    let friction = |app: &App| {
+        let body = app.world().resource::<Garage>().bodies[0];
+        *app.world().get::<Friction>(body).unwrap()
+    };
+    let (mut app, robot) = scout_on_skids();
+    let own = friction(&app);
+    press_native_keys(&mut app, &robot, &[17]);
+    app.update();
+    assert_eq!(friction(&app), own, "a straight run keeps the hull's grip");
+
+    let body = app.world().resource::<Garage>().bodies[0];
+    press_native_keys(&mut app, &robot, &[30]);
+    let mut turn = 0.;
+    for _ in 0..180 {
+        app.update();
+        turn += app.world().get::<Velocity>(body).unwrap().angular.y / 120.;
+    }
+    assert!(friction(&app).coefficient < own.coefficient);
+    assert!(
+        turn.to_degrees() > 60.,
+        "turned {:.0} deg",
+        turn.to_degrees()
+    );
+
+    app.world_mut().resource_mut::<Garage>().running = false;
+    app.update();
+    assert_eq!(friction(&app), own, "a robot out of the match brakes fully");
+}
+
+#[test]
+#[ignore = "requires native SaberTooth, whose wedge rests on the floor"]
+fn a_robot_on_its_wheels_keeps_its_hull_friction() {
+    let (mut app, robot) = native_garage("AI/Team1/Bot1.bot");
+    for _ in 0..240 {
+        app.update();
+    }
+    let body = app.world().resource::<Garage>().bodies[0];
+    let own = *app.world().get::<Friction>(body).unwrap();
+    press_native_keys(&mut app, &robot, &[30]);
+    for _ in 0..60 {
+        app.update();
+        assert_eq!(*app.world().get::<Friction>(body).unwrap(), own);
+    }
+}
+
+#[test]
+#[ignore = "requires native Big Dog, whose heading arrow points at its chassis's back"]
+fn the_stick_leads_with_the_front_that_the_workshop_arrow_shows() {
+    let (app, robot) = native_garage("AI/Team11/Bot2.bot");
+    let mut app = app;
+    app.update();
+    assert!((robot.heading - std::f32::consts::PI).abs() < 0.01);
+    let garage = app.world().resource::<Garage>();
+    let mut map = crate::touch::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+    let pose = *app.world().get::<Transform>(garage.bodies[0]).unwrap();
+    assert!(
+        map.nose(pose.rotation).z < -0.9,
+        "it enters facing its opponent"
+    );
+    assert_eq!(map.levels(1., 0.), [(17, 1.)], "W is its own Forward key");
+
+    assert_eq!(garage.instance.front, robot.front(), "the camera agrees");
+
+    // An arrow across the wheels names a side that this robot cannot drive towards.
+    let mut sideways = robot.clone();
+    sideways.heading = std::f32::consts::FRAC_PI_2;
+    let mut app = garage_with(sideways.clone());
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let mut map = crate::touch::DriveMap::new(&sideways, garage.rig.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        map.levels(1., 0.),
+        [(31, 1.)],
+        "its -Z side leads, as built"
+    );
+    assert_eq!(garage.instance.front, 0., "the camera agrees");
 }
 
 #[test]

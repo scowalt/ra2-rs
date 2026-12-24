@@ -19,13 +19,23 @@ pub struct DriveMap {
     /// `(controller, key, native code)` of every key the analysis uses to move the chassis.
     slots: Vec<(usize, usize, i32)>,
     steering: bool,
-    pub(super) reversed_arrows: bool,
+    /// Yaw of the robot's front from its chassis's -Z side.
+    front: f32,
+    /// The robot is wired so that its Up key backs away, or its Left key turns right.
+    pub(super) reversed_arrows: Reversed,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) struct Reversed {
+    pub drive: bool,
+    pub turn: bool,
 }
 
 impl DriveMap {
     /// `None` when no key moves the robot (no wheels or no keyboard binding).
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Option<Self> {
-        let analysis = WiringAnalysis::new(robot, rig);
+        let front = WiringAnalysis::front(robot, rig);
+        let analysis = WiringAnalysis::facing(robot, rig, front);
         let steering = analysis.has_steering();
         let mut probe = AiControls::new(analysis.clone());
         let mut used: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -72,16 +82,21 @@ impl DriveMap {
             ai: probe,
             slots,
             steering,
-            reversed_arrows: false,
+            front,
+            reversed_arrows: Reversed::default(),
         };
         // Only correct an unambiguous pair. Tank controls and mixed-key
         // manoeuvres must keep their original keyboard bindings.
-        let mut sole_key = |forward| match map.levels(forward, 0.).as_slice() {
+        let mut sole_key = |forward, turn| match map.levels(forward, turn).as_slice() {
             [(code, _)] => super::keys::key_for(*code),
             _ => None,
         };
-        map.reversed_arrows =
-            sole_key(1.) == Some(KeyCode::ArrowDown) && sole_key(-1.) == Some(KeyCode::ArrowUp);
+        map.reversed_arrows = Reversed {
+            drive: sole_key(1., 0.) == Some(KeyCode::ArrowDown)
+                && sole_key(-1., 0.) == Some(KeyCode::ArrowUp),
+            turn: sole_key(0., 1.) == Some(KeyCode::ArrowRight)
+                && sole_key(0., -1.) == Some(KeyCode::ArrowLeft),
+        };
         map.ai = AiControls::new(analysis);
         Some(map)
     }
@@ -89,6 +104,11 @@ impl DriveMap {
     /// Native key codes the stick drives; their on-screen buttons are redundant.
     pub fn codes(&self) -> BTreeSet<i32> {
         self.slots.iter().map(|s| s.2).collect()
+    }
+
+    /// World direction of the robot's front for a chassis turned by `pose`.
+    pub(crate) fn nose(&self, pose: Quat) -> Vec3 {
+        pose * Quat::from_rotation_y(self.front) * Vec3::NEG_Z
     }
 
     pub(crate) fn drive_levels(
@@ -182,7 +202,7 @@ pub fn update(
     let Some((_, camera)) = cameras.iter().find(|(c, _)| c.is_active) else {
         return;
     };
-    let nose = unit(flat(pose.rotation() * Vec3::NEG_Z));
+    let nose = unit(flat(map.nose(pose.rotation())));
     // Screen right/up on the ground. Looking straight down, "up" is the camera's up vector.
     let right = unit(flat(camera.right().as_vec3()));
     let up = unit(flat(camera.up().as_vec3())).or_else(|| unit(flat(camera.forward().as_vec3())));

@@ -332,6 +332,19 @@ pub(crate) fn robot(
                 &parts.masses,
             ))
         };
+        let grip = Friction {
+            coefficient: if treads.0.is_empty() { friction } else { 0. },
+            combine_rule: if !treads.0.is_empty() {
+                CoefficientCombineRule::Min
+            } else if wheel_contact {
+                CoefficientCombineRule::Max
+            } else {
+                CoefficientCombineRule::Average
+            },
+        };
+        if treads.0.is_empty() && !wheel_contact {
+            parts.hull = Some(grip);
+        }
         let entity = commands
             .spawn((
                 Name::new(body.name.clone()),
@@ -344,16 +357,7 @@ pub(crate) fn robot(
                 Sleeping::disabled(),
                 Ccd::enabled(),
                 AdditionalSolverIterations(16),
-                Friction {
-                    coefficient: if treads.0.is_empty() { friction } else { 0. },
-                    combine_rule: if !treads.0.is_empty() {
-                        CoefficientCombineRule::Min
-                    } else if wheel_contact {
-                        CoefficientCombineRule::Max
-                    } else {
-                        CoefficientCombineRule::Average
-                    },
-                },
+                grip,
                 Restitution::coefficient(0.03),
                 Damping {
                     linear_damping: 0.03,
@@ -520,6 +524,7 @@ pub(crate) fn robot(
     garage.zones = smart_zones::build(robot, &rig, &assembly, &models, catalog);
     devices::spawn(commands, garage, &rig, catalog, meshes, materials, images);
     garage.controls = Controls::default();
+    garage.front = crate::battle::ai_controls::WiringAnalysis::front(robot, &rig);
     garage.document = Some(robot.clone());
     garage.rig = Some(rig);
     Ok(())
