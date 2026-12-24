@@ -2971,13 +2971,77 @@ fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) ->
     (speed, turn)
 }
 
+/// Scout on skids: its wheels stay a little above the floor, within the reach of
+/// their ground sensors, and its hull carries the weight.
+fn scout_on_skids() -> (App, RobotDefinition) {
+    let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let wheels: Vec<_> = garage
+        .bodies
+        .iter()
+        .zip(&garage.damage.bodies)
+        .filter(|(_, parts)| !parts.wheels.is_empty())
+        .map(|(entity, _)| *entity)
+        .collect();
+    // The floor supports the hull but lets these tyres through.
+    for wheel in wheels {
+        app.world_mut()
+            .entity_mut(wheel)
+            .insert(CollisionGroups::new(Group::NONE, Group::NONE));
+    }
+    for _ in 0..240 {
+        app.update();
+    }
+    (app, robot)
+}
+
+#[test]
+#[ignore = "requires native Scout"]
+fn a_robot_that_stands_on_its_hull_still_turns() {
+    let friction = |app: &App| {
+        let body = app.world().resource::<Garage>().bodies[0];
+        *app.world().get::<Friction>(body).unwrap()
+    };
+    let (mut app, robot) = scout_on_skids();
+    let own = friction(&app);
+    press_native_keys(&mut app, &robot, &[17]);
+    app.update();
+    assert_eq!(friction(&app), own, "a straight run keeps the hull's grip");
+
+    let body = app.world().resource::<Garage>().bodies[0];
+    press_native_keys(&mut app, &robot, &[30]);
+    let mut turn = 0.;
+    for _ in 0..180 {
+        app.update();
+        turn += app.world().get::<Velocity>(body).unwrap().angular.y / 120.;
+    }
+    assert!(friction(&app).coefficient < own.coefficient);
+    assert!(
+        turn.to_degrees() > 60.,
+        "turned {:.0} deg",
+        turn.to_degrees()
+    );
+
+    app.world_mut().resource_mut::<Garage>().running = false;
+    app.update();
+    assert_eq!(friction(&app), own, "a robot out of the match brakes fully");
+}
+
 #[test]
 #[ignore = "requires native SaberTooth, whose wedge rests on the floor"]
-fn a_robot_that_drags_its_hull_still_turns() {
-    let robot = crate::test_assets::robot("AI/Team1/Bot1.bot");
-    let (_, turn) = key_handling(&robot, [30]);
-    println!("HULL DRAG {} turned {turn:.0} deg", robot.name);
-    assert!(turn > 110., "the floor holds the hull: {turn:.0} deg");
+fn a_robot_on_its_wheels_keeps_its_hull_friction() {
+    let (mut app, robot) = native_garage("AI/Team1/Bot1.bot");
+    for _ in 0..240 {
+        app.update();
+    }
+    let body = app.world().resource::<Garage>().bodies[0];
+    let own = *app.world().get::<Friction>(body).unwrap();
+    press_native_keys(&mut app, &robot, &[30]);
+    for _ in 0..60 {
+        app.update();
+        assert_eq!(*app.world().get::<Friction>(body).unwrap(), own);
+    }
 }
 
 #[test]
@@ -3011,28 +3075,6 @@ fn the_stick_leads_with_the_front_that_the_workshop_arrow_shows() {
         "its -Z side leads, as built"
     );
     assert_eq!(garage.instance.front, 0., "the camera agrees");
-}
-
-#[test]
-#[ignore = "requires native SaberTooth, whose wedge rests on the floor"]
-fn a_robot_out_of_the_match_brakes_with_its_whole_hull() {
-    let (mut app, robot) = native_garage("AI/Team1/Bot1.bot");
-    for _ in 0..240 {
-        app.update();
-    }
-    let friction = |app: &App| {
-        let body = app.world().resource::<Garage>().bodies[0];
-        *app.world().get::<Friction>(body).unwrap()
-    };
-    let own = friction(&app);
-    press_native_keys(&mut app, &robot, &[17]);
-    for _ in 0..30 {
-        app.update();
-    }
-    assert!(friction(&app).coefficient < own.coefficient);
-    app.world_mut().resource_mut::<Garage>().running = false;
-    app.update();
-    assert_eq!(friction(&app), own);
 }
 
 #[test]
