@@ -24,17 +24,15 @@ use ra2_formats::{
 use std::{f32::consts::TAU, path::PathBuf};
 
 const LAYER: usize = 12;
-/// Seconds the prize takes to turn once on its pedestal.
-const TURN: f32 = 16.;
 /// Illuminance of a light of intensity 1. The original clamps its lights at the texture's own
 /// colour. At this value the two lights together bring a prize's front to about that.
 const FULL_LIGHT: f32 = 1250.;
 
 #[derive(Component)]
 pub(super) struct ShowcaseCamera;
-/// Everything of the prize but its pedestal.
+/// Everything of the prize but its pedestal, with its origin in the middle of the prize.
 #[derive(Component)]
-pub(super) struct Turntable;
+pub(crate) struct DisplayedPrize;
 
 /// What the scene shows. A new value replaces the scene, `None` removes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,9 +81,7 @@ pub(super) fn update(
     hq: Res<Headquarters>,
     nav: Res<Navigation>,
     catalog: Res<Catalog>,
-    time: Res<Time<Real>>,
     mut cameras: Query<(&mut Camera, &mut Transform, &mut Projection), With<ShowcaseCamera>>,
-    mut turntables: Query<&mut Transform, (With<Turntable>, Without<ShowcaseCamera>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -95,9 +91,6 @@ pub(super) fn update(
     };
     // The menu camera reads the backdrop at the start of the next frame, so follow it from there.
     camera.is_active = backdrop.0;
-    for mut turntable in &mut turntables {
-        turntable.rotate_y(TAU / TURN * time.delta_secs());
-    }
     let page = if nav.page == Page::Settings {
         nav.back
     } else {
@@ -246,7 +239,9 @@ fn spawn(
             LAYER,
         );
         commands.entity(pedestal).insert(ChildOf(root));
-        commands.entity(prize).insert((Turntable, ChildOf(root)));
+        commands
+            .entity(prize)
+            .insert((DisplayedPrize, ChildOf(root)));
     }
     Ok((root, scene))
 }
@@ -295,7 +290,7 @@ fn omni(light: &OmniLight, focus: Vec3) -> (PointLight, Transform) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::{flow::Finished, run::EventRun, spec, spec::Prize};
     use super::*;
     use bevy::{
@@ -355,7 +350,7 @@ mod tests {
             .add_systems(Update, update);
     }
 
-    fn headless(root: &Path) -> App {
+    pub fn headless(root: &Path) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
             .init_asset::<Mesh>()
@@ -366,7 +361,7 @@ mod tests {
         app
     }
 
-    fn finish(app: &mut App, model: Option<&str>) {
+    pub fn finish(app: &mut App, model: Option<&str>) {
         let ai: Vec<_> = (0..15).map(|team| (team, 0)).collect();
         app.world_mut().resource_mut::<Event>().finished = Some(Finished {
             run: EventRun::start(0, 0, 2, 4, &ai, 7).unwrap(),
@@ -382,7 +377,7 @@ mod tests {
 
     fn prizes_on_show(app: &mut App) -> usize {
         app.world_mut()
-            .query::<&Turntable>()
+            .query::<&DisplayedPrize>()
             .iter(app.world())
             .count()
     }
@@ -447,7 +442,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed original game"]
-    fn the_scene_stays_behind_options_and_the_prize_turns() {
+    fn the_scene_stays_behind_options_and_the_prize_stands_still() {
         let mut app = headless(&crate::test_assets::game_dir());
         finish(
             &mut app,
@@ -464,10 +459,9 @@ mod tests {
         assert_eq!(app.world().resource::<Showcase>().root, root);
         let mut prizes = app
             .world_mut()
-            .query_filtered::<&Transform, With<Turntable>>();
-        let turned = prizes.single(app.world()).unwrap().rotation;
-        assert!(turned.angle_between(Quat::IDENTITY) > 0.001);
-        assert!((turned * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-4));
+            .query_filtered::<&Transform, With<DisplayedPrize>>();
+        let prize = prizes.single(app.world()).unwrap();
+        assert_eq!(prize.rotation, Quat::IDENTITY);
     }
 
     #[derive(Resource, Default)]
@@ -549,7 +543,7 @@ mod tests {
     fn turn(app: &mut App, angle: f32) {
         let mut prizes = app
             .world_mut()
-            .query_filtered::<&mut Transform, With<Turntable>>();
+            .query_filtered::<&mut Transform, With<DisplayedPrize>>();
         for mut prize in prizes.iter_mut(app.world_mut()) {
             prize.rotation = Quat::from_rotation_y(angle);
         }

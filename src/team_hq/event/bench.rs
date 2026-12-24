@@ -482,6 +482,7 @@ mod tests {
                 destruction_check: false,
                 damage_demo: false,
                 damage_check: false,
+                plugins: Default::default(),
             })
             .insert_resource(assets)
             .insert_resource(catalog)

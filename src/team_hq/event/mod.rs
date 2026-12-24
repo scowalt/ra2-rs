@@ -20,6 +20,9 @@ pub(super) use catalogue::EventCatalogue;
 pub(super) use flow::{Event, active_run, enter, open_cell};
 pub(super) use run::EventRun;
 pub(super) use settle::{Availability, calendar};
+pub(crate) use showcase::DisplayedPrize;
+#[cfg(test)]
+pub(crate) use showcase::tests as showcase_tests;
 
 pub(super) struct EventPlugin;
 impl Plugin for EventPlugin {

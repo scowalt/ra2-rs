@@ -3,7 +3,7 @@
 use super::{
     flow::Event,
     run::{Entrant, Stage, round_points},
-    showcase::{self, ShowcaseCamera, Turntable},
+    showcase::{self, DisplayedPrize, ShowcaseCamera},
 };
 use crate::{
     battle::{MatchCamera, Phase, Session},
@@ -227,7 +227,7 @@ fn expect_scores(world: &mut World) {
 /// The results window stands before the arena, with `prizes` prizes in it; every other page on black.
 fn expect_showcase(world: &mut World, open: bool, prizes: usize) {
     assert_eq!(world.resource::<crate::frontend::Backdrop>().0, open);
-    let shown = world.query::<&Turntable>().iter(world).count();
+    let shown = world.query::<&DisplayedPrize>().iter(world).count();
     assert_eq!(shown, prizes);
     let mut cameras = world.query_filtered::<&Camera, With<ShowcaseCamera>>();
     assert_eq!(cameras.single(world).unwrap().is_active, open);

@@ -4,7 +4,7 @@ use bevy::{
     window::{MonitorSelection, PresentMode, WindowMode},
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 // Keep saved linear percentages compatible with earlier settings files.
 // Equal slider travel gives finer gain changes near silence.
@@ -37,6 +37,8 @@ pub struct EngineSettings {
     pub ui_appearance: String,
     /// Local player identity, restored before the multiplayer screen is built.
     pub multiplayer_name: String,
+    /// Ids of the optional plugins that are switched on. An id this build doesn't know is kept.
+    pub plugins: BTreeSet<String>,
     // Linear gain in percent. Older RON files store whole percentages.
     pub music_volume: f32,
     pub game_volume: f32,
@@ -57,6 +59,7 @@ impl Default for EngineSettings {
             event_size: 4,
             ui_appearance: "original".into(),
             multiplayer_name: "Player".into(),
+            plugins: BTreeSet::new(),
             music_volume: volume_gain_percent(30.),
             game_volume: volume_gain_percent(30.),
         }
@@ -206,6 +209,7 @@ mod tests {
             music_volume: 0.,
             effects: false,
             damage_messages: false,
+            plugins: ["one".into(), "from-a-later-build".into()].into(),
             ..default()
         };
         let restored: EngineSettings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
@@ -221,6 +225,10 @@ mod tests {
         assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
         assert_eq!(legacy.music_volume, 35.);
         assert!(legacy.damage_messages);
+        assert!(
+            legacy.plugins.is_empty(),
+            "the default game is the original"
+        );
         assert_eq!(legacy.event_size, 4);
         for event_size in [0, 3, 5] {
             assert!(
@@ -299,6 +307,7 @@ mod tests {
         let older = store.load();
         assert_eq!(older.multiplayer_name, "Scout");
         assert!(older.damage_messages);
+        assert!(older.plugins.is_empty());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
