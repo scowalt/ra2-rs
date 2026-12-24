@@ -32,100 +32,142 @@ fn scout_ai_drives_toward_opponent_headlessly() {
     check_approach("AI/Team0/Bot0.bot", "front", Vec2::new(0., 1.));
 }
 
-#[test]
-#[ignore = "requires original assets; known failure: Scout stalls on bridge approach"]
-fn scout_navigates_from_lower_floor_towards_bridge() {
-    let (mut app, _) = native_garage("AI/Team0/Bot0.bot");
+/// Bridge of Doom with a parked C.R.U.S.H. at `opponent` and a computer robot at `start`.
+fn on_the_bridge_arena(path: &str, start: Vec3, opponent: Vec3) -> (App, [Entity; 2]) {
+    let (mut app, _) = native_garage(path);
     app.update();
-    let root = crate::test_assets::game_dir();
-    let descriptor = crate::content::arenas::load(&root)
+    let arena = crate::content::arenas::load(&crate::test_assets::game_dir())
         .unwrap()
         .into_iter()
         .find(|a| a.key == "bridge")
         .unwrap();
-    let (context, bodies) = {
-        let garage = app.world().resource::<Garage>();
-        (garage.context, garage.bodies.clone())
-    };
-    let old_environment: Vec<Entity> = app
+    let garage: Vec<Entity> = app
         .world_mut()
         .query::<(Entity, &Name)>()
         .iter(app.world())
         .filter(|(_, name)| name.as_str() == "Garage walls and floor")
         .map(|(entity, _)| entity)
         .collect();
-    for entity in old_environment {
-        if let Ok(e) = app.world_mut().get_entity_mut(entity) {
-            e.despawn();
-        }
+    for entity in garage {
+        app.world_mut().despawn(entity);
     }
-    let loaded = app
+    let robots = [("Teams/Team0/Bot0.bot", opponent), (path, start)]
+        .map(|(path, at)| (crate::test_assets::robot(path), at));
+    let session = app
         .world_mut()
         .run_system_once(
             move |mut commands: Commands,
+                  mut garage: ResMut<Garage>,
                   catalog: Res<crate::editor::catalog::Catalog>,
                   mut meshes: ResMut<Assets<Mesh>>,
                   mut materials: ResMut<Assets<StandardMaterial>>,
                   mut images: ResMut<Assets<Image>>| {
-                super::arena::spawn(
+                garage.instance.clear(&mut commands);
+                let context = garage.context;
+                let loaded = super::arena::spawn(
                     &mut commands,
                     context,
-                    false,
-                    &descriptor,
+                    true,
+                    &arena,
                     &catalog,
                     &mut meshes,
                     &mut materials,
                     &mut images,
                 )
+                .unwrap();
+                let robots = std::array::from_fn::<_, 2, _>(|i| {
+                    let (document, at) = &robots[i];
+                    let mut robot =
+                        RobotInstance::new(i as u32 + 1, context, GarageConfig::default());
+                    robot.group = Group::from_bits_retain(2 << i);
+                    let centre = Vec3::new(0., at.y, 0.);
+                    robot.placement =
+                        Some(Transform::from_translation(*at).looking_at(centre, Vec3::Y));
+                    crate::gameplay::spawn::robot(
+                        &mut commands,
+                        &mut robot,
+                        document,
+                        &catalog,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                    .unwrap();
+                    robot.active = true;
+                    robot.running = true;
+                    robot
+                });
+                Session {
+                    context,
+                    phase: Phase::Playing,
+                    robots: robots.into(),
+                    arena_state: loaded.state,
+                    hazards_runtime: loaded.traps,
+                    environment: loaded.entities,
+                    ..default()
+                }
             },
         )
-        .unwrap()
         .unwrap();
-    let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-    let start = Vec3::new(0., -1.95, 6.5);
-    for &body in &bodies {
-        app.world_mut()
-            .get_mut::<Transform>(body)
-            .unwrap()
-            .translation += start - initial;
-        *app.world_mut().get_mut::<Velocity>(body).unwrap() = Velocity::zero();
-    }
-    let goal = Vec3::new(0., -0.2, 0.);
-    let target_body = app
-        .world_mut()
-        .spawn((RobotBody, Transform::from_translation(goal)))
-        .id();
-    let mut scout = std::mem::replace(
-        &mut app.world_mut().resource_mut::<Garage>().instance,
-        RobotInstance::new(0, context, GarageConfig::default()),
-    );
-    scout.id = 2;
-    scout.running = true;
-    let mut target = RobotInstance::new(1, context, GarageConfig::default());
-    target.running = true;
-    target.bodies.push(target_body);
-    target.damage.bodies.push(BodyParts::default());
-    app.insert_resource(Session {
-        context,
-        phase: Phase::Playing,
-        robots: vec![target, scout],
-        arena_state: loaded.state,
-        environment: loaded.entities,
-        ..default()
-    });
-    start_ai(&mut app);
-    let mut best = start.distance(goal);
-    let mut highest = start.y;
-    for _ in 0..(crate::STEP.recip() as usize * 120) {
+    let bodies = [0, 1].map(|i| session.robots[i].bodies[0]);
+    app.insert_resource(session);
+    for _ in 0..120 {
         app.update();
-        let position = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-        best = best.min(position.distance(goal));
-        highest = highest.max(position.y);
     }
-    assert!(
-        best < 2.5 && highest > start.y + 0.5,
-        "Scout did not climb from lower bridge floor: closest={best:.2}, highest={highest:.2}"
+    start_ai(&mut app);
+    (app, bodies)
+}
+const PIT: f32 = -1.3;
+
+fn check_bridge_crossing(path: &str) {
+    let (mut app, bodies) = on_the_bridge_arena(
+        path,
+        Vec3::new(8.0, -0.72, -6.5),
+        Vec3::new(-7.9, -0.72, 6.4),
     );
+    for tick in 0..20 * crate::STEP.recip() as usize {
+        app.update();
+        let [opponent, me] = bodies.map(|b| app.world().get::<Transform>(b).unwrap().translation);
+        assert!(me.y > PIT, "{path} fell off at {me} after {tick} steps");
+        if me.distance(opponent) < 2.8 {
+            return;
+        }
+    }
+    let end = app.world().get::<Transform>(bodies[1]).unwrap();
+    panic!("{path} did not cross: {}", end.translation);
+}
+
+macro_rules! bridge_test {
+    ($name:ident, $path:literal) => {
+        #[test]
+        #[ignore = "requires original robots and Bridge of Doom (RA2_GAME_DIR)"]
+        fn $name() {
+            check_bridge_crossing($path);
+        }
+    };
+}
+bridge_test!(scout_crosses_the_bridge, "AI/Team0/Bot0.bot");
+// Its wedge scrapes the floor and used to jam under the ramp.
+bridge_test!(flapjack_crosses_the_bridge, "AI/Team8/Bot0.bot");
+bridge_test!(razor_crosses_the_bridge, "AI/Team10/Bot1.bot");
+
+#[test]
+#[ignore = "requires original robots and Bridge of Doom (RA2_GAME_DIR)"]
+fn scout_leaves_the_pit_and_drives_onto_the_bridge() {
+    let (mut app, bodies) = on_the_bridge_arena(
+        "AI/Team0/Bot0.bot",
+        Vec3::new(0.0, -2.23, 3.0),
+        Vec3::new(0.0, -0.18, 0.0),
+    );
+    let mut last = Vec3::ZERO;
+    for _ in 0..40 * crate::STEP.recip() as usize {
+        app.update();
+        last = app.world().get::<Transform>(bodies[1]).unwrap().translation;
+        if last.x.abs() < 3.0 && last.z.abs() < 2.6 && last.y > -0.5 {
+            return;
+        }
+    }
+    panic!("Scout did not reach the bridge: {last}");
 }
 
 /// Robot 2 is the native robot, settled on the garage floor; robot 1 is a bare target.
