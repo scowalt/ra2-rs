@@ -1,42 +1,10 @@
-//! Rules of a competition season: standings, its end, the trophy and the league tier.
+//! Rules of a competition season: standings, its end and the trophy.
 //! Everything here was read from the original executable, except where a comment says otherwise.
 use crate::season::Season;
 
 pub const SEASON_EVENTS: usize = 9;
 /// The original adds this path to the prize list as it is, without the `UI\` of event trophies.
 pub const GOLDEN_SAWBLADE: &str = r"teamhq\golden_sawblade.tga";
-
-/// The original names three tiers but leaves every team in the first one and saves no tier in
-/// Teams.txt. Promotion is this port's rule: each Golden Sawblade moves the team up one tier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum League {
-    Amateur,
-    SemiProfessional,
-    Professional,
-}
-impl League {
-    fn after(titles: usize) -> Self {
-        match titles {
-            0 => Self::Amateur,
-            1 => Self::SemiProfessional,
-            _ => Self::Professional,
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Amateur => "Amateur",
-            Self::SemiProfessional => "Semi-Professional",
-            Self::Professional => "Professional",
-        }
-    }
-    pub fn next(self) -> Option<Self> {
-        match self {
-            Self::Amateur => Some(Self::SemiProfessional),
-            Self::SemiProfessional => Some(Self::Professional),
-            Self::Professional => None,
-        }
-    }
-}
 
 /// The groups of final places that get their own end-of-season message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,14 +55,6 @@ pub fn draw_schedule(events: usize, seed: u64) -> Vec<usize> {
 impl Season {
     pub fn place(&self) -> u32 {
         place(self.points, &self.opponents)
-    }
-    pub fn league(&self) -> League {
-        let titles = self
-            .prizes
-            .iter()
-            .filter(|prize| prize.eq_ignore_ascii_case(GOLDEN_SAWBLADE.as_bytes()))
-            .count();
-        League::after(titles)
     }
     /// Ends the season on its final standings and starts the next one with `schedule`.
     pub fn close(&mut self, schedule: Vec<usize>) {
@@ -168,11 +128,10 @@ mod tests {
     }
 
     #[test]
-    fn first_place_earns_the_golden_sawblade_and_a_promotion() {
+    fn first_place_earns_the_golden_sawblade() {
         let mut season = played(400, [100; 15]);
         season.close(vec![3, 1, 2]);
         assert_eq!(season.prizes, [GOLDEN_SAWBLADE.as_bytes().to_vec()]);
-        assert_eq!(season.league(), League::SemiProfessional);
         assert_eq!((season.seasons_played, season.best_rank), (1, 1));
         assert_eq!((season.points, season.opponents.clone()), (0, vec![0; 15]));
         assert_eq!(season.schedule, Some(vec![3, 1, 2]));
@@ -180,37 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn other_places_earn_no_trophy_and_stay_in_the_tier() {
+    fn other_places_earn_no_trophy() {
         let mut season = played(100, [200; 15]);
         season.prizes = vec![br"UI\teamhq\events\trophies\Cup.tga".to_vec()];
         season.close(vec![1]);
         assert_eq!(season.prizes.len(), 1);
-        assert_eq!(season.league(), League::Amateur);
         assert_eq!((season.seasons_played, season.best_rank), (1, 16));
-    }
-
-    #[test]
-    fn two_titles_reach_the_top_tier_and_a_bad_season_does_not_relegate() {
-        let mut season = played(400, [100; 15]);
-        let mut tiers = vec![season.league()];
-        for points in [400, 400, 400, 0] {
-            season.points = points;
-            season.opponents.fill(100);
-            season.close(vec![]);
-            tiers.push(season.league());
-        }
-        assert_eq!(
-            tiers,
-            [
-                League::Amateur,
-                League::SemiProfessional,
-                League::Professional,
-                League::Professional,
-                League::Professional
-            ]
-        );
-        assert_eq!(tiers[0].next(), Some(tiers[1]));
-        assert_eq!(tiers[2].next(), None);
     }
 
     #[test]

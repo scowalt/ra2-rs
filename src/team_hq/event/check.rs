@@ -1060,13 +1060,9 @@ fn two_season_ends() -> Vec<Step> {
         );
     }));
     s.extend(click("league button"));
-    s.extend(look("31-semi-professional-league"));
+    s.extend(look("31-league-season-3"));
     s.push(act(|w| {
         let ui = w.resource::<legacy_ui::State>();
-        assert_eq!(
-            ui.values["competition level"],
-            "SEMI-PROFESSIONAL LEAGUE STANDINGS"
-        );
         assert_eq!(ui.values["season"], "Season 3");
     }));
     s

@@ -5,6 +5,7 @@
 //! it, the core gets a small extension point that does nothing by default.
 mod commentary;
 mod cut_fades;
+mod league_promotion;
 mod quick_import;
 mod repair_all;
 mod round_calls;
@@ -64,6 +65,14 @@ const REGISTRY: &[Registered] = &[
             description: "The prize turns on its pedestal",
         },
         add: turning_prize::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: league_promotion::ID,
+            name: "League Promotion",
+            description: "Each Golden Sawblade moves the team up a league",
+        },
+        add: league_promotion::add,
     },
     Registered {
         item: PluginItem {

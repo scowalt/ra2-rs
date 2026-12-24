@@ -22,6 +22,7 @@ pub(crate) use flow::tests as flow_tests;
 pub(crate) use flow::{Event, save_or_settle};
 pub(super) use flow::{active_run, enter, open_cell};
 pub(crate) use run::{EventRun, Stage};
+pub(crate) use season_end::Ceremony;
 pub(super) use settle::{Availability, calendar};
 pub(crate) use showcase::DisplayedPrize;
 #[cfg(test)]
