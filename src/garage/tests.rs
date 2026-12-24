@@ -39,6 +39,7 @@ pub(crate) fn garage_with(robot: RobotDefinition) -> App {
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<Image>>()
+        .init_resource::<crate::multiplayer::Multiplayer>()
         .insert_resource(catalog);
     let context = app
         .world_mut()

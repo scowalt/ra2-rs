@@ -20,6 +20,7 @@ use crate::{
     gameplay::{RobotBody, RobotInstance},
     legacy_ui,
 };
+pub(crate) use ai::computer_drives;
 pub(crate) use announcer::{Announcer, Scene};
 use arena_core::match_rules::Mode;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};

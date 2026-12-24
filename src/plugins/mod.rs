@@ -6,6 +6,7 @@
 mod commentary;
 mod cut_fades;
 mod league_promotion;
+mod player_zones;
 mod quick_import;
 mod repair_all;
 mod round_calls;
@@ -81,6 +82,14 @@ const REGISTRY: &[Registered] = &[
             description: "Import Bot fills an empty slot without selecting it",
         },
         add: quick_import::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: player_zones::ID,
+            name: "SmartZones for Players",
+            description: "Zones also fire the weapons of robots you drive",
+        },
+        add: player_zones::add,
     },
 ];
 
