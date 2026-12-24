@@ -34,6 +34,8 @@ struct Wheel {
     component: usize,
     forward_sign: f32,
     side: f32,
+    /// Distance in front of the middle of the chassis.
+    along: f32,
 }
 
 /// Immutable wiring and geometry derived from one robot and its resolved rig.
@@ -42,6 +44,8 @@ pub struct WiringAnalysis {
     robot: RobotDefinition,
     wheels: Vec<Wheel>,
     steering: Vec<(usize, f32)>,
+    /// One key drives the fixed wheels of the two sides apart.
+    tank: bool,
     /// Hovercraft engines: forward and turn are direct commands.
     hovers: Vec<usize>,
     weapons: Vec<usize>,
@@ -129,6 +133,7 @@ impl WiringAnalysis {
                         component: joint.component,
                         forward_sign: tangent.signum(),
                         side: if side.is_finite() { side } else { 0.0 },
+                        along: position.dot(forward),
                     });
                     continue;
                 }
@@ -198,11 +203,44 @@ impl WiringAnalysis {
                 }
             }
         }
+        // A robot can turn like a tank and have steered wheels as well, as BEAR does.
+        let steered = |w: &Wheel| steering.iter().any(|&(i, _)| i == w.component);
+        let fixed: Vec<Wheel> = wheels.iter().copied().filter(|w| !steered(w)).collect();
+        let push = |w: &Wheel, (c, key): (usize, usize)| {
+            let mut command = Command::default();
+            for b in robot.bindings.iter().filter(|b| {
+                b.component == w.component
+                    && b.key == key
+                    && b.controller == robot.controllers[c].position
+            }) {
+                command.apply(&robot.components[b.component].class, &b.action, 1.0, false);
+            }
+            command.drive * w.forward_sign
+        };
+        let tank = slots.iter().any(|&slot| {
+            fixed.iter().any(|w| push(w, slot) > 0.0) && fixed.iter().any(|w| push(w, slot) < 0.0)
+        });
+        for w in &mut wheels {
+            if steered(w) || !steering.is_empty() && !tank {
+                w.side = 0.0;
+            }
+        }
+        // Wheels that steer behind the fixed axle swing the tail, not the nose.
+        let axle = fixed.iter().map(|w| w.along).sum::<f32>() / fixed.len() as f32;
+        for (component, sign) in &mut steering {
+            if wheels
+                .iter()
+                .any(|w| w.component == *component && w.along < axle)
+            {
+                *sign = -*sign;
+            }
+        }
         let side_scale = wheels.iter().map(|w| w.side.abs()).fold(0.0_f32, f32::max);
         Self {
             robot: robot.clone(),
             wheels,
             steering,
+            tank,
             hovers,
             weapons,
             slots,
@@ -233,9 +271,10 @@ impl WiringAnalysis {
         !self.wheels.is_empty() || !self.hovers.is_empty() && self.hover_share.abs() > 0.5
     }
 
-    /// Car-like chassis: turning needs the wheels to roll.
+    /// Car-like chassis: turning needs the wheels to roll. A robot that also turns
+    /// like a tank is not one.
     pub fn has_steering(&self) -> bool {
-        !self.steering.is_empty()
+        !self.steering.is_empty() && !self.tank
     }
     /// Number of wheel joints whose direction could be inferred.
     #[cfg(test)]
@@ -361,14 +400,8 @@ impl AiControls {
             } else {
                 0.0
             };
-            desired[wheel.component].drive = (forward
-                - if self.analysis.steering.is_empty() {
-                    turn * side
-                } else {
-                    0.0
-                })
-            .clamp(-1.0, 1.0)
-                * wheel.forward_sign;
+            desired[wheel.component].drive =
+                (forward - turn * side).clamp(-1.0, 1.0) * wheel.forward_sign;
             weights[wheel.component] = 1.0;
         }
         for &(i, sign) in &self.analysis.steering {
