@@ -15,6 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Hammers, spikes and other jointed parts. They rest inside the fixed scenery, and the
 /// original arena files turn off collisions between the two.
 const MECHANISM: Group = Group::GROUP_32;
+/// Scripted hinge force in this solver's units: enough for a Hellraiser to toss a robot, but
+/// not for a hammer to press one into the floor, which ejects it at hundreds of m/s.
+const HINGE_FORCE: f32 = 5.;
 /// Everything of the arena that a ray should hit.
 pub(crate) const SCENERY: Group = Group::GROUP_1.union(MECHANISM);
 #[derive(Clone, Debug)]
@@ -119,6 +122,16 @@ fn display_names(raw: &Model, body: &Body) -> BTreeSet<String> {
     }
     names
 }
+/// Whether every vertex lies behind every face, to 1% of the object's size.
+fn convex(object: &arena_core::Object) -> bool {
+    let vertices = &object.vertices;
+    let size = vertices.iter().map(|v| v.length()).fold(0., f32::max);
+    object.faces.iter().all(|face| {
+        let [a, b, c] = face.vertices.map(|i| vertices[i]);
+        let outward = (b - a).cross(c - a).normalize_or_zero();
+        vertices.iter().all(|v| (v - a).dot(outward) < 0.01 * size)
+    })
+}
 fn shape(model: &Model, body: &Body) -> Result<Option<Collider>, String> {
     if body.disabled {
         return Ok(None);
@@ -134,6 +147,13 @@ fn shape(model: &Model, body: &Body) -> Result<Option<Collider>, String> {
     };
     // Proxies are reusable local geometry, e.g. both saws/teeth share one authored mesh.
     let vertices = object.vertices.clone();
+    // A mesh collider is hollow: a robot caught inside a hammer is ejected instead of pushed.
+    if body.mass > 0.
+        && convex(object)
+        && let Some(solid) = Collider::convex_hull(&vertices)
+    {
+        return Ok(Some(solid));
+    }
     Ok(Some(
         Collider::trimesh(
             vertices,
@@ -162,7 +182,6 @@ pub(crate) fn spawn(
     hazards: bool,
     descriptor: &Arena,
     catalog: &Catalog,
-    tuning: &crate::config::GarageConfig,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -175,7 +194,7 @@ pub(crate) fn spawn(
         ))
         .id();
     let result = spawn_inner(
-        commands, context, root, hazards, descriptor, catalog, tuning, meshes, materials, images,
+        commands, context, root, hazards, descriptor, catalog, meshes, materials, images,
     );
     if result.is_err() {
         commands.entity(root).despawn();
@@ -190,7 +209,6 @@ fn spawn_inner(
     enabled: bool,
     descriptor: &Arena,
     catalog: &Catalog,
-    tuning: &crate::config::GarageConfig,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -442,7 +460,7 @@ fn spawn_inner(
                 linear: false,
                 axis,
                 limits,
-                force_scale: tuning.motor_force_scale,
+                force_scale: HINGE_FORCE,
             },
         );
     }
@@ -680,7 +698,6 @@ mod tests {
                             true,
                             &arena,
                             &catalog,
-                            &crate::config::GarageConfig::default(),
                             &mut meshes,
                             &mut materials,
                             &mut images,
@@ -817,6 +834,140 @@ mod tests {
                 .then(|| format!("ended at {low:.2}..{high:.2}, off its zone {min:.2}..{max:.2}"))
         }
     }
+    /// What a hazard did to a robot that stood still on its zone through two strikes.
+    struct Struck {
+        damage: f32,
+        speed: f32,
+        rise: f32,
+    }
+    fn strike(bot: &str, key: &str, trap: usize) -> Struck {
+        use crate::garage::{Garage, tests::native_garage};
+        let descriptor = crate::content::arenas::load(&crate::test_assets::game_dir())
+            .unwrap()
+            .into_iter()
+            .find(|a| a.key == key)
+            .unwrap();
+        let (mut app, _) = native_garage(bot);
+        for _ in 0..240 {
+            app.update();
+        }
+        let context = app.world().resource::<Garage>().context;
+        let garage = app
+            .world_mut()
+            .query::<(Entity, &Name)>()
+            .iter(app.world())
+            .filter(|(_, name)| name.as_str() == "Garage walls and floor")
+            .map(|(e, _)| e)
+            .collect::<Vec<_>>();
+        for e in garage {
+            app.world_mut().entity_mut(e).remove::<Collider>();
+        }
+        let loaded = app
+            .world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      catalog: Res<Catalog>,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut images: ResMut<Assets<Image>>| {
+                    spawn(
+                        &mut commands,
+                        context,
+                        true,
+                        &descriptor,
+                        &catalog,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let mut robot = std::mem::replace(
+            &mut app.world_mut().resource_mut::<Garage>().instance,
+            RobotInstance::new(0, context, default()),
+        );
+        robot.id = 1;
+        robot.running = true;
+        let zone = &loaded.traps[trap].zones[0];
+        let middle = (zone.min + zone.max) * 0.5;
+        // Drop the whole robot from just above the zone's plate.
+        let bodies = robot.bodies.clone();
+        let root = app.world().get::<Transform>(bodies[0]).unwrap().translation;
+        let place = middle.with_y(zone.min.y + 0.5) - root;
+        for &body in &bodies {
+            let mut body = app.world_mut().entity_mut(body);
+            body.get_mut::<Transform>().unwrap().translation += place;
+            *body.get_mut::<Velocity>().unwrap() = Velocity::zero();
+        }
+        app.insert_resource(Session {
+            context,
+            robots: vec![robot],
+            arena_state: loaded.state,
+            hazards_runtime: loaded.traps,
+            environment: loaded.entities,
+            ..default()
+        })
+        .add_systems(
+            FixedUpdate,
+            super::super::hazards::tick.after(PhysicsSet::Writeback),
+        );
+        for _ in 0..120 {
+            app.update();
+        }
+        app.world_mut().resource_mut::<Session>().phase = Phase::Playing;
+        let damage = |app: &App| {
+            let session = app.world().resource::<Session>();
+            session.robots[0].damage.health.received
+        };
+        let height = |app: &App| {
+            app.world()
+                .get::<Transform>(bodies[0])
+                .unwrap()
+                .translation
+                .y
+        };
+        let (unhurt, rest) = (damage(&app), height(&app));
+        let mut struck = Struck {
+            damage: 0.,
+            speed: 0.,
+            rise: 0.,
+        };
+        for _ in 0..840 {
+            app.update();
+            let velocity = app.world().get::<Velocity>(bodies[0]).unwrap();
+            struck.speed = struck.speed.max(velocity.linear.length());
+            struck.rise = struck.rise.max(height(&app) - rest);
+        }
+        struck.damage = damage(&app) - unhurt;
+        struck
+    }
+    #[test]
+    #[ignore = "requires installed original game"]
+    fn hinged_hazards_strike_a_robot_without_flinging_it_away() {
+        let mut failures = vec![];
+        for (key, traps) in [("octagon", 4..8), ("half", 2..3), ("compressor", 0..2)] {
+            for trap in traps {
+                for bot in ["AI/Team0/Bot0.bot", "AI/Team2/Bot2.bot"] {
+                    let Struck {
+                        damage,
+                        speed,
+                        rise,
+                    } = strike(bot, key, trap);
+                    let result = format!(
+                        "{key} {trap} {bot}: {damage:.0} HP, {speed:.0} m/s, rose {rise:.1} m"
+                    );
+                    println!("{result}");
+                    let tosses = key == "octagon" && trap < 6;
+                    if damage <= 0. || speed > 40. || tosses && !(0.5..5.).contains(&rise) {
+                        failures.push(result);
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
     /// Exercise native frames, proxies, hidden colliders, four starts and cleanup,
     /// including both the articulated and hazards-disabled variants, without a GPU.
     #[test]
@@ -882,7 +1033,6 @@ mod tests {
                                 enabled,
                                 &arena,
                                 &catalog,
-                                &crate::config::GarageConfig::default(),
                                 &mut meshes,
                                 &mut materials,
                                 &mut images,
