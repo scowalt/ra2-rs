@@ -228,6 +228,7 @@ pub(crate) fn update(
                 objective,
                 obstacles: &brain.obstacles,
                 hazards: &hazards,
+                counting_out: session.immobility_countdown[robot.id as usize - 1] > 0,
                 radius: 0.6,
             },
             crate::STEP as f32,

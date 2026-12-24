@@ -46,6 +46,8 @@ pub struct World<'a> {
     pub objective: Option<Rect>,
     pub obstacles: &'a [Rect],
     pub hazards: &'a [Hazard],
+    /// The immobility countdown is showing above this robot.
+    pub counting_out: bool,
     /// Approximate robot radius, in world units.
     pub radius: f32,
 }
@@ -81,6 +83,8 @@ pub struct Tactics {
     health_sample: Option<(u32, f32, f32)>,
     own_damage: f32,
     enemy_damage: f32,
+    /// Seconds spent moving to stop the immobility countdown on the hill.
+    unstuck_time: f32,
 }
 
 impl Tactics {
@@ -96,6 +100,7 @@ impl Tactics {
             health_sample: None,
             own_damage: 0.0,
             enemy_damage: 0.0,
+            unstuck_time: 0.0,
         }
     }
 
@@ -301,15 +306,31 @@ impl Tactics {
         };
 
         let mut desired = desired;
+        let mut hold = on_hill;
         if let Some(hill) = objective {
+            let center = scale(add(hill.min, hill.max), 0.5);
+            let to_center = sub(center, me.position);
             if !on_hill && self.recovery_time <= 0.0 {
-                let center = scale(add(hill.min, hill.max), 0.5);
-                desired = unit(sub(center, me.position));
+                desired = unit(to_center);
                 tactic = Tactic::Attack;
             } else if on_hill && target.is_none() && self.recovery_time <= 0.0 {
-                // Stay put rather than chasing opponents beyond the hill.
-                desired = [0.0, 0.0];
-                tactic = Tactic::Idle;
+                if world.counting_out {
+                    // Like the original's Unstuck tactic: back up for 2 s, then go
+                    // forward for 2 s, and carry on from there at the next countdown.
+                    let back = self.unstuck_time % 4.0 < 2.0;
+                    self.unstuck_time += dt;
+                    desired = scale(unit(me.forward), if back { -1.0 } else { 1.0 });
+                    tactic = Tactic::Recover;
+                    hold = false;
+                } else if length(to_center) > 2.0 {
+                    // Like the original's Reign tactic: the edge is not far enough in.
+                    desired = unit(to_center);
+                    tactic = Tactic::Attack;
+                } else {
+                    // Stay put rather than chasing opponents beyond the hill.
+                    desired = [0.0, 0.0];
+                    tactic = Tactic::Idle;
+                }
             }
         }
         if danger_here {
@@ -331,7 +352,7 @@ impl Tactics {
         let direction = steer(
             world,
             desired,
-            if on_hill && !danger_here {
+            if hold && !danger_here {
                 objective
             } else {
                 None
@@ -548,6 +569,7 @@ mod tests {
             objective: None,
             obstacles,
             hazards,
+            counting_out: false,
             radius: 0.25,
         }
     }
@@ -775,6 +797,43 @@ mod tests {
         let d = Tactics::new(0).decide(&w, 0.1);
         assert_eq!(d.target, Some(1));
         assert!(contains(hill, add(me.position, scale(d.direction, 0.1))));
+    }
+    #[test]
+    fn countdown_on_the_hill_backs_up_then_goes_forward_and_resumes() {
+        let mut w = world(robot(0, 0, 0.0, 0.0), &[], &[], &[]);
+        w.objective = Some(Rect {
+            min: [-2.0, -2.0],
+            max: [2.0, 2.0],
+        });
+        let mut ai = Tactics::new(0);
+        assert_eq!(ai.decide(&w, 0.1).direction, [0.0, 0.0]);
+        // Moving, so that the separate recovery from a stall stays out of it.
+        let mut drive = |counting_out: bool, seconds: f32| {
+            w.counting_out = counting_out;
+            let mut last = [0.0, 0.0];
+            for _ in 0..(seconds / 0.125) as usize {
+                w.me.position[0] = 0.5 - w.me.position[0];
+                last = ai.decide(&w, 0.125).direction;
+            }
+            last[0]
+        };
+        assert!(drive(true, 1.0) < -0.99);
+        assert_eq!(drive(false, 1.0), 0.0);
+        assert!(drive(true, 1.0) < -0.99);
+        assert!(drive(true, 0.125) > 0.99);
+        assert!(drive(true, 1.875) > 0.99);
+        assert!(drive(true, 0.125) < -0.99);
+    }
+    #[test]
+    fn hill_is_held_near_its_middle_not_at_its_edge() {
+        let mut w = world(robot(0, 0, 2.3, 0.0), &[], &[], &[]);
+        w.objective = Some(Rect {
+            min: [-2.5, -2.5],
+            max: [2.5, 2.5],
+        });
+        assert!(Tactics::new(0).decide(&w, 0.1).direction[0] < -0.99);
+        w.me.position[0] = 1.9;
+        assert_eq!(Tactics::new(0).decide(&w, 0.1).direction, [0.0, 0.0]);
     }
     #[test]
     fn hill_does_not_prevent_hazard_escape() {
