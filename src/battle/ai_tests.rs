@@ -201,13 +201,19 @@ fn check_attack_at_the_flames(path: &str, opponent: Vec2) {
 
 #[test]
 #[ignore = "requires original robots and Bridge of Doom (RA2_GAME_DIR)"]
-fn ronin_attacks_a_player_beside_the_flames() {
-    check_attack_at_the_flames("AI/Team3/Bot2.bot", Vec2::new(4.5, 9.0));
+fn sabertooth_attacks_a_player_beside_the_flames() {
+    check_attack_at_the_flames("AI/Team1/Bot1.bot", Vec2::new(4.5, 9.0));
 }
 #[test]
 #[ignore = "requires original robots and Bridge of Doom (RA2_GAME_DIR)"]
-fn stinger_attacks_a_player_at_the_edge_of_the_flames() {
-    check_attack_at_the_flames("AI/Team13/Bot0.bot", Vec2::new(5.0, 10.4));
+fn sabertooth_attacks_a_player_in_the_flames() {
+    check_attack_at_the_flames("AI/Team1/Bot1.bot", Vec2::new(6.7, 11.5));
+}
+// In this fight one of its wheels ends up over the edge of the pit.
+#[test]
+#[ignore = "requires original robots and Bridge of Doom (RA2_GAME_DIR)"]
+fn stinger_frees_itself_from_the_edge_of_the_pit() {
+    check_attack_at_the_flames("AI/Team13/Bot0.bot", Vec2::new(4.5, -9.0));
 }
 
 /// Robot 2 is the native robot, settled on the garage floor; robot 1 is a bare target.
