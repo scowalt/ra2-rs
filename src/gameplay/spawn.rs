@@ -14,9 +14,11 @@ use ra2_formats::{
 use std::{collections::BTreeSet, sync::Arc};
 /// Solver steps per tick on top of Rapier's own four.
 pub(super) const EXTRA_SOLVER_ITERATIONS: usize = 16;
-/// Rapier's default.
+/// Rapier's default joint closes any gap within one solver step, at any speed. When a wall stops
+/// a hinged weapon and the chassis runs on, each solver step adds another push, and the wall
+/// throws the robot back faster than it came. Softer hinges give about a millimetre while driving.
 pub(super) const JOINT_SOFTNESS: SpringCoefficients<f32> = SpringCoefficients {
-    natural_frequency: 1.0e6,
+    natural_frequency: 300.,
     damping_ratio: 1.,
 };
 struct Paint<'a>(&'a [u8]);
