@@ -1,22 +1,63 @@
 //! Computer players use the same controller and actuator path as human players.
-use super::{Phase, Session, ai_controls, ai_tactics};
+use super::{Phase, Session, ai_controls, ai_floors::Floors, ai_tactics};
 use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
 };
 use bevy::prelude::*;
+use bevy_rapier3d::prelude::Velocity;
 use std::{collections::BTreeMap, f32::consts::PI};
+
+/// Seconds that a robot needs to change its course.
+const REACTION: f32 = 0.4;
+/// Metres from a drop at which the wheels are about to leave the floor.
+const BRINK: f32 = 0.3;
+/// Metres of floor that a robot looks at before it creeps on.
+const AHEAD: f32 = 0.8;
+
+/// The arena's floors, as the computer robots know them.
+#[derive(Default)]
+pub(crate) struct Ground {
+    age: f32,
+    /// Where the parts of the arena were when `floors` was built.
+    poses: Vec<Transform>,
+    floors: Option<Floors>,
+}
+impl Ground {
+    /// Table tops tilt and trapdoors open, so look again every second.
+    fn look(
+        &mut self,
+        geometry: &super::ai_obstacles::Geometry,
+        arena: impl Fn(Entity) -> Option<Transform>,
+    ) -> Option<&Floors> {
+        self.age -= crate::STEP as f32;
+        if self.age <= 0.0 {
+            self.age = 1.0;
+            let poses = geometry.poses(&arena);
+            let still = poses.len() == self.poses.len()
+                && poses.iter().zip(&self.poses).all(|(now, then)| {
+                    now.translation.distance(then.translation) < 0.05
+                        && now.rotation.angle_between(then.rotation) < 0.01
+                });
+            if !still {
+                self.floors = Floors::new(&geometry.triangles(arena));
+                self.poses = poses;
+            }
+        }
+        self.floors.as_ref()
+    }
+}
 
 pub(super) struct Brain {
     body: Entity,
     tactics: ai_tactics::Tactics,
     controls: ai_controls::AiControls,
+    /// Room that the middle of the robot needs beside a wall or a drop.
+    radius: f32,
     obstacles: Vec<ai_tactics::Rect>,
     scan_timer: f32,
-    waypoint: Option<Vec2>,
-    height_waypoint: Option<Vec2>,
-    height_timer: f32,
-    height_target: Option<u32>,
+    /// Where to drive first when the straight way is not clear.
+    detour: Option<Vec2>,
     stuck: StuckPolicy,
 }
 
@@ -77,9 +118,11 @@ pub(crate) fn update(
     net: Res<crate::multiplayer::Multiplayer>,
     catalog: Res<crate::editor::catalog::Catalog>,
     poses: Query<&Transform, With<RobotBody>>,
+    velocities: Query<&Velocity, With<RobotBody>>,
     arena_poses: Query<&Transform, Without<RobotBody>>,
     mut brains: Local<BTreeMap<u32, Brain>>,
     mut facing_cache: Local<BTreeMap<Entity, f32>>,
+    mut known_ground: Local<Ground>,
 ) {
     if (session.network && (!session.authority || session.net_waiting || session.net_paused))
         || (!session.network && nav.page != Page::Match)
@@ -88,6 +131,7 @@ pub(crate) fn update(
         if session.robots.is_empty() || session.phase == Phase::Setup {
             brains.clear();
             facing_cache.clear();
+            *known_ground = default();
         }
         return;
     }
@@ -153,6 +197,12 @@ pub(crate) fn update(
     } else {
         None
     };
+    let hill = session
+        .arena_state
+        .king
+        .as_ref()
+        .filter(|_| objective.is_some())
+        .map(|zone| ((zone.min + zone.max) * 0.5).with_y(zone.min.y));
     let hazards: Vec<_> = session
         .hazards_runtime
         .iter()
@@ -168,6 +218,8 @@ pub(crate) fn update(
         .collect();
     let session = &mut *session;
     let geometry = &session.arena_state.ai_obstacles;
+    let floors = known_ground.look(geometry, |entity| arena_poses.get(entity).ok().copied());
+    let dangers: Vec<_> = hazards.iter().map(|hazard| hazard.area).collect();
     let session_network = session.network;
     for robot in &mut session.robots {
         if (if session_network {
@@ -199,12 +251,10 @@ pub(crate) fn update(
                 rig,
                 facing_cache[&body],
             )),
+            radius: reach(&robot.bodies, &robot.damage.bodies, &poses).clamp(0.8, 1.8),
             obstacles: Vec::new(),
             scan_timer: 0.0,
-            waypoint: None,
-            height_waypoint: None,
-            height_timer: 0.0,
-            height_target: None,
+            detour: None,
             stuck: StuckPolicy::default(),
         });
         brain.scan_timer -= crate::STEP as f32;
@@ -220,6 +270,11 @@ pub(crate) fn update(
                 );
             }
         }
+        let self_position = positions.get(&robot.id).copied().unwrap_or(Vec3::ZERO);
+        let ground = |to: Vec2, margin: f32| {
+            floors.is_none_or(|floors| floors.carries(self_position, to, margin))
+        };
+        let radius = brain.radius;
         let decision = brain.tactics.decide(
             &ai_tactics::World {
                 me,
@@ -228,6 +283,7 @@ pub(crate) fn update(
                 objective,
                 obstacles: &brain.obstacles,
                 hazards: &hazards,
+                ground: &|to| ground(to.into(), radius),
                 radius: 0.6,
             },
             crate::STEP as f32,
@@ -235,7 +291,6 @@ pub(crate) fn update(
         let forward = Vec2::from_array(me.forward).normalize_or_zero();
         let mut direction = Vec2::from_array(decision.direction).normalize_or_zero();
         let location = Vec2::from_array(me.position);
-        let self_position = positions.get(&robot.id).copied().unwrap_or(Vec3::ZERO);
         let target = decision.target.and_then(|id| positions.get(&id).copied());
         let waiting = brain.stuck.update(
             decision.target.zip(target.map(|p| Vec2::new(p.x, p.z))),
@@ -244,61 +299,23 @@ pub(crate) fn update(
             session.immobility_countdown[robot.id as usize - 1] > 0,
             crate::STEP as f32,
         );
-        if brain.height_target != decision.target {
-            brain.height_target = None;
-        }
-        if target.is_some_and(|target| (target.y - self_position.y).abs() > 0.65) {
-            brain.height_target = decision.target;
-        }
-        let needs_height_route = brain.height_target.is_some()
-            && target.is_some_and(|target| target.distance(self_position) > 2.5)
-            && matches!(
-                decision.tactic,
-                ai_tactics::Tactic::Attack | ai_tactics::Tactic::Flank | ai_tactics::Tactic::Avoid
-            );
-        brain.height_timer -= crate::STEP as f32;
-        if !needs_height_route {
-            brain.height_waypoint = None;
-            brain.height_timer = 0.0;
-        } else if brain.height_timer <= 0.0 {
-            brain.height_timer = 1.0;
-            brain.height_waypoint =
-                geometry.height_waypoint(self_position, target.unwrap(), |entity| {
-                    arena_poses.get(entity).ok().copied()
-                });
-        }
         if rescan {
-            brain.waypoint = if matches!(
-                decision.tactic,
-                ai_tactics::Tactic::Attack | ai_tactics::Tactic::Flank
-            ) && !brain.obstacles.is_empty()
-                && direction != Vec2::ZERO
-            {
-                let destination = location + direction * 5.0;
-                super::ai_obstacles::waypoint(location, destination, &brain.obstacles, 0.6)
-                    .filter(|p| p.distance(destination) > 0.1)
-            } else {
-                None
-            };
+            // Off the hill, the hill comes first.
+            let goal = hill
+                .filter(|_| !objective.is_some_and(|area| inside(area, location)))
+                .or(target);
+            brain.detour = goal
+                .zip(floors)
+                .and_then(|(goal, floors)| floors.detour(self_position, goal, radius, &dangers));
         }
-        if !matches!(
+        let travelling = matches!(
             decision.tactic,
-            ai_tactics::Tactic::Attack | ai_tactics::Tactic::Flank
-        ) {
-            brain.waypoint = None;
-        }
-        if let Some(waypoint) = brain.waypoint {
-            let to_waypoint = waypoint - location;
-            if to_waypoint.length() > 0.2 {
-                direction = to_waypoint.normalize_or_zero();
-            } else {
-                brain.waypoint = None;
-            }
-        }
-        if let Some(waypoint) = brain.height_waypoint
-            && super::ai_obstacles::line_clear(location, waypoint, &brain.obstacles)
-        {
-            direction = (waypoint - location).normalize_or_zero();
+            ai_tactics::Tactic::Attack | ai_tactics::Tactic::Flank | ai_tactics::Tactic::Avoid
+        );
+        let detour = brain.detour.filter(|_| travelling);
+        let mut to_go = 0.0;
+        if let Some(waypoint) = detour {
+            (direction, to_go) = (waypoint - location).normalize_and_length();
         }
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
@@ -309,17 +326,40 @@ pub(crate) fn update(
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
-        let intent = ai_controls::Intent {
-            forward: if direction == Vec2::ZERO {
-                0.0
-            } else if dot < -0.5 && reverse_allowed {
-                -0.5
-            } else if dot < -0.5 {
+        let velocity = velocities.get(body).map_or(Vec2::ZERO, |v| v.linear.xz());
+        let steers = brain.controls.steers();
+        let mut drive = if direction == Vec2::ZERO {
+            0.0
+        } else if detour.is_some() {
+            let (drive, towards) = follow(forward, direction, to_go, velocity, steers);
+            turn = towards;
+            drive
+        } else if dot < -0.5 && reverse_allowed {
+            -0.5
+        } else if dot < -0.5 {
+            0.0
+        } else {
+            dot.max(0.25)
+        };
+        let falls = |to: Vec2| !ground(location + to, BRINK);
+        let over = velocity.length() > 1.0 && falls(velocity * REACTION);
+        if over {
+            drive = -velocity.normalize().dot(forward);
+        } else if drive != 0.0 && falls(forward * drive.signum() * AHEAD) {
+            let back = -drive.signum();
+            drive = if falls(forward * back * AHEAD) {
                 0.0
             } else {
-                dot.max(0.25)
-            } * f32::from(!waiting),
-            turn: if waiting { 0.0 } else { turn },
+                back * 0.5
+            };
+            if steers {
+                turn = -turn;
+            }
+        }
+        let active = f32::from(!waiting);
+        let intent = ai_controls::Intent {
+            forward: drive * active,
+            turn: turn * active,
             fire: false,
         };
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
@@ -340,6 +380,61 @@ pub(crate) fn update(
         }
         robot.commands = commands;
     }
+}
+
+/// Drive and turn that keep a robot on its way round an edge or a wall, `to_go`
+/// metres before the next turn. Like the original, it holds a speed instead of a
+/// throttle, and slows down in time.
+fn follow(forward: Vec2, direction: Vec2, to_go: f32, velocity: Vec2, steers: bool) -> (f32, f32) {
+    // A car only turns while it rolls.
+    let slowest = if steers { 2.0 } else { 0.4 };
+    let heading = -forward.angle_to(direction);
+    let turn = (heading * 2.0).clamp(-1.0, 1.0);
+    let speed = velocity.dot(forward);
+    let pace = (2.0 + 0.6 * to_go).min(6.0);
+    // It turns round by backing away with its wheels the other way, until it is
+    // nearly in line.
+    let backs = steers && heading.abs() > if speed < -0.2 { 0.3 } else { 1.0 };
+    let (pace, turn) = if backs {
+        (-slowest, -turn)
+    } else {
+        ((pace * (1.0 - 2.0 * heading.abs())).max(slowest), turn)
+    };
+    let drive = (pace - speed) * 2.0;
+    (drive.clamp(-1.0, 1.0), turn)
+}
+
+/// How far a robot reaches from the middle of its chassis, lengthwise or sideways.
+fn reach(
+    bodies: &[Entity],
+    parts: &[crate::gameplay::damage::BodyParts],
+    poses: &Query<&Transform, With<RobotBody>>,
+) -> f32 {
+    let pose = |body: &Entity| poses.get(*body).map(Transform::to_matrix).ok();
+    let Some(chassis) = bodies.first().and_then(pose) else {
+        return 0.0;
+    };
+    let corners = bodies.iter().zip(parts).flat_map(|(body, parts)| {
+        let body = pose(body).map(|body| chassis.inverse() * body);
+        parts
+            .solids
+            .iter()
+            .zip(std::iter::repeat(body))
+            .flat_map(|(solid, body)| {
+                let shape = Mat4::from_rotation_translation(solid.rotation, solid.position);
+                let corners = solid.collider.raw.compute_local_aabb().vertices();
+                corners
+                    .into_iter()
+                    .filter_map(move |corner| Some((body? * shape).transform_point3(corner)))
+            })
+    });
+    corners.fold(0.0, |reach, corner| {
+        reach.max(corner.xz().abs().max_element())
+    })
+}
+
+fn inside(area: ai_tactics::Rect, point: Vec2) -> bool {
+    point.cmpge(area.min.into()).all() && point.cmple(area.max.into()).all()
 }
 
 fn weapon_intent(
@@ -453,7 +548,7 @@ fn radians(value: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{StuckPolicy, native_nose, weapon_intent};
+    use super::{StuckPolicy, follow, native_nose, weapon_intent};
     use crate::battle::ai_tactics::Rect;
     use bevy::prelude::{Vec2, Vec3};
     use std::f32::consts::{FRAC_PI_2, PI};
@@ -472,6 +567,30 @@ mod tests {
         assert!(state.update(target, Vec2::ZERO, false, false, 0.1));
         let moved = Some((1, Vec2::new(7.0, 0.0)));
         assert!(!state.update(moved, Vec2::ZERO, false, false, 0.1));
+    }
+
+    #[test]
+    fn a_robot_slows_down_for_the_next_turn_and_turns_before_it_drives_on() {
+        let ahead = Vec2::NEG_Y;
+        let rolling = ahead * 4.0;
+        assert_eq!(follow(ahead, ahead, 8.0, rolling, false), (1.0, 0.0));
+        assert_eq!(follow(ahead, ahead, 1.0, rolling, false), (-1.0, 0.0));
+        let (drive, turn) = follow(ahead, Vec2::NEG_X, 8.0, rolling, false);
+        assert_eq!((drive, turn.abs()), (-1.0, 1.0));
+        let (drive, other) = follow(ahead, Vec2::X, 8.0, Vec2::ZERO, false);
+        assert!(drive > 0.0 && drive < 1.0, "{drive}");
+        assert_eq!(other, -turn);
+    }
+
+    #[test]
+    fn a_car_backs_away_with_its_wheels_the_other_way_until_it_is_in_line() {
+        let ahead = Vec2::NEG_Y;
+        let aside = Vec2::from_angle(0.7).rotate(ahead);
+        let (_, forwards) = follow(ahead, aside, 4.0, ahead, true);
+        let (drive, backwards) = follow(ahead, aside, 4.0, -ahead, true);
+        assert!(drive < 0.0);
+        assert_eq!(backwards, -forwards);
+        assert!(follow(ahead, Vec2::Y, 4.0, Vec2::ZERO, true).0 < 0.0);
     }
 
     #[test]

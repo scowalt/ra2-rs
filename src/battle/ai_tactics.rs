@@ -46,6 +46,8 @@ pub struct World<'a> {
     pub objective: Option<Rect>,
     pub obstacles: &'a [Rect],
     pub hazards: &'a [Hazard],
+    /// Whether the floor carries on in a straight line from `me` to a point.
+    pub ground: &'a dyn Fn(Point) -> bool,
     /// Approximate robot radius, in world units.
     pub radius: f32,
 }
@@ -336,6 +338,9 @@ impl Tactics {
             } else {
                 None
             },
+            target
+                .filter(|_| tactic == Tactic::Attack)
+                .map_or(f32::INFINITY, |r| length(sub(r.position, me.position))),
         );
         if length(desired) > 0.0
             && dot(direction, desired) < 0.98
@@ -405,6 +410,9 @@ fn safe_point(world: &World<'_>, p: Point, radius: f32) -> bool {
             return false;
         }
     }
+    if !(world.ground)(p) {
+        return false;
+    }
     !world
         .obstacles
         .iter()
@@ -453,7 +461,8 @@ fn blocked(r: Rect, start: Point, end: Point) -> bool {
     true
 }
 
-fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
+/// `reach` is the distance to an opponent; the floor behind it does not matter.
+fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>, reach: f32) -> Point {
     if length(desired) < 1e-6 {
         return [0.0, 0.0];
     }
@@ -478,7 +487,11 @@ fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
             if hold.is_some_and(|hill| !contains(hill, add(start, scale(direction, 0.1)))) {
                 continue;
             }
-            let end = add(start, scale(direction, (radius * 2.0 + 1.0).max(2.0)));
+            let ahead = (radius * 2.0 + 1.0).max(2.0);
+            if !(world.ground)(add(start, scale(direction, ahead.min(reach)))) {
+                continue;
+            }
+            let end = add(start, scale(direction, ahead));
             if let Some(b) = world.bounds {
                 let inner = expand(b, -radius);
                 if !finite(inner.min)
@@ -548,6 +561,7 @@ mod tests {
             objective: None,
             obstacles,
             hazards,
+            ground: &|_| true,
             radius: 0.25,
         }
     }
@@ -604,6 +618,22 @@ mod tests {
         let d = Tactics::new(0).decide(&world(inside, &[], &[], &hazard), 0.1);
         assert_eq!(d.tactic, Tactic::Avoid);
         assert!(length(d.direction) > 0.9);
+    }
+    #[test]
+    fn keeps_off_a_drop_but_attacks_an_opponent_in_front_of_it() {
+        let me = robot(0, 0, 0.0, 0.0);
+        let ground = |p: Point| p[0] < 1.6;
+        let far = [robot(1, 1, 10.0, 0.0)];
+        let mut w = world(me, &far, &[], &[]);
+        w.ground = &ground;
+        let d = Tactics::new(0).decide(&w, 0.1);
+        assert_eq!(d.tactic, Tactic::Avoid);
+        assert!(d.direction[0] * 2.0 < 1.6, "{d:?}");
+        let near = [robot(1, 1, 1.5, 0.0)];
+        w.robots = &near;
+        let d = Tactics::new(0).decide(&w, 0.1);
+        assert_eq!(d.tactic, Tactic::Attack);
+        assert!(d.direction[0] > 0.99, "{d:?}");
     }
     #[test]
     fn respects_bounds_and_no_target_is_idle() {
