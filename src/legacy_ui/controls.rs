@@ -131,24 +131,44 @@ impl Controls<'_> {
         )
     }
     pub fn button(&self, name: &str, caption: &str, rect: [f32; 4]) -> Result<Widget, String> {
+        self.styled_button(name, caption, "fg_dcn16", "1 1 1 1", rect)
+    }
+    pub fn styled_button(
+        &self,
+        name: &str,
+        caption: &str,
+        font: &str,
+        ink: &str,
+        rect: [f32; 4],
+    ) -> Result<Widget, String> {
         let mut w = self.prototype("common/options.gib", "ok button", name, rect)?;
-        fn caption_text(w: &mut Widget, caption: &str, x: f32, baseline: f32) {
+        fn patch_text(w: &mut Widget, fields: &[(&str, &str)]) {
             if w.kind == "Text" {
-                set(w, "_Text", caption);
-                set(w, "Position", format!("{x} 0 {baseline} 0"));
+                for (key, value) in fields {
+                    set(w, key, value);
+                }
             }
             if let Some(inner) = &mut w.wrapped {
-                caption_text(inner, caption, x, baseline);
+                patch_text(inner, fields);
             }
             for child in &mut w.children {
-                caption_text(child, caption, x, baseline);
+                patch_text(child, fields);
             }
         }
-        let width = self.0.font("fg_dcn16").map_or(30., |f| f.measure(caption));
-        let baseline = self.0.font("fg_dcn16").map_or(rect[3] / 2. + 5., |f| {
+        let metrics = self.0.font(font);
+        let x = (rect[2] - metrics.map_or(30., |f| f.measure(caption))) / 2.;
+        let baseline = metrics.map_or(rect[3] / 2. + 5., |f| {
             (rect[3] - (f.ascent + f.descent) as f32) / 2. + f.ascent as f32
         });
-        caption_text(&mut w, caption, (rect[2] - width) / 2., baseline);
+        patch_text(
+            &mut w,
+            &[
+                ("_Text", caption),
+                ("_Font", font),
+                ("_ForeColor", ink),
+                ("Position", &format!("{x} 0 {baseline} 0")),
+            ],
+        );
         Ok(w)
     }
 }

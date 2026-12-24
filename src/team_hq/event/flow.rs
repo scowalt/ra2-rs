@@ -471,6 +471,20 @@ pub fn repair(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Re
     save_or_settle(hq, data, event)
 }
 
+pub fn repair_all(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    event: &mut Event,
+) -> Result<(), String> {
+    event
+        .run
+        .as_mut()
+        .ok_or("No event is in progress")?
+        .repair_all()?;
+    event.selected = None;
+    save_or_settle(hq, data, event)
+}
+
 pub fn finish_repairs(
     hq: &mut Headquarters,
     data: &NativeData,
@@ -729,9 +743,19 @@ pub(super) mod tests {
         // A drawn round is replayed with the damage the robot entered it with.
         let session = fight(&mut event, &hq, None, &[0.1, 0., 0., 0.]);
         capture(&mut hq, &data, &mut event, &session).unwrap();
-        let run = restart(&mut hq).run.unwrap();
+        let mut event = restart(&mut hq);
+        let run = event.run.as_ref().unwrap();
         assert_eq!((run.stage, run.bench), (Stage::Round { round: 1 }, None));
         assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
+
+        let session = fight(&mut event, &hq, Some(0), &[0.25, 1., 0., 0.75]);
+        capture(&mut hq, &data, &mut event, &session).unwrap();
+        event.selected = Some(0);
+        repair_all(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(event.selected, None);
+        let run = restart(&mut hq).run.unwrap();
+        assert_eq!(run.bench, Some(300));
+        assert_eq!(run.wear.parts, direct([(0, 0.25)]));
     }
 
     #[test]

@@ -54,7 +54,8 @@ The player's robot keeps its damage for the whole event. Winning any round but t
 original repair bench (`repairs.gib`, `team_hq/event/bench.rs`) before the bracket. The bench
 shows the damaged robot, a clock and the damaged parts with the time each repair takes. Drag to
 turn the robot, and use the wheel to zoom. **Repair Item** fixes the selected part and spends its
-time. **Finished** closes the bench until the next win, and unspent time is lost.
+time. **Repair All** goes down the list and fixes every part there is time for. **Finished** closes
+the bench until the next win, and unspent time is lost.
 
 The original's executable gives these rules:
 
@@ -75,6 +76,8 @@ These rules are ours:
 
 * The bench shows the robot with its parts missing until you select one. The original shows it
   whole and transparent from the start.
+* **Repair All** is not in the original. The parts that broke off come first, as in the list. A part
+  that takes more time than is left is passed over, and the button is disabled when none fits.
 * A draw is replayed with the damage the robot started that round with.
 * Batteries and air tanks are full again for every match, and AI robots start every match undamaged.
 * The robot cannot be edited in the workshop during its event, also not from a multiplayer room,
