@@ -10,8 +10,6 @@ use std::{collections::BTreeMap, f32::consts::PI};
 
 /// Seconds that a robot needs to change its course.
 const REACTION: f32 = 0.4;
-/// Metres from a drop at which the wheels are about to leave the floor.
-const BRINK: f32 = 0.3;
 /// Metres of floor that a robot looks at before it creeps on.
 const AHEAD: f32 = 0.8;
 
@@ -283,7 +281,8 @@ pub(crate) fn update(
                 objective,
                 obstacles: &brain.obstacles,
                 hazards: &hazards,
-                ground: &|to| ground(to.into(), radius),
+                ground: &|to, clearance| ground(to.into(), clearance),
+                clearance: radius,
                 radius: 0.6,
             },
             crate::STEP as f32,
@@ -341,7 +340,7 @@ pub(crate) fn update(
         } else {
             dot.max(0.25)
         };
-        let falls = |to: Vec2| !ground(location + to, BRINK);
+        let falls = |to: Vec2| !ground(location + to, ai_tactics::BRINK);
         let over = velocity.length() > 1.0 && falls(velocity * REACTION);
         if over {
             drive = -velocity.normalize().dot(forward);

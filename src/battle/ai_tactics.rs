@@ -46,8 +46,10 @@ pub struct World<'a> {
     pub objective: Option<Rect>,
     pub obstacles: &'a [Rect],
     pub hazards: &'a [Hazard],
-    /// Whether the floor carries on in a straight line from `me` to a point.
-    pub ground: &'a dyn Fn(Point) -> bool,
+    /// Whether a straight line from `me` to a point stays this far from every drop.
+    pub ground: &'a dyn Fn(Point, f32) -> bool,
+    /// Room that the middle of the robot needs beside a drop.
+    pub clearance: f32,
     /// Approximate robot radius, in world units.
     pub radius: f32,
 }
@@ -410,7 +412,7 @@ fn safe_point(world: &World<'_>, p: Point, radius: f32) -> bool {
             return false;
         }
     }
-    if !(world.ground)(p) {
+    if !(world.ground)(p, world.clearance) {
         return false;
     }
     !world
@@ -461,8 +463,26 @@ fn blocked(r: Rect, start: Point, end: Point) -> bool {
     true
 }
 
+/// Metres from a drop at which the wheels are about to leave the floor.
+pub(super) const BRINK: f32 = 0.3;
+
 /// `reach` is the distance to an opponent; the floor behind it does not matter.
 fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>, reach: f32) -> Point {
+    let way = steer_clear(world, desired, hold, reach, world.clearance);
+    if length(way) > 0.0 {
+        return way;
+    }
+    // Between a drop and a danger, close to the edge is better than nowhere.
+    steer_clear(world, desired, hold, reach, BRINK)
+}
+
+fn steer_clear(
+    world: &World<'_>,
+    desired: Point,
+    hold: Option<Rect>,
+    reach: f32,
+    clearance: f32,
+) -> Point {
     if length(desired) < 1e-6 {
         return [0.0, 0.0];
     }
@@ -488,7 +508,7 @@ fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>, reach: f32) -> P
                 continue;
             }
             let ahead = (radius * 2.0 + 1.0).max(2.0);
-            if !(world.ground)(add(start, scale(direction, ahead.min(reach)))) {
+            if !(world.ground)(add(start, scale(direction, ahead.min(reach))), clearance) {
                 continue;
             }
             let end = add(start, scale(direction, ahead));
@@ -561,7 +581,8 @@ mod tests {
             objective: None,
             obstacles,
             hazards,
-            ground: &|_| true,
+            ground: &|_, _| true,
+            clearance: 1.0,
             radius: 0.25,
         }
     }
@@ -622,7 +643,7 @@ mod tests {
     #[test]
     fn keeps_off_a_drop_but_attacks_an_opponent_in_front_of_it() {
         let me = robot(0, 0, 0.0, 0.0);
-        let ground = |p: Point| p[0] < 1.6;
+        let ground = |p: Point, _: f32| p[0] < 1.6;
         let far = [robot(1, 1, 10.0, 0.0)];
         let mut w = world(me, &far, &[], &[]);
         w.ground = &ground;
@@ -634,6 +655,24 @@ mod tests {
         let d = Tactics::new(0).decide(&w, 0.1);
         assert_eq!(d.tactic, Tactic::Attack);
         assert!(d.direction[0] > 0.99, "{d:?}");
+    }
+    #[test]
+    fn leaves_a_danger_past_the_corner_of_a_drop() {
+        let me = robot(0, 0, 0.0, 0.0);
+        let enemies = [robot(1, 1, 4.0, 0.0)];
+        let flames = [Hazard {
+            area: Rect {
+                min: [-0.4, -5.0],
+                max: [6.0, 5.0],
+            },
+            dangerous: true,
+        }];
+        let mut w = world(me, &enemies, &[], &flames);
+        // Every way out leads within a metre of the edge.
+        w.ground = &|_, clearance| clearance < 1.0;
+        w.clearance = 1.2;
+        let d = Tactics::new(0).decide(&w, 0.1);
+        assert!(d.direction[0] < -0.5, "{d:?}");
     }
     #[test]
     fn respects_bounds_and_no_target_is_idle() {

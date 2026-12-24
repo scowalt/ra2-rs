@@ -351,10 +351,10 @@ impl Floors {
             return None;
         }
         let mut path = self.path(start, goal, radius, avoid)?;
-        // Going up to an opponent in a dangerous place is left to the tactics.
+        // Whether to follow an opponent into a danger is left to the tactics.
         while path
             .last()
-            .is_some_and(|&spot| self.within(spot, radius, avoid))
+            .is_some_and(|&spot| self.within(spot, 0.0, avoid))
         {
             path.pop();
         }
@@ -553,9 +553,12 @@ mod tests {
         assert!(near > 0.9, "{near}: {way:?}");
     }
 
+    const FLAMES: [Rect; 1] = [Rect {
+        min: [3.94, 10.05],
+        max: [9.44, 14.55],
+    }];
     /// The end of Bridge of Doom's pit, where a flame zone starts 1.1 m from the edge.
-    #[test]
-    fn a_robot_passes_a_danger_rather_than_hang_on_an_edge() {
+    fn beside_the_flames() -> Floors {
         let edge = 2.81;
         let ramp = [
             Vec3::new(-edge, -1.5, 6.05),
@@ -571,17 +574,36 @@ mod tests {
             wall(Vec2::new(edge, 6.), Vec2::new(edge, 10.63), [-1.5, 0.]),
             vec![[ramp[0], ramp[1], ramp[2]], [ramp[0], ramp[2], ramp[3]]],
         ];
-        let floors = Floors::new(&arena.concat()).unwrap();
-        let flames = [Rect {
-            min: [3.94, 10.05],
-            max: [9.44, 14.55],
-        }];
+        Floors::new(&arena.concat()).unwrap()
+    }
+
+    #[test]
+    fn a_robot_passes_a_danger_rather_than_hang_on_an_edge() {
+        let floors = beside_the_flames();
         let start = floors.locate(Vec3::new(1.82, -0.1, 10.28)).unwrap();
         let goal = floors.locate(Vec3::new(6., 0.1, 0.)).unwrap();
-        let path = floors.path(start, goal, 1.21, &flames).unwrap();
+        let path = floors.path(start, goal, 1.21, &FLAMES).unwrap();
         let tightest = path[2..].iter().map(|&spot| floors.spots[spot].room());
         let tightest = tightest.min_by(f32::total_cmp).unwrap();
         assert!(tightest >= 1.21, "{tightest}");
+    }
+
+    /// Without a way to follow, the tactics turn away from the flames and circle.
+    #[test]
+    fn a_robot_has_a_way_up_to_an_opponent_beside_a_danger() {
+        let floors = beside_the_flames();
+        let opponent = Vec3::new(4.5, 0.1, 9.);
+        let mut at = Vec3::new(0., 0.1, 11.5);
+        for _ in 0..60 {
+            if at.distance(opponent) < 2.4 {
+                return;
+            }
+            let next = floors.detour(at, opponent, 1.21, &FLAMES);
+            let next = next.unwrap_or_else(|| panic!("no way on from {at}"));
+            let step = at.xz() + (next - at.xz()).clamp_length_max(0.25);
+            at = Vec3::new(step.x, at.y, step.y);
+        }
+        panic!("gets no closer than {at}");
     }
 
     #[test]
