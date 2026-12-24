@@ -5,6 +5,7 @@
 //! it, the core gets a small extension point that does nothing by default.
 mod commentary;
 mod cut_fades;
+mod quick_import;
 mod repair_all;
 mod round_calls;
 mod turning_prize;
@@ -63,6 +64,14 @@ const REGISTRY: &[Registered] = &[
             description: "The prize turns on its pedestal",
         },
         add: turning_prize::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: quick_import::ID,
+            name: "Quick Import",
+            description: "Import Bot fills an empty slot without selecting it",
+        },
+        add: quick_import::add,
     },
 ];
 

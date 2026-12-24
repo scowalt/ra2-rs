@@ -335,7 +335,6 @@ pub(crate) mod tests {
                 selected: None,
                 slot: 0,
                 slot_selected: false,
-                slot_auto: false,
                 tab: 2,
                 dialog: None,
                 logo: String::new(),
