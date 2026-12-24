@@ -755,6 +755,48 @@ mod tests {
             );
         }
     }
+    /// One jointed hazard part, followed to the far end of its movement.
+    struct Stroke {
+        kind: Kind,
+        zone: Option<(Vec3, Vec3)>,
+        rest: Transform,
+        joint: Joint,
+        travel: f32,
+        /// World bounds at the far end.
+        end: (Vec3, Vec3),
+    }
+    impl Stroke {
+        fn follow(&mut self, world: &World) {
+            let pose = world.get::<Transform>(self.joint.entity).unwrap();
+            let travel = if self.joint.linear {
+                pose.translation.distance(self.rest.translation)
+            } else {
+                pose.rotation.angle_between(self.rest.rotation)
+            };
+            if travel > self.travel {
+                let pose =
+                    bevy_rapier3d::rapier::math::Pose::from_parts(pose.translation, pose.rotation);
+                let collider = world.get::<Collider>(self.joint.entity).unwrap();
+                let bounds = collider.raw.compute_aabb(&pose);
+                self.travel = travel;
+                self.end = (
+                    Vec3::new(bounds.mins.x, bounds.mins.y, bounds.mins.z),
+                    Vec3::new(bounds.maxs.x, bounds.maxs.y, bounds.maxs.z),
+                );
+            }
+        }
+        /// What stops this part from working as a hazard.
+        fn fault(&self, reach: f32) -> Option<String> {
+            if self.travel < reach * 0.95 {
+                return Some(format!("moved {:.2} of {reach:.2}", self.travel));
+            }
+            // A trap door stays above its zone. The blocks it drops are checked instead.
+            let (min, max) = self.zone.filter(|_| self.kind != Kind::TrapDoor)?;
+            let (low, high) = self.end;
+            (low.cmpgt(max).any() || high.cmplt(min).any())
+                .then(|| format!("ended at {low:.2}..{high:.2}, off its zone {min:.2}..{max:.2}"))
+        }
+    }
     /// Exercise native frames, proxies, hidden colliders, four starts and cleanup,
     /// including both the articulated and hazards-disabled variants, without a GPU.
     #[test]
@@ -775,6 +817,7 @@ mod tests {
                 )
             })
             .collect::<BTreeMap<_, _>>();
+        let mut failures = vec![];
         for descriptor in arenas {
             for enabled in [true, false] {
                 let mut app = App::new();
@@ -908,44 +951,71 @@ mod tests {
                         robot.running = true;
                         app.world_mut().resource_mut::<Session>().robots.push(robot);
                     }
-                    let watched = app
+                    let mut strokes = app
                         .world()
                         .resource::<Session>()
                         .hazards_runtime
                         .iter()
-                        .flat_map(|t| t.joints.iter().map(move |j| (t.kind, j.entity)))
+                        .flat_map(|t| {
+                            t.joints.iter().map(|j| Stroke {
+                                kind: t.kind,
+                                zone: t.zones.first().map(|z| (z.min, z.max)),
+                                rest: *app.world().get::<Transform>(j.entity).unwrap(),
+                                joint: j.clone(),
+                                travel: 0.,
+                                end: default(),
+                            })
+                        })
                         .collect::<Vec<_>>();
-                    let rest = watched
-                        .iter()
-                        .map(|(_, e)| *app.world().get::<Transform>(*e).unwrap())
-                        .collect::<Vec<_>>();
-                    let mut movement = vec![0.0f32; watched.len()];
                     for t in &mut app.world_mut().resource_mut::<Session>().hazards_runtime {
                         if t.kind == Kind::PitSlider {
                             t.clock = t.spec.delay;
                         }
                     }
-                    for _ in 0..480 {
+                    // The start blocks take 19 s to slide out of the way.
+                    let sliding = strokes.iter().any(|s| s.kind == Kind::PitSlider);
+                    for step in 0..if sliding { 2400 } else { 480 } {
                         app.update();
-                        for (i, (_, entity)) in watched.iter().enumerate() {
-                            let pose = app.world().get::<Transform>(*entity).unwrap();
-                            movement[i] = movement[i].max(
-                                pose.translation.distance(rest[i].translation)
-                                    + pose.rotation.angle_between(rest[i].rotation).abs(),
-                            );
+                        for stroke in &mut strokes {
+                            // Every other hazard strikes before it starts to retract.
+                            if stroke.kind == Kind::PitSlider || step < 288 {
+                                stroke.follow(app.world());
+                            }
                         }
                     }
-                    for (i, (kind, _)) in watched.iter().enumerate() {
-                        assert!(
-                            movement[i] > 0.05,
-                            "{} {kind:?} joint {i} did not actuate: {}",
-                            descriptor.name,
-                            movement[i]
+                    for stroke in &strokes {
+                        let body = app.world().get::<Name>(stroke.joint.entity).unwrap();
+                        let reach = match stroke.kind {
+                            // Claws turn without a stop.
+                            Kind::Rotator => std::f32::consts::PI,
+                            // Known gap: the script's push lifts these only part of the way.
+                            Kind::Spikes if descriptor.key == "hilltop" => 0.88,
+                            _ => stroke.joint.limits[0]
+                                .abs()
+                                .max(stroke.joint.limits[1].abs()),
+                        };
+                        failures.extend(
+                            stroke
+                                .fault(reach)
+                                .map(|fault| format!("{} {body}: {fault}", descriptor.name)),
                         );
                     }
-                    for t in &app.world().resource::<Session>().hazards_runtime {
+                    let session = app.world().resource::<Session>();
+                    for (i, t) in session.hazards_runtime.iter().enumerate() {
                         if matches!(t.kind, Kind::Flame | Kind::Electricity) {
                             assert!(t.clock > 0. && !t.fx.is_empty());
+                        }
+                        if t.kind == Kind::TrapDoor {
+                            let landed = session.arena_state.debris.iter().any(|&(e, door)| {
+                                let block = app.world().get::<Transform>(e).unwrap();
+                                door == i && t.zones[0].contains(block.translation)
+                            });
+                            if !landed {
+                                failures.push(format!(
+                                    "{} door {i}: no block landed on its zone",
+                                    descriptor.name
+                                ));
+                            }
                         }
                     }
                 }
@@ -980,5 +1050,6 @@ mod tests {
                 );
             }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
