@@ -62,6 +62,11 @@ impl Announcer {
         self.queue.retain(|l| !l.remark());
         self.queue.push_back(line);
     }
+    /// The recordings being spoken or waiting for their turn.
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        let lines = self.speaking.iter().chain(&self.queue);
+        lines.map(|line| line.path.as_str())
+    }
     /// Once per frame. `finished`: no voice is sounding any more.
     fn advance(&mut self, scene: Option<Scene>, finished: bool) -> Cue {
         if finished {

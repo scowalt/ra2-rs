@@ -11,14 +11,17 @@ mod settle;
 mod showcase;
 pub(super) mod spec;
 mod store;
-mod ui;
+pub(crate) mod ui;
 
 use crate::legacy_ui;
 use bevy::prelude::*;
 
 pub(super) use catalogue::EventCatalogue;
-pub(super) use flow::{Event, active_run, enter, open_cell};
-pub(super) use run::EventRun;
+pub(crate) use flow::Event;
+#[cfg(test)]
+pub(crate) use flow::tests as flow_tests;
+pub(super) use flow::{active_run, enter, open_cell};
+pub(crate) use run::{EventRun, Stage};
 pub(super) use settle::{Availability, calendar};
 pub(crate) use showcase::DisplayedPrize;
 #[cfg(test)]

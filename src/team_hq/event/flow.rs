@@ -50,8 +50,6 @@ pub struct Event {
     pub selected: Option<usize>,
     pub message: Option<String>,
     pub revision: u64,
-    /// The round the announcer has already opened since the bracket was entered.
-    announced: Option<usize>,
     exhibition: Option<Exhibition>,
 }
 impl Event {
@@ -73,16 +71,6 @@ impl Event {
     }
     pub fn touch(&mut self) {
         self.revision += 1;
-    }
-    /// Lines for the bracket page, once per round: a replayed draw or a look at Options adds none.
-    pub fn announce(&mut self) -> Vec<String> {
-        let Some(run) = self.run.as_ref().filter(|run| !run.finished()) else {
-            return vec![];
-        };
-        if self.announced.replace(run.rounds_won()) == Some(run.rounds_won()) {
-            return vec![];
-        }
-        run.announcement()
     }
 }
 
@@ -527,7 +515,7 @@ pub fn restore(event: &mut Event, session: &mut Session, nav: &Navigation) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::team_hq::{
         event::{catalogue::EventCatalogue, run::Stage, spec},
@@ -599,10 +587,10 @@ pub(super) mod tests {
             events: EventCatalogue::new(events(count, 2, 4), &events(count, 4, 2)),
         }
     }
-    fn enter_event(hq: &mut Headquarters, id: usize) -> Event {
+    pub fn enter_event(hq: &mut Headquarters, id: usize) -> Event {
         enter_sized(hq, id, 2, 4)
     }
-    fn enter_sized(hq: &mut Headquarters, id: usize, bots: usize, rounds: usize) -> Event {
+    pub fn enter_sized(hq: &mut Headquarters, id: usize, bots: usize, rounds: usize) -> Event {
         let ai: Vec<_> = (0..15).map(|t| (t, 0)).collect();
         let run = EventRun::start(id, 0, bots, rounds, &ai, 21).unwrap();
         let mut db = hq.teams.clone();
@@ -620,7 +608,7 @@ pub(super) mod tests {
             seconds: 60.,
         }
     }
-    fn play_round(
+    pub fn play_round(
         hq: &mut Headquarters,
         data: &NativeData,
         event: &mut Event,
@@ -819,35 +807,6 @@ pub(super) mod tests {
                 assert_eq!(season.events_won, u32::from(wins == rounds));
             }
         }
-    }
-
-    #[test]
-    fn each_round_is_announced_once_when_its_bracket_appears() {
-        let sandbox = Sandbox::new("announce");
-        let data = data(9);
-        let mut hq = sandbox.hq(9);
-        let mut event = enter_event(&mut hq, 0);
-        assert_eq!(event.announce(), ["Event_Round1", "Event_HeadToRound2"]);
-        assert!(event.announce().is_empty());
-
-        let run = event.run.as_mut().unwrap();
-        run.begin_match().unwrap();
-        run.finish_match(MatchResult::Draw);
-        assert!(event.announce().is_empty());
-
-        play_round(&mut hq, &data, &mut event).unwrap();
-        assert_eq!(event.announce(), ["Event_Round2", "Event_HeadToRound3"]);
-        play_round(&mut hq, &data, &mut event).unwrap();
-        assert_eq!(event.announce(), ["Event_Round3", "Event_HeadToFinal"]);
-
-        let mut resumed = Event::default();
-        resumed.show(0, hq.active_event(0).unwrap());
-        assert_eq!(resumed.announce(), ["Event_Round3", "Event_HeadToFinal"]);
-
-        play_round(&mut hq, &data, &mut event).unwrap();
-        assert_eq!(event.announce(), ["Event_Round4"]);
-        play_round(&mut hq, &data, &mut event).unwrap();
-        assert!(event.announce().is_empty());
     }
 
     #[test]
