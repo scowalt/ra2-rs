@@ -10,6 +10,8 @@ pub(crate) mod drive;
 mod internal_tests;
 pub(crate) mod mass;
 pub(crate) mod numbers;
+#[cfg(test)]
+mod ram_tests;
 pub(crate) mod smart_zones;
 pub(crate) mod spawn;
 pub(crate) mod surface;
