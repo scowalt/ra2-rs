@@ -201,6 +201,17 @@ impl EventRun {
         self.wear.repair(component);
         Ok(())
     }
+    /// Works down the list and passes over what no longer fits the clock.
+    pub fn repair_all(&mut self) -> Result<(), String> {
+        let remaining = self.bench.as_mut().ok_or("The repair bench is closed")?;
+        for repair in self.wear.repairs() {
+            if let Some(left) = remaining.checked_sub(repair.seconds) {
+                *remaining = left;
+                self.wear.repair(repair.component);
+            }
+        }
+        Ok(())
+    }
     /// A match left unfinished, or interrupted by quitting the game, counts as a loss.
     pub fn abandon_match(&mut self) {
         if self.in_match {
@@ -583,6 +594,30 @@ mod tests {
         assert_eq!(run.wear.parts, direct([(4, 0.25)]));
         run.forfeit();
         assert_eq!(run.bench, None);
+    }
+
+    #[test]
+    fn repairing_all_fixes_everything_when_the_clock_allows_it() {
+        let mut run = run(2, 4, 5);
+        run.wear.parts = direct([(0, 0.75), (1, 0.), (4, 0.75)]);
+        assert!(run.repair_all().is_err(), "The bench is closed");
+        assert_eq!(run.wear.parts.len(), 3);
+        run.bench = Some(1800);
+        run.repair_all().unwrap();
+        assert_eq!((run.bench, &run.wear), (Some(0), &Wear::default()));
+    }
+
+    #[test]
+    fn repairing_all_goes_down_the_list_and_passes_over_what_does_not_fit() {
+        let mut run = run(2, 4, 5);
+        run.bench = Some(1800);
+        run.wear.parts = direct([(0, 0.8), (1, 0.), (2, 0.), (4, 0.9)]);
+        run.repair_all().unwrap();
+        assert_eq!(run.bench, Some(240));
+        assert_eq!(run.wear.parts, direct([(2, 0.)]));
+        let before = run.clone();
+        run.repair_all().unwrap();
+        assert_eq!(run, before);
     }
 
     #[test]

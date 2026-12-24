@@ -159,6 +159,7 @@ pub fn input(
                 Ok(())
             }
             "repair button" => flow::repair(&mut hq, &data, &mut event),
+            "repair all button" => flow::repair_all(&mut hq, &data, &mut event),
             "finished button" => flow::finish_repairs(&mut hq, &data, &mut event),
             "later button" => {
                 let left = flow::leave(&mut hq, &data, &mut event);
