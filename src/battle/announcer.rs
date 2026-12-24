@@ -220,20 +220,4 @@ mod tests {
         );
         assert_eq!(announcer.advance(None, true), Cue::default());
     }
-
-    #[test]
-    fn every_remark_is_installed_and_shorter_than_the_silence_it_needs() {
-        use arena_core::commentary::{LONGEST_LINE, Moment};
-        use bevy::audio::{Decodable, Source};
-        let root = crate::test_assets::game_dir();
-        if !root.exists() {
-            return;
-        }
-        for name in Moment::ALL.iter().flat_map(|m| m.lines()) {
-            let bytes = std::fs::read(root.join(line(name))).expect(name);
-            let pcm = crate::ui_sound::Pcm::decode(&bytes).expect(name);
-            let length = pcm.decoder().total_duration().unwrap().as_secs_f32();
-            assert!(length < LONGEST_LINE, "{name}: {length}");
-        }
-    }
 }

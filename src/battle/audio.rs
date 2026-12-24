@@ -302,7 +302,7 @@ fn play(
                 .into(),
             position,
         ));
-        if amount >= arena_core::commentary::HEAVY_HIT {
+        if amount >= arena_core::effects::HEAVY_HIT {
             events.push(("Sounds/critical_hit.wav".into(), position));
         }
     }

@@ -4,7 +4,6 @@ use super::*;
 use crate::content::arenas::Hazard;
 pub(crate) use crate::content::arenas::HazardKind as Kind;
 use crate::gameplay::device_effects::{flame_material, flame_texture, glow};
-use arena_core::commentary::Moment;
 use arena_core::effects::{Debris, Strike};
 #[derive(Component)]
 pub(crate) struct HazardVisual;
@@ -189,11 +188,12 @@ pub(crate) fn tick(
     let dt = crate::STEP as f32;
     let context = session.context;
     let mut sounds = vec![];
+    session.trap_strikes.clear();
     let Session {
         robots,
         hazards_runtime,
         arena_state,
-        commentary,
+        trap_strikes,
         ..
     } = &mut *session;
     for spring in &arena_state.springs {
@@ -337,7 +337,7 @@ pub(crate) fn tick(
                 if entering && trap.phase == 0 {
                     trap.phase = 1;
                     sounds.push(("Sounds/hzd_trapdoor.wav".into(), trap.sound_position));
-                    commentary.commentator.notice(Moment::FallingBlocks);
+                    trap_strikes.push(trap.kind);
                     for &(e, group) in &arena_state.debris {
                         if group == trap.index {
                             commands.entity(e).insert(RigidBody::Dynamic);
@@ -372,7 +372,7 @@ pub(crate) fn tick(
                     ) {
                         let r = &mut robots[robot];
                         r.damage.pending.push((part, 25., point, None));
-                        commentary.commentator.notice(Moment::Burned);
+                        trap_strikes.push(trap.kind);
                         if part == 0
                             && let Some(Ok(pose)) = r.bodies.first().map(|e| poses.get(*e))
                         {
@@ -402,7 +402,7 @@ pub(crate) fn tick(
                             && let Ok(p) = poses.get(body)
                         {
                             r.damage.pending.push((0, 25., p.translation, None));
-                            commentary.commentator.notice(Moment::Shocked);
+                            trap_strikes.push(trap.kind);
                             if let Some(shell) = &r.damage.shell {
                                 // The arc walks the roof so successive ticks do not stack.
                                 let (min, max) = shell.geometry.bounds;
@@ -476,14 +476,9 @@ pub(crate) fn tick(
                         if matches!(trap.kind, Kind::Saw | Kind::Rotator) {
                             r.damage.pending.push((0, 3., point, None));
                         }
-                        let moment = match (trap.kind, trap.phase) {
-                            (Kind::Hammer, 1) => Some(Moment::Hammered),
-                            (Kind::Smasher, 1) => Some(Moment::Crushed),
-                            (Kind::Rotator, _) => Some(Moment::ClawRide),
-                            _ => None,
-                        };
-                        if let Some(moment) = moment {
-                            commentary.commentator.notice(moment);
+                        // Hammers and presses only strike on the way out.
+                        if !matches!(trap.kind, Kind::Hammer | Kind::Smasher) || trap.phase == 1 {
+                            trap_strikes.push(trap.kind);
                         }
                         sounds.push((trap.hit_sound.clone(), point));
                     }
@@ -600,7 +595,8 @@ mod tests {
         }
     }
 
-    fn strikes_after_a_second_in(kind: Kind) -> Vec<Strike> {
+    /// What a second in a trap leaves on the robot, and how often the trap reported a strike.
+    fn a_second_in(kind: Kind) -> (Vec<Strike>, usize) {
         let mut app = App::new();
         app.add_systems(Update, tick);
         let body = app.world_mut().spawn(Transform::default()).id();
@@ -649,13 +645,18 @@ mod tests {
             context,
             ..Default::default()
         });
+        let mut reports = 0;
         for _ in 0..120 {
             app.update();
+            let session = app.world().resource::<Session>();
+            assert!(session.trap_strikes.iter().all(|&k| k == kind));
+            reports += session.trap_strikes.len();
         }
-        app.world().resource::<Session>().robots[0]
+        let strikes = app.world().resource::<Session>().robots[0]
             .damage
             .strikes
-            .clone()
+            .clone();
+        (strikes, reports)
     }
 
     /// Who a trap notices with a robot whose parts reach 1 m along x from their body,
@@ -731,8 +732,9 @@ mod tests {
 
     #[test]
     fn flames_scorch_the_side_they_lick_and_electricity_sparks_across_the_roof() {
-        let flames = strikes_after_a_second_in(Kind::Flame);
+        let (flames, reports) = a_second_in(Kind::Flame);
         assert!(!flames.is_empty());
+        assert!((3..=4).contains(&reports), "{reports} flames in a second");
         for s in &flames {
             assert!(
                 s.valid() && !s.sparks && s.mark == Some(Mark::Fire),
@@ -743,8 +745,11 @@ mod tests {
                 "{s:?}"
             );
         }
-        let zaps = strikes_after_a_second_in(Kind::Electricity);
+        let (zaps, reports) = a_second_in(Kind::Electricity);
         assert!(zaps.len() >= 3);
+        assert_eq!(reports, zaps.len());
+        let (_, reports) = a_second_in(Kind::TrapDoor);
+        assert_eq!(reports, 1, "the blocks fall once");
         for s in &zaps {
             assert!(s.valid() && s.sparks && s.mark.is_none(), "{s:?}");
             assert!(

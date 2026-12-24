@@ -3,6 +3,7 @@
 //!
 //! The layer may use the core. The core never names the layer: where a plugin needs something from
 //! it, the core gets a small extension point that does nothing by default.
+mod commentary;
 mod turning_prize;
 
 use crate::{
@@ -19,14 +20,24 @@ struct Registered {
     /// so that a switch needs no restart.
     add: fn(&mut App),
 }
-const REGISTRY: &[Registered] = &[Registered {
-    item: PluginItem {
-        id: turning_prize::ID,
-        name: "Turning Prize",
-        description: "The prize turns on its pedestal",
+const REGISTRY: &[Registered] = &[
+    Registered {
+        item: PluginItem {
+            id: commentary::ID,
+            name: "Battle Commentary",
+            description: "The announcer remarks on hits, flips and knockouts",
+        },
+        add: commentary::add,
     },
-    add: turning_prize::add,
-}];
+    Registered {
+        item: PluginItem {
+            id: turning_prize::ID,
+            name: "Turning Prize",
+            description: "The prize turns on its pedestal",
+        },
+        add: turning_prize::add,
+    },
+];
 
 /// Switched on in the settings, or for this run by `--plugins`.
 fn is_on(id: &str, settings: &EngineSettings, options: &Options) -> bool {

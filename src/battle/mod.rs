@@ -10,9 +10,7 @@ pub(crate) mod arena;
 mod audio;
 mod blackout;
 mod camera;
-#[cfg(test)]
-mod commentary_tests;
-mod hazards;
+pub(crate) mod hazards;
 mod immobility;
 pub(crate) mod immobility_marker;
 pub(crate) mod ui;
@@ -23,10 +21,7 @@ use crate::{
     legacy_ui,
 };
 pub(crate) use announcer::{Announcer, Scene};
-use arena_core::{
-    commentary::{self, Moment},
-    match_rules::Mode,
-};
+use arena_core::match_rules::Mode;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};
 use bevy_rapier3d::prelude::*;
 pub(crate) const LAYER: usize = 10;
@@ -38,13 +33,6 @@ pub(crate) enum Phase {
     Countdown(f32),
     Playing,
     Finished(Option<usize>),
-}
-/// The announcer's view of the running match.
-#[derive(Default)]
-pub(crate) struct Commentary {
-    pub commentator: commentary::Commentator,
-    postures: [commentary::Posture; 4],
-    parts_lost: [usize; 4],
 }
 #[derive(Resource)]
 pub(crate) struct Session {
@@ -84,6 +72,8 @@ pub(crate) struct Session {
     pub camera: Entity,
     pub environment: Vec<Entity>,
     pub hazards_runtime: Vec<arena::Trap>,
+    /// The traps that hurt or caught a robot in the last step, once for each time.
+    pub trap_strikes: Vec<hazards::Kind>,
     pub error: Option<String>,
     pub start: bool,
     pub after_match: Page,
@@ -96,7 +86,6 @@ pub(crate) struct Session {
     pub announcement: u64,
     pub sound_events: Vec<(String, Vec3)>,
     pub impacts: Vec<(u32, usize, f32, Vec3)>,
-    pub commentary: Commentary,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -134,6 +123,7 @@ impl Default for Session {
             camera: Entity::PLACEHOLDER,
             environment: vec![],
             hazards_runtime: vec![],
+            trap_strikes: vec![],
             error: None,
             start: false,
             after_match: Page::Exhibition,
@@ -146,7 +136,6 @@ impl Default for Session {
             announcement: 0,
             sound_events: vec![],
             impacts: vec![],
-            commentary: default(),
         }
     }
 }
@@ -175,7 +164,8 @@ impl Session {
             .wrapping_add(1);
         self.say(options[(self.announcement >> 32) as usize % options.len()]);
     }
-    fn say(&mut self, name: &str) {
+    /// Has the announcer say a recording. Guests hear it too, like every sound of the match.
+    pub(crate) fn say(&mut self, name: &str) {
         self.sound_events
             .push((format!("Sounds/announcers/{name}.wav"), Vec3::ZERO));
     }
@@ -443,7 +433,7 @@ pub(crate) fn clear(session: &mut Session, commands: &mut Commands) {
     session.winners = [false; 4];
     session.impacts.clear();
     session.sound_events.clear();
-    session.commentary = default();
+    session.trap_strikes.clear();
     session.phase = Phase::Setup;
     session.presentation = default();
     session.intro_cue = 0;
@@ -551,7 +541,6 @@ pub(crate) fn lifecycle(
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos() as u64;
-                s.commentary.commentator = commentary::Commentator::new(s.announcement);
                 let players =
                     std::array::from_fn(|slot| s.robots.iter().any(|r| r.id as usize == slot + 1));
                 s.presentation =
@@ -672,21 +661,15 @@ pub(crate) fn step(
             s.revision += 1;
         }
         Phase::Playing => {
-            let before = s.remaining;
             s.remaining = (s.remaining - crate::STEP as f32).max(0.);
-            if before > commentary::LOW_TIME && s.remaining <= commentary::LOW_TIME {
-                s.commentary.commentator.notice(Moment::LowTime);
-            }
             let mut scored = Vec::new();
             let mut effects = Vec::new();
-            let mut heavy_hit = false;
             for robot in &mut s.robots {
                 for (other, part, amount, point) in std::mem::take(&mut robot.damage.impacts) {
                     if let Ok(owner) = owners.get(other)
                         && owner.0 != robot.id
                         && owner.0 > 0
                     {
-                        heavy_hit |= amount >= commentary::HEAVY_HIT;
                         scored.push((
                             owner.0 as usize - 1,
                             arena_core::match_rules::damage_points(amount),
@@ -706,9 +689,6 @@ pub(crate) fn step(
                 }
             }
             s.impacts.extend(effects);
-            if heavy_hit {
-                s.commentary.commentator.notice(Moment::HeavyHit);
-            }
             let mut active = [false; 4];
             let mut eliminated = s.eliminated;
             let mode = s.mode;
@@ -734,32 +714,6 @@ pub(crate) fn step(
                 if eliminated[slot] || dead {
                     r.running = false;
                 }
-                let Commentary {
-                    commentator,
-                    postures,
-                    parts_lost,
-                } = &mut s.commentary;
-                if eliminated[slot] && !s.eliminated[slot] {
-                    if ringout {
-                        commentator.notice(Moment::FellOut);
-                    } else if !s.counted_out[slot] {
-                        commentator.notice(Moment::KnockedOut);
-                    }
-                }
-                if countdown[slot] > 0 && s.immobility_countdown[slot] == 0 {
-                    commentator.notice(Moment::Immobilized);
-                }
-                if let Some(p) = pose
-                    && postures[slot].flipped(p.up().y, crate::STEP as f32)
-                    && !eliminated[slot]
-                {
-                    commentator.notice(Moment::Flipped);
-                }
-                let lost = r.damage.detached_roots.len();
-                if lost > parts_lost[slot] && !eliminated[slot] {
-                    commentator.notice(Moment::PartLost);
-                }
-                parts_lost[slot] = lost;
             }
             if countdown
                 .iter()
@@ -816,11 +770,6 @@ pub(crate) fn step(
                 }
                 nav.page = Page::Results;
                 s.announce("End");
-                if let Some(line) = s.commentary.commentator.last_word() {
-                    s.say(line);
-                }
-            } else if let Some(line) = s.commentary.commentator.advance(crate::STEP as f32) {
-                s.say(line);
             }
             s.revision += 1;
         }
