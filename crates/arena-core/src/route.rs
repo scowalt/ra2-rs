@@ -3,8 +3,8 @@
 //! The arena script draws the arena for its robots: collision lines that they keep
 //! away from, and points of view (POVs) that are linked where a robot can get from one
 //! to the other. `docs/NATIVE_ROUTE_AUDIT.md` says where each rule is in the original.
-//! Points are the script's x and z.
-use crate::Vec2;
+//! Points are the script's x and z, heights are its y.
+use crate::{Vec2, Vec3};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,10 +13,48 @@ pub struct Pov {
     pub links: Vec<u32>,
 }
 
+/// Two arenas have a `GetPath` of their own around the common one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Detour {
+    #[default]
+    None,
+    /// `Arenas/Bridge.py`: over the bridge by way of its two ends.
+    Bridge,
+    /// `Arenas/hilltop.py`: out of a hazard corner by way of the point next to it.
+    HillTop,
+}
+
+/// Where a tabletop ends, measured from its middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Round(f32),
+    Square(f32),
+}
+impl Edge {
+    /// Whether a robot is over the edge, or will be in half a second.
+    pub fn near(self, at: Vec2, velocity: Vec2) -> bool {
+        [at, at + velocity * 0.5].iter().any(|at| match self {
+            Self::Round(radius) => at.length() >= radius,
+            Self::Square(half) => at.abs().max_element() >= half,
+        })
+    }
+
+    /// The direction away from the nearest edge.
+    pub fn away(self, at: Vec2) -> Vec2 {
+        match self {
+            Self::Square(_) if at.x.abs() > at.y.abs() => Vec2::new(-at.x.signum(), 0.),
+            Self::Square(_) => Vec2::new(0., -at.y.signum()),
+            Self::Round(_) => -at.normalize_or_zero(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Routes {
     pub lines: Vec<[Vec2; 2]>,
     pub povs: BTreeMap<u32, Pov>,
+    pub detour: Detour,
+    pub edge: Option<Edge>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,15 +72,57 @@ struct Visit {
 }
 
 impl Routes {
+    /// The point that a robot drives to now. It drops the ones that it is a metre from,
+    /// which includes the start. `None` when it is at the end.
+    pub fn next(&self, from: Vec3, to: Vec3, radius: f32) -> Option<Vec2> {
+        let here = Vec2::new(from.x, from.z);
+        let mut way = self.way(from, to, radius).into_iter();
+        way.find(|point| point.distance(here) >= 1.)
+    }
+
+    fn way(&self, from: Vec3, to: Vec3, radius: f32) -> Vec<Vec2> {
+        let (start, end) = (Vec2::new(from.x, from.z), Vec2::new(to.x, to.z));
+        let path = |from, to| self.path(from, to, radius);
+        match self.detour {
+            Detour::None => path(start, end),
+            Detour::Bridge => {
+                let on = |p: Vec3| p.x.abs() <= 4.5 && p.z.abs() <= 3. && p.y > -0.5;
+                let foot = |x: f32| Vec2::new(if x <= 0. { -6. } else { 6. }, 0.);
+                let beside = |p: Vec3| p.x.abs() >= 4.5 && p.z.abs() <= 6.;
+                match (on(from), on(to)) {
+                    (true, true) => vec![end],
+                    (true, false) => path(foot(end.x), end),
+                    (false, true) => [path(start, foot(start.x)), vec![end]].concat(),
+                    _ if beside(from) && beside(to) && start.x * end.x < 0. => {
+                        [path(start, foot(start.x)), path(foot(end.x), end)].concat()
+                    }
+                    _ => path(start, end),
+                }
+            }
+            Detour::HillTop => {
+                let corner = start.abs().cmpge(Vec2::splat(2.4)).all()
+                    && start.x.abs() + start.y.abs() <= 11.8;
+                let exit = match (start.x > 0., start.y > 0.) {
+                    _ if !corner => return path(start, end),
+                    (true, true) => Vec2::new(0., 13.),
+                    (true, false) => Vec2::new(7.5, -8.),
+                    (false, false) => Vec2::new(-7.5, -7.5),
+                    (false, true) => Vec2::new(-8., 8.),
+                };
+                [vec![exit], path(exit, end)].concat()
+            }
+        }
+    }
+
     /// Whether a robot can go straight from one point to another. The original tries a
     /// point every half radius, and not the last one.
-    pub fn straight(&self, from: Vec2, to: Vec2, radius: f32) -> bool {
+    fn straight(&self, from: Vec2, to: Vec2, radius: f32) -> bool {
         !samples(from, to, radius).any(|point| self.touches(point, radius))
     }
 
     /// Every point from start to goal. Both are part of it, moved clear of the lines.
     /// Without a way it is the straight one, as in the original.
-    pub fn path(&self, from: Vec2, to: Vec2, radius: f32) -> Vec<Vec2> {
+    fn path(&self, from: Vec2, to: Vec2, radius: f32) -> Vec<Vec2> {
         if self.straight(from, to, radius) {
             return vec![from, to];
         }
@@ -201,6 +281,8 @@ mod tests {
             .enumerate()
             .map(|(id, pov)| (id as u32, pov))
             .collect(),
+            detour: Detour::Bridge,
+            edge: None,
         }
     }
 
@@ -235,6 +317,56 @@ mod tests {
             .any(|leg| samples(leg[0], leg[1], 1.).any(|p| p.x.abs() < 2.9 && p.y.abs() < 10.6));
         assert!(through, "{path:?}");
         assert_eq!((path[0], path[path.len() - 1]), (a, b));
+    }
+
+    #[test]
+    fn beside_the_bridge_the_way_leads_over_it() {
+        let routes = bridge();
+        let (west, east) = (Vec3::new(-8., -0.3, 4.), Vec3::new(8., -0.3, -4.));
+        let (west_foot, east_foot) = (Vec2::new(-6., 0.), Vec2::new(6., 0.));
+        assert_eq!(routes.next(west, east, 1.), Some(west_foot));
+        assert_eq!(routes.next(east, west, 1.), Some(east_foot));
+        let foot = Vec3::new(-5.8, -0.3, 0.);
+        assert_eq!(routes.next(foot, east, 1.), Some(east_foot));
+        // On the bridge it goes on to the far side, and straight at a robot up there.
+        let top = Vec3::new(0., 0.1, 1.);
+        assert_eq!(routes.next(top, east, 1.), Some(east_foot));
+        assert_eq!(
+            routes.next(top, Vec3::new(2., 0.1, 0.), 1.),
+            Some(Vec2::new(2., 0.))
+        );
+        assert_eq!(routes.next(west, top, 1.), Some(west_foot));
+        // A robot in the pit under the bridge is not on it.
+        let below = Vec3::new(0., -1.6, 1.);
+        assert_ne!(routes.next(below, east, 1.), Some(east_foot));
+    }
+
+    #[test]
+    fn a_hazard_corner_of_the_hill_top_is_left_by_the_point_next_to_it() {
+        let routes = Routes {
+            detour: Detour::HillTop,
+            ..Routes::default()
+        };
+        let next = |x, z| routes.next(Vec3::new(x, 0., z), Vec3::new(0., 0., 5.), 1.);
+        assert_eq!(next(5., 5.), Some(Vec2::new(0., 13.)));
+        assert_eq!(next(5., -5.), Some(Vec2::new(7.5, -8.)));
+        assert_eq!(next(-5., -5.), Some(Vec2::new(-7.5, -7.5)));
+        assert_eq!(next(-5., 5.), Some(Vec2::new(-8., 8.)));
+        assert_eq!(next(9., 9.), Some(Vec2::new(0., 5.)));
+        assert_eq!(next(0., 0.5), Some(Vec2::new(0., 5.)));
+    }
+
+    #[test]
+    fn an_edge_is_near_when_the_robot_is_about_to_drive_over_it() {
+        let (round, square) = (Edge::Round(10.), Edge::Square(10.5));
+        let corner = Vec2::new(8., 8.);
+        assert!(round.near(corner, Vec2::ZERO));
+        assert!(!square.near(corner, Vec2::ZERO));
+        assert!(square.near(corner, Vec2::new(5.1, 0.)));
+        assert!(!square.near(corner, Vec2::new(-5.1, 0.)));
+        assert_eq!(square.away(Vec2::new(3., -9.)), Vec2::Y);
+        assert_eq!(square.away(Vec2::new(9., -3.)), Vec2::NEG_X);
+        assert_eq!(round.away(Vec2::new(0., 9.)), Vec2::NEG_Y);
     }
 
     #[test]

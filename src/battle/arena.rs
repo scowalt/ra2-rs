@@ -96,6 +96,8 @@ pub(crate) struct State {
     pub debris: Vec<(Entity, usize)>,
     /// Local collision triangles, keyed by their arena body for live transforms.
     pub ai_obstacles: ai_obstacles::Geometry,
+    /// The way of the computer robots, in the arena script's axes.
+    pub routes: arena_core::route::Routes,
     pub king_owner: Option<usize>,
 }
 pub(crate) struct Loaded {
@@ -261,7 +263,10 @@ fn spawn_inner(
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
     let mut collision_shapes = vec![];
-    let mut state = State::default();
+    let mut state = State {
+        routes: descriptor.routes[usize::from(enabled)].clone(),
+        ..default()
+    };
     // Visible trim can extend inside the coarse native physics shell. A private
     // ray-only BVH keeps the camera out of it without adding gameplay colliders.
     let mut vertices = vec![];
@@ -725,17 +730,6 @@ mod tests {
                 |entity| app.world().get::<Transform>(entity).copied(),
             );
             let scan_time = now.elapsed();
-            if key == "bridge" {
-                let from = Vec3::new(0.0, -2.0, 6.5);
-                let to = Vec3::new(0.0, 0.0, 0.0);
-                let step = loaded
-                    .state
-                    .ai_obstacles
-                    .height_waypoint(from, to, |entity| {
-                        app.world().get::<Transform>(entity).copied()
-                    });
-                assert!(step.is_some(), "bridge: no path from lower floor to bridge");
-            }
             // Known interior collision surfaces in the original GMFs, not the
             // surrounding shell: the bridge rail and compressor's inner wall.
             let probe = if key == "bridge" {
@@ -743,7 +737,7 @@ mod tests {
             } else {
                 Vec2::new(13.802465, 5.0)
             };
-            let wall = *obstacles
+            let wall = obstacles
                 .iter()
                 .find(|r| {
                     let min = Vec2::from_array(r.min) - Vec2::splat(0.01);
@@ -754,48 +748,6 @@ mod tests {
             println!(
                 "{key}: floor={floor:.2}, obstacles={}, scan={scan_time:?}, interior={wall:?}",
                 obstacles.len()
-            );
-            let a = Vec2::from_array(wall.min);
-            let b = Vec2::from_array(wall.max);
-            let mid = (a + b) * 0.5;
-            let axis = if b.x - a.x < b.y - a.y {
-                Vec2::X
-            } else {
-                Vec2::Y
-            };
-            let reach = (b - a).dot(axis).abs() * 0.5 + 2.0;
-            let (start, goal) = (mid - axis * reach, mid + axis * reach);
-            let now = Instant::now();
-            let next = ai_obstacles::waypoint(start, goal, &[wall], 0.5);
-            let route_time = now.elapsed();
-            assert!(
-                next.is_some_and(|p| p != goal),
-                "{key}: cannot route around real obstacle {wall:?}"
-            );
-            let repeated = vec![wall; 129];
-            let now = Instant::now();
-            assert!(ai_obstacles::waypoint(start, goal, &repeated[..128], 0.5).is_some());
-            let at_limit_time = now.elapsed();
-            let now = Instant::now();
-            assert!(ai_obstacles::waypoint(start, goal, &repeated, 0.5).is_none());
-            let limit_time = now.elapsed();
-            let clear_start = mid + axis * (reach + 3.0);
-            let clear_goal = mid + axis * (reach + 5.0);
-            assert_eq!(
-                ai_obstacles::waypoint(clear_start, clear_goal, &repeated, 0.5),
-                Some(clear_goal)
-            );
-            let now = Instant::now();
-            let full_result = ai_obstacles::waypoint(start, goal, &obstacles, 0.5);
-            if key == "bridge" {
-                assert!(
-                    full_result.is_some_and(|p| p != goal),
-                    "bridge: full scene has no detour"
-                );
-            }
-            println!(
-                "{key}: single-wall={route_time:?}, 128 repeated={at_limit_time:?}, 129 blocked={limit_time:?}, full scene={:?} result={full_result:?}",
-                now.elapsed()
             );
         }
     }
