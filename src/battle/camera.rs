@@ -92,10 +92,7 @@ pub(super) fn update(
     let robot = s
         .robot(s.camera_slot())
         .and_then(|r| poses.get(*r.bodies.first()?).ok());
-    let front = s
-        .robot(s.camera_slot())
-        .and_then(|r| r.document.as_ref())
-        .map_or(0., |d| d.front());
+    let front = s.robot(s.camera_slot()).map_or(0., |r| r.front);
     let shot = match s.cameras.view() {
         View::Player => None,
         View::Static(c) => Some((

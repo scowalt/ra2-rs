@@ -34,12 +34,7 @@ pub(super) struct Reversed {
 impl DriveMap {
     /// `None` when no key moves the robot (no wheels or no keyboard binding).
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Option<Self> {
-        // An arrow set across the wheels names a side that nothing can drive towards.
-        let front = if WiringAnalysis::new(robot, rig).drives() {
-            robot.front()
-        } else {
-            0.
-        };
+        let front = WiringAnalysis::front(robot, rig);
         let analysis = WiringAnalysis::facing(robot, rig, front);
         let steering = analysis.has_steering();
         let mut probe = AiControls::new(analysis.clone());

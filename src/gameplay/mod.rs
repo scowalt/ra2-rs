@@ -47,6 +47,8 @@ pub(crate) struct RobotInstance {
     pub placement: Option<Transform>,
     /// The assembly's own frame in the scene, set by spawning.
     pub origin: Mat4,
+    /// Yaw of the side that the camera follows, set by spawning.
+    pub front: f32,
     pub group: Group,
     pub layer: usize,
     /// Component images of a robot that belongs to another player.
@@ -73,6 +75,7 @@ impl RobotInstance {
             wear: Wear::default(),
             placement: None,
             origin: Mat4::IDENTITY,
+            front: 0.,
             group: Group::GROUP_2,
             layer: 9,
             textures: default(),

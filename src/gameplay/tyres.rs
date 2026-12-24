@@ -16,11 +16,6 @@ pub(crate) struct Tread {
 }
 #[derive(Component, Default, Clone)]
 pub(crate) struct Tyres(pub Vec<Tread>);
-/// A robot body without wheels, and its own friction. It drags on the floor when
-/// the robot is built to stand on its panels or its flipper.
-#[derive(Component, Clone, Copy)]
-pub(crate) struct Hull(pub Friction);
-
 /// The original's push from one driven wheel on the floor at full command, in newtons:
 /// 2 × torque × 100 × 0.7 × grip (4f5780, 4855a6, 485900). Neither the robot's weight
 /// nor its number of wheels limits it.
@@ -32,13 +27,13 @@ pub(crate) fn native_thrust(torque: f32, grip: f32) -> f32 {
 /// friction would then hold a robot that the original drives, so the hull gives up
 /// the same share of its friction as the wheels give up of their thrust.
 fn drag(
-    hulls: &mut Query<(&Hull, &mut Friction)>,
-    bodies: &[Entity],
+    frictions: &mut Query<&mut Friction>,
+    garage: &RobotInstance,
     share: f32,
     floor: Option<f32>,
 ) {
-    for entity in bodies {
-        let Ok((Hull(own), mut friction)) = hulls.get_mut(*entity) else {
+    for (entity, parts) in garage.bodies.iter().zip(&garage.damage.bodies) {
+        let (Some(own), Ok(mut friction)) = (parts.hull, frictions.get_mut(*entity)) else {
             continue;
         };
         let next = match floor {
@@ -46,7 +41,7 @@ fn drag(
                 coefficient: (own.coefficient + floor) * 0.5 * share,
                 combine_rule: CoefficientCombineRule::Min,
             },
-            _ => *own,
+            _ => own,
         };
         if *friction != next {
             *friction = next;
@@ -83,10 +78,14 @@ pub(crate) fn contacts(
     )>,
     mut impulses: Query<&mut ExternalImpulse>,
     mut joints: Query<&mut ImpulseJoint>,
-    mut hulls: Query<(&Hull, &mut Friction)>,
-    floors: Query<&Friction, Without<Hull>>,
+    mut frictions: Query<&mut Friction>,
 ) {
-    for garage in instances(&host, battle.as_deref()).filter(|r| r.running) {
+    for garage in instances(&host, battle.as_deref()) {
+        // A robot that is out of the match brakes with its whole hull.
+        if !garage.running {
+            drag(&mut frictions, garage, 1., None);
+            continue;
+        }
         let Ok((configuration, sim, colliders, rigids)) = contexts.get(garage.context) else {
             continue;
         };
@@ -200,7 +199,7 @@ pub(crate) fn contacts(
             },
         );
         if patches.is_empty() {
-            drag(&mut hulls, &garage.bodies, 1., None);
+            drag(&mut frictions, garage, 1., None);
             continue;
         }
         let count = patches.len() as f32;
@@ -228,7 +227,7 @@ pub(crate) fn contacts(
         let (mut thrust, mut native) = (0_f32, 0_f32);
         let floor = patches
             .keys()
-            .find_map(|(_, _, other)| floors.get(*other).ok())
+            .find_map(|(_, _, other)| frictions.get(*other).ok())
             .map(|f| f.coefficient);
         let mut supports = BTreeMap::<Entity, u32>::new();
         for (entity, _, _) in patches.keys() {
@@ -421,7 +420,7 @@ pub(crate) fn contacts(
             }
         }
         let share = if native > 0. { thrust / native } else { 1. };
-        drag(&mut hulls, &garage.bodies, share, floor);
+        drag(&mut frictions, garage, share, floor);
         for entity in grounded {
             if let Ok(mut joint) = joints.get_mut(entity) {
                 // Traction already used the original powered torque budget. Wheel
@@ -472,15 +471,20 @@ mod tests {
 
     /// The hull's friction after a step at this share of the original's thrust.
     fn hull_friction(share: f32, floor: Option<f32>) -> Friction {
-        let own = Friction::coefficient(0.3);
         let mut world = World::new();
-        let hull = world.spawn((Hull(own), Friction::coefficient(0.01))).id();
+        let body = world.spawn(Friction::coefficient(0.01)).id();
+        let mut robot = RobotInstance::new(1, body, default());
+        robot.bodies.push(body);
+        robot.damage.bodies.push(damage::BodyParts {
+            hull: Some(Friction::coefficient(0.3)),
+            ..default()
+        });
         world
-            .run_system_once(move |mut hulls: Query<(&Hull, &mut Friction)>| {
-                drag(&mut hulls, &[hull], share, floor)
+            .run_system_once(move |mut frictions: Query<&mut Friction>| {
+                drag(&mut frictions, &robot, share, floor)
             })
             .unwrap();
-        *world.get::<Friction>(hull).unwrap()
+        *world.get::<Friction>(body).unwrap()
     }
 
     #[test]

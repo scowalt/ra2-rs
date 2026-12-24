@@ -2996,11 +2996,43 @@ fn the_stick_leads_with_the_front_that_the_workshop_arrow_shows() {
     );
     assert_eq!(map.levels(1., 0.), [(17, 1.)], "W is its own Forward key");
 
+    assert_eq!(garage.instance.front, robot.front(), "the camera agrees");
+
+    // An arrow across the wheels names a side that this robot cannot drive towards.
     let mut sideways = robot.clone();
     sideways.heading = std::f32::consts::FRAC_PI_2;
-    let rig = garage.rig.as_ref().unwrap();
-    let mut map = crate::touch::DriveMap::new(&sideways, rig).expect("it still drives");
-    assert!(!map.levels(1., 0.).is_empty());
+    let mut app = garage_with(sideways.clone());
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let mut map = crate::touch::DriveMap::new(&sideways, garage.rig.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        map.levels(1., 0.),
+        [(31, 1.)],
+        "its -Z side leads, as built"
+    );
+    assert_eq!(garage.instance.front, 0., "the camera agrees");
+}
+
+#[test]
+#[ignore = "requires native SaberTooth, whose wedge rests on the floor"]
+fn a_robot_out_of_the_match_brakes_with_its_whole_hull() {
+    let (mut app, robot) = native_garage("AI/Team1/Bot1.bot");
+    for _ in 0..240 {
+        app.update();
+    }
+    let friction = |app: &App| {
+        let body = app.world().resource::<Garage>().bodies[0];
+        *app.world().get::<Friction>(body).unwrap()
+    };
+    let own = friction(&app);
+    press_native_keys(&mut app, &robot, &[17]);
+    for _ in 0..30 {
+        app.update();
+    }
+    assert!(friction(&app).coefficient < own.coefficient);
+    app.world_mut().resource_mut::<Garage>().running = false;
+    app.update();
+    assert_eq!(friction(&app), own);
 }
 
 #[test]

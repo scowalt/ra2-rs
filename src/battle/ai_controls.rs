@@ -60,7 +60,18 @@ impl WiringAnalysis {
     /// Analyze actual component bindings and rigid bodies. Invalid bindings and
     /// degenerate joint axes are ignored, as in the native control evaluator.
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Self {
-        Self::facing(robot, rig, robot.front())
+        Self::facing(robot, rig, Self::front(robot, rig))
+    }
+
+    /// Yaw of the side that a player drives by and that the camera follows: the
+    /// Workshop's front, unless that side is across wheels which only roll along Z.
+    pub fn front(robot: &RobotDefinition, rig: &Rig) -> f32 {
+        let front = robot.front();
+        if !Self::facing(robot, rig, front).drives() && Self::facing(robot, rig, 0.0).drives() {
+            0.0
+        } else {
+            front
+        }
     }
 
     /// As [`Self::new`], for a robot that drives and fights with another side of
@@ -207,7 +218,7 @@ impl WiringAnalysis {
 
     /// Whether a wheel or a hovercraft engine can move the robot along its front.
     pub fn drives(&self) -> bool {
-        !(self.wheels.is_empty() && self.hovers.is_empty())
+        !self.wheels.is_empty() || !self.hovers.is_empty() && self.hover_share.abs() > 0.5
     }
 
     /// Car-like chassis: turning needs the wheels to roll.

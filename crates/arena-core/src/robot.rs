@@ -96,11 +96,12 @@ pub struct RobotDefinition {
 }
 
 impl RobotDefinition {
-    /// Yaw of the robot's front from its chassis's -Z side, where the Workshop's
-    /// heading arrow points. The robot enters the arena with that side forward.
+    /// Yaw, from the chassis's -Z side, of the side nearest to the Workshop's heading
+    /// arrow. The robot enters the arena with that arrow forward.
     pub fn front(&self) -> f32 {
+        use std::f32::consts::FRAC_PI_2;
         if self.heading.is_finite() {
-            -self.heading
+            (-self.heading / FRAC_PI_2).round() * FRAC_PI_2
         } else {
             0.
         }

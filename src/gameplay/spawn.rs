@@ -332,7 +332,6 @@ pub(crate) fn robot(
                 &parts.masses,
             ))
         };
-        let hull = treads.0.is_empty() && !wheel_contact;
         let grip = Friction {
             coefficient: if treads.0.is_empty() { friction } else { 0. },
             combine_rule: if !treads.0.is_empty() {
@@ -343,6 +342,9 @@ pub(crate) fn robot(
                 CoefficientCombineRule::Average
             },
         };
+        if treads.0.is_empty() && !wheel_contact {
+            parts.hull = Some(grip);
+        }
         let entity = commands
             .spawn((
                 Name::new(body.name.clone()),
@@ -367,9 +369,6 @@ pub(crate) fn robot(
             .id();
         // Track ownership immediately so a failed texture/model load is cleaned up.
         garage.bodies.push(entity);
-        if hull {
-            commands.entity(entity).insert(tyres::Hull(grip));
-        }
         commands.entity(entity).insert((
             ReadWorldMassProperties::default(),
             treads,
@@ -525,6 +524,7 @@ pub(crate) fn robot(
     garage.zones = smart_zones::build(robot, &rig, &assembly, &models, catalog);
     devices::spawn(commands, garage, &rig, catalog, meshes, materials, images);
     garage.controls = Controls::default();
+    garage.front = crate::battle::ai_controls::WiringAnalysis::front(robot, &rig);
     garage.document = Some(robot.clone());
     garage.rig = Some(rig);
     Ok(())
