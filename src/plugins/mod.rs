@@ -3,6 +3,7 @@
 //!
 //! The layer may use the core. The core never names the layer: where a plugin needs something from
 //! it, the core gets a small extension point that does nothing by default.
+mod check;
 mod commentary;
 mod cut_fades;
 mod league_promotion;
@@ -112,6 +113,9 @@ impl Plugin for PluginLayer {
                 let known: Vec<_> = REGISTRY.iter().map(|plugin| plugin.item.id).collect();
                 warn!("Ignoring unknown plugin {id}; known: {}", known.join(", "));
             }
+        }
+        if options.event_check {
+            app.add_plugins(check::CheckPlugin);
         }
         app.insert_resource(PluginList(
             REGISTRY.iter().map(|plugin| plugin.item).collect(),
