@@ -170,6 +170,46 @@ fn scout_leaves_the_pit_and_drives_onto_the_bridge() {
     panic!("Scout did not reach the bridge: {last}");
 }
 
+/// The player stands beside a flame corner or in it. A robot that comes out of the
+/// pit has to attack, and must not stop between the flames and the edge.
+fn check_attack_at_the_flames(path: &str, opponent: Vec2) {
+    let (mut app, bodies) = on_the_bridge_arena(
+        path,
+        Vec3::new(0.0, -2.23, 3.0),
+        Vec3::new(opponent.x, -0.72, opponent.y),
+    );
+    let second = crate::STEP.recip() as usize;
+    let (mut anchor, mut since, mut touched) = (Vec3::ZERO, 0, false);
+    for tick in 0..35 * second {
+        app.world_mut().resource_mut::<Session>().immobility[0] = default();
+        app.update();
+        let [player, me] = bodies.map(|b| app.world().get::<Transform>(b).unwrap().translation);
+        let close = me.distance(player) < 2.6;
+        touched |= close;
+        // Pushing against the player is no standstill.
+        if close || me.distance(anchor) > 0.3 {
+            (anchor, since) = (me, tick);
+        }
+        assert!(
+            tick - since < 5 * second,
+            "{path} stands still at {me} after {} s",
+            tick / second
+        );
+    }
+    assert!(touched, "{path} never reached the player");
+}
+
+#[test]
+#[ignore = "requires original robots and Bridge of Doom (RA2_GAME_DIR)"]
+fn ronin_attacks_a_player_beside_the_flames() {
+    check_attack_at_the_flames("AI/Team3/Bot2.bot", Vec2::new(4.5, 9.0));
+}
+#[test]
+#[ignore = "requires original robots and Bridge of Doom (RA2_GAME_DIR)"]
+fn stinger_attacks_a_player_at_the_edge_of_the_flames() {
+    check_attack_at_the_flames("AI/Team13/Bot0.bot", Vec2::new(5.0, 10.4));
+}
+
 /// Robot 2 is the native robot, settled on the garage floor; robot 1 is a bare target.
 pub(crate) struct Duel {
     pub app: App,
