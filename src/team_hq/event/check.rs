@@ -424,7 +424,6 @@ fn script() -> Vec<Step> {
         assert_eq!(rows[2].1, "10:00");
         let ui = w.resource::<legacy_ui::State>();
         assert!(ui.disabled.contains("repair button"));
-        assert!(!ui.disabled.contains("repair all button"));
     }));
     s.extend(click("Help button"));
     s.extend(look("5c-repairs-help"));
@@ -464,15 +463,14 @@ fn script() -> Vec<Step> {
     s.extend(click("event:0"));
     s.push(on_page(Page::Event));
     s.push(Step::Wait(8));
-    s.extend(click("repair all button"));
-    s.extend(look("5f-all-that-fits-repaired"));
+    s.extend(click("repair:0"));
+    s.extend(click("repair button"));
+    s.extend(look("5f-chassis-repaired"));
     s.push(act(|w| {
         assert_eq!(shown(w, "repair time"), "5:00");
         let rows = repairs(w);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].1, "10:00");
-        let ui = w.resource::<legacy_ui::State>();
-        assert!(ui.disabled.contains("repair all button"));
     }));
     s.push(Step::Run(Arc::new(|w| {
         let last = *run_of(w).wear.parts.keys().next().unwrap();

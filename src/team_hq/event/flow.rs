@@ -459,20 +459,6 @@ pub fn repair(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Re
     save_or_settle(hq, data, event)
 }
 
-pub fn repair_all(
-    hq: &mut Headquarters,
-    data: &NativeData,
-    event: &mut Event,
-) -> Result<(), String> {
-    event
-        .run
-        .as_mut()
-        .ok_or("No event is in progress")?
-        .repair_all()?;
-    event.selected = None;
-    save_or_settle(hq, data, event)
-}
-
 pub fn finish_repairs(
     hq: &mut Headquarters,
     data: &NativeData,
@@ -556,6 +542,10 @@ pub(crate) mod tests {
         }
         pub fn unblock(&self, path: &str) {
             std::fs::remove_dir_all(self.0.join(path)).unwrap();
+        }
+        /// The run in progress as the next start of the game reads it.
+        pub fn saved_run(&self) -> EventRun {
+            store::load(&self.0, 0).unwrap().unwrap()
         }
         pub fn season(&self) -> ra2_formats::season::Season {
             self.hq(9).teams.records[0].season().unwrap()
@@ -738,9 +728,10 @@ pub(crate) mod tests {
 
         let session = fight(&mut event, &hq, Some(0), &[0.25, 1., 0., 0.75]);
         capture(&mut hq, &data, &mut event, &session).unwrap();
-        event.selected = Some(0);
-        repair_all(&mut hq, &data, &mut event).unwrap();
-        assert_eq!(event.selected, None);
+        for part in [2, 3] {
+            event.selected = Some(part);
+            repair(&mut hq, &data, &mut event).unwrap();
+        }
         let run = restart(&mut hq).run.unwrap();
         assert_eq!(run.bench, Some(300));
         assert_eq!(run.wear.parts, direct([(0, 0.25)]));

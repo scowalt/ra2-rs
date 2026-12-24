@@ -5,6 +5,7 @@
 //! it, the core gets a small extension point that does nothing by default.
 mod commentary;
 mod cut_fades;
+mod repair_all;
 mod round_calls;
 mod turning_prize;
 
@@ -46,6 +47,14 @@ const REGISTRY: &[Registered] = &[
             description: "Arena introductions dip to black at camera cuts",
         },
         add: cut_fades::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: repair_all::ID,
+            name: "Repair All",
+            description: "One button repairs every part there is time for",
+        },
+        add: repair_all::add,
     },
     Registered {
         item: PluginItem {

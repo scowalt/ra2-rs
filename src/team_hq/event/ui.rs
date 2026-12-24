@@ -155,7 +155,6 @@ pub fn input(
                 Ok(())
             }
             "repair button" => flow::repair(&mut hq, &data, &mut event),
-            "repair all button" => flow::repair_all(&mut hq, &data, &mut event),
             "finished button" => flow::finish_repairs(&mut hq, &data, &mut event),
             "later button" => {
                 let left = flow::leave(&mut hq, &data, &mut event);
@@ -336,6 +335,7 @@ pub fn bind(
     data: Option<Res<NativeData>>,
     catalog: Res<crate::editor::catalog::Catalog>,
     assets: Res<LegacyAssets>,
+    settings: Res<crate::settings::EngineSettings>,
     mut state: ResMut<State>,
     mut last: Local<Option<(Page, u64, u64)>>,
 ) {
@@ -349,7 +349,8 @@ pub fn bind(
         return;
     }
     let stamp = (page, event.revision, session.revision);
-    if *last == Some(stamp) {
+    // An option can change what a page offers.
+    if *last == Some(stamp) && !settings.is_changed() {
         return;
     }
     *last = Some(stamp);

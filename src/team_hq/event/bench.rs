@@ -25,7 +25,6 @@ use std::{collections::BTreeMap, sync::Arc};
 
 const VIEW: &str = "repairs 3d placeholder";
 const LIST: &str = "repairs list";
-const REPAIR_ALL: &str = "repair all button";
 /// Layer 12 holds the prize of the results window.
 const LAYER: usize = 13;
 /// How solid the original leaves the parts around the picked one (`0x4d5e62`).
@@ -333,9 +332,7 @@ pub fn window(
     patch(&mut window, LIST, "CellWrap", "false");
     let robot = super::flow::robot(&hq.root, event.team, run.slot);
     let mut cells = vec![];
-    let repairs = run.wear.repairs();
-    let none_fits = repairs.iter().all(|repair| repair.seconds > remaining);
-    for repair in repairs {
+    for repair in run.wear.repairs() {
         let name = robot
             .as_ref()
             .map(|robot| part_name(robot, catalog, repair.component))
@@ -365,22 +362,6 @@ pub fn window(
     state.viewports.insert(VIEW.into());
     if event.selected.is_none() {
         state.disabled.insert("repair button".into());
-    }
-    if none_fits {
-        state.disabled.insert(REPAIR_ALL.into());
-    }
-    let ink = if none_fits { "1 1 1 0.35" } else { "1 1 1 1" };
-    // One button and one gap to the left of the original's Repair Item.
-    if let Ok(button) = Controls(assets).styled_button(
-        REPAIR_ALL,
-        "Repair All",
-        "fg_dcn14",
-        ink,
-        [-74., 1., 64., 30.],
-    ) {
-        state
-            .attachments
-            .push(("button grp".into(), Arc::new(button)));
     }
     Some(window)
 }

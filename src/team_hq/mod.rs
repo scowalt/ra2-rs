@@ -1,5 +1,5 @@
 //! Original team-selection/HQ layouts bound to native Teams.txt and team BOT slots.
-mod data;
+pub(crate) mod data;
 pub(crate) mod event;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) mod pack;
