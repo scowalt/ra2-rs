@@ -12,6 +12,11 @@ use arena_runtime::{
     render::{self, RenderSettings, TextureCache},
 };
 use std::collections::{BTreeMap, BTreeSet};
+/// Hammers, spikes and other jointed parts. They rest inside the fixed scenery, and the
+/// original arena files turn off collisions between the two.
+const MECHANISM: Group = Group::GROUP_32;
+/// Everything of the arena that a ray should hit.
+pub(crate) const SCENERY: Group = Group::GROUP_1.union(MECHANISM);
 #[derive(Clone, Debug)]
 pub(crate) struct Zone {
     pub min: Vec3,
@@ -207,6 +212,13 @@ fn spawn_inner(
         .filter(|b| b.mass > 0.)
         .map(|b| b.name.clone())
         .collect::<BTreeSet<_>>();
+    let jointed = model
+        .joints
+        .iter()
+        .flat_map(|j| &j.bodies)
+        .chain(descriptor.sliders.iter().map(|s| &s.child))
+        .filter(|name| movable.contains(*name))
+        .collect::<BTreeSet<_>>();
     let moving_names = all
         .iter()
         .filter(|b| b.mass > 0.)
@@ -292,7 +304,13 @@ fn spawn_inner(
             },
             Friction::coefficient(body.friction),
             Restitution::coefficient(body.restitution.min(0.3)),
-            CollisionGroups::new(Group::GROUP_1, Group::ALL),
+            if jointed.contains(&body.name) {
+                CollisionGroups::new(MECHANISM, Group::ALL)
+            } else if body.mass > 0. {
+                CollisionGroups::new(Group::GROUP_1, Group::ALL)
+            } else {
+                CollisionGroups::new(Group::GROUP_1, Group::ALL & !MECHANISM)
+            },
             RapierContextEntityLink(context),
         ));
         if let Some(collider) = shape {
@@ -366,10 +384,12 @@ fn spawn_inner(
     let mut joints = BTreeMap::<String, Joint>::new();
     for spec in &model.joints {
         let [a, b] = &spec.bodies;
+        // Arena limits and motors turn the opposite way to the importer's axis, which is
+        // wound for robot parts.
         let (parent, child, axis) = if movable.contains(b) {
-            (a, b, spec.axis)
+            (a, b, -spec.axis)
         } else if movable.contains(a) {
-            (b, a, -spec.axis)
+            (b, a, spec.axis)
         } else {
             continue;
         };
