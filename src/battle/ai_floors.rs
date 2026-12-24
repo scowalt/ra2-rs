@@ -337,6 +337,12 @@ impl Floors {
         true
     }
 
+    /// Whether a robot that reaches `radius` from its middle hangs over a drop.
+    pub(crate) fn at_edge(&self, position: Vec3, radius: f32) -> bool {
+        self.locate(position)
+            .is_some_and(|spot| self.spots[spot].drop < radius)
+    }
+
     /// Whether a robot at arm's length from an opponent can go straight at it.
     pub(crate) fn within_reach(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
         from.xz().distance(to.xz()) < 2.0 * radius
@@ -682,6 +688,8 @@ mod tests {
         assert!(floors.carries(edge, Vec2::new(-8., 0.), 1.0));
         assert!(floors.carries(edge, Vec2::new(-3.4, 4.), 1.0));
         assert!(!floors.carries(edge, Vec2::new(0., 0.), 0.3));
+        assert!(floors.at_edge(edge, 1.0));
+        assert!(!floors.at_edge(WEST, 1.8));
         let fence = wall(Vec2::new(0., -6.), Vec2::new(0., 6.), [0., 2.]);
         let room = [slab([-6., 6.], [-6., 6.], [0., 0.]), fence].concat();
         let floors = Floors::new(&room).unwrap();
