@@ -300,6 +300,13 @@ pub(crate) fn update(
                     (throttle, brain.driver.turn(heading, turning))
                 })
             };
+            // The original's robots stop turning when they let go of the steering. On our tyres
+            // some spin on under power, so steer against a turn that is too fast.
+            let excess = turning.abs() / brain.driver.handling.turn_speed - 1.0;
+            if excess > 0.0 {
+                let against = -turning.signum() * excess.min(1.0);
+                brain.drive = brain.drive.map(|(throttle, _)| (throttle, against));
+            }
             let near = edge.is_some_and(|edge| edge.near(location * script, ahead * script));
             let charges = way.is_some_and(|(.., charges)| charges);
             if brain.driver.thinks(near && charges && !brain.avoids_edge) {
