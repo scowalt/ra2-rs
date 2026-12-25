@@ -2,9 +2,8 @@
 //! later dents without repainting or re-uploading the robot's own textures.
 use super::art::Sprite;
 use arena_core::{
-    commentary::HEAVY_HIT,
     damage::{DentMesh, SurfaceHit},
-    effects::{Mark, Strike},
+    effects::{HEAVY_HIT, Mark, Strike},
 };
 use bevy::prelude::{Vec2, Vec3};
 use std::collections::VecDeque;

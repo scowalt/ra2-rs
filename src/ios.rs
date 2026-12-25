@@ -51,6 +51,7 @@ pub fn ios_main() {
         destruction_check: false,
         damage_demo: false,
         damage_check: false,
+        plugins: Default::default(),
     });
 }
 

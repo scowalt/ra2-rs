@@ -72,10 +72,7 @@ fn message(season: &Season) -> String {
     let place = season.place();
     let words = match Finish::of(place) {
         Finish::Champion => {
-            let promotion = season.league().next().map_or(String::new(), |league| {
-                format!(" Next season you move up to the {} League.", league.name())
-            });
-            format!("First place! Nobody scored more team points than you this season.{promotion}")
+            "First place! Nobody scored more team points than you this season.".into()
         }
         Finish::Contender => format!(
             "You finished {}, right behind the leaders. The Golden Sawblade went to another team, but it was close. Go and get it next season!",
@@ -137,10 +134,7 @@ mod tests {
         run::{EventRun, MatchResult},
         store,
     };
-    use ra2_formats::{
-        league::{GOLDEN_SAWBLADE, League},
-        teams::Teams,
-    };
+    use ra2_formats::{league::GOLDEN_SAWBLADE, teams::Teams};
 
     /// Plays every open event of the season on disk: the player wins or forfeits all of them.
     fn play_season(hq: &mut Headquarters, data: &NativeData, win: bool) {
@@ -224,7 +218,6 @@ mod tests {
         let after = sandbox.season();
         check_new_season(&after, 25);
         assert_eq!((after.seasons_played, after.best_rank), (1, 16));
-        assert_eq!(after.league(), League::Amateur);
         assert!(after.prizes.is_empty());
         assert_eq!(after.total_events, 9);
         assert!(!due(&hq, &data, 0));
@@ -251,7 +244,6 @@ mod tests {
         assert_eq!(after.prizes.len(), 10);
         assert_eq!(after.prizes[9], GOLDEN_SAWBLADE.as_bytes());
         assert_eq!((after.seasons_played, after.best_rank), (1, 1));
-        assert_eq!(after.league(), League::SemiProfessional);
     }
 
     #[test]
@@ -268,9 +260,8 @@ mod tests {
         }
         assert_eq!(messages.len(), 16);
         season.opponents.fill(0);
-        assert!(message(&season).contains("move up to the Semi-Professional League"));
-        season.prizes = vec![GOLDEN_SAWBLADE.into(); 2];
-        assert!(!message(&season).contains("move up"));
+        assert!(message(&season).contains("First place!"));
+        assert!(!message(&season).contains("League"));
         assert_eq!(
             [1, 2, 3, 4, 11, 12, 13, 16].map(ordinal),
             ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "16th"]

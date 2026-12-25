@@ -4,6 +4,8 @@
 # Screenshots land in $1 (default logs/event).
 #   RA2_GAME_DIR  installed game (default ../RobotArena2)
 #   RA2_BIN       executable to run (default target/debug/ra2-rs)
+#   RA2_PLUGINS   plugins to switch on, separated by commas (default none); the check fails when
+#                 the game shows one that is off, or does not show one that is on
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 game=$(cd -- "${RA2_GAME_DIR:-$repo/../RobotArena2}" && pwd)
@@ -20,4 +22,4 @@ while IFS= read -r entry; do
 done < <(ls -A "$game")
 cd "$sandbox"
 RA2_EVENT_SHOTS=$shots "$bin" --event-check --game-dir "$sandbox" \
-    --settings-file "$sandbox/settings.ron"
+    --settings-file "$sandbox/settings.ron" --plugins "${RA2_PLUGINS:-}"

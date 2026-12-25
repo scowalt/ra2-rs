@@ -3,7 +3,6 @@
 pub use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 pub mod camera;
 pub mod chat;
-pub mod commentary;
 pub mod damage;
 pub mod device;
 pub mod editor;

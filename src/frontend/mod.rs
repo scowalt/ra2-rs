@@ -113,6 +113,7 @@ impl Plugin for FrontendPlugin {
         .init_resource::<Backdrop>()
         .init_resource::<options::OptionsUi>()
         .init_resource::<options::Tab>()
+        .init_resource::<options::PluginList>()
         .init_resource::<pause::PauseUi>()
         .add_systems(
             Update,
