@@ -43,7 +43,14 @@ fn robots_beside_the_pit_take_the_bridge() {
         "AI/Team8/Bot0.bot",
         "AI/Team12/Bot1.bot",
     ] {
-        travels(path, "bridge", Vec2::new(-9., 3.), Vec2::new(9., 3.), 60);
+        travels(
+            path,
+            "bridge",
+            Vec2::new(-9., 3.),
+            Vec2::new(9., 3.),
+            0.,
+            60,
+        );
     }
 }
 
@@ -52,11 +59,14 @@ fn robots_beside_the_pit_take_the_bridge() {
 #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
 fn a_strong_robot_does_not_circle_on_its_way() {
     let (from, to) = (Vec2::new(9.6, 9.4), Vec2::new(-9.8, -10.));
-    travels("AI/Team14/Bot0.bot", "box", from, to, 45);
+    for aside in [-0.3, 0., 0.3] {
+        travels("AI/Team14/Bot0.bot", "box", from, to, aside, 45);
+    }
 }
 
-/// Drives a robot across an arena with its traps on, to within 3 m of a target.
-fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, seconds: usize) {
+/// Drives a robot across an arena with its traps on, to within 3 m of a target. At the start
+/// it faces the target, but for `aside` radians.
+fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
     let (mut app, _) = native_garage(path);
     app.update();
     let root = crate::test_assets::game_dir();
@@ -105,14 +115,15 @@ fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, seconds: usize) {
         .unwrap();
     let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
     let start = Vec3::new(from.x, initial.y + loaded.starts[0].translation.y, from.y);
+    let goal = Vec3::new(to.x, start.y, to.y);
+    let facing = Transform::default().looking_to(goal - start, Vec3::Y);
+    let turn = Quat::from_rotation_y(aside) * facing.rotation;
     for &body in &bodies {
-        app.world_mut()
-            .get_mut::<Transform>(body)
-            .unwrap()
-            .translation += start - initial;
+        let mut pose = app.world_mut().get_mut::<Transform>(body).unwrap();
+        pose.translation = start + turn * (pose.translation - initial);
+        pose.rotation = turn * pose.rotation;
         *app.world_mut().get_mut::<Velocity>(body).unwrap() = Velocity::zero();
     }
-    let goal = Vec3::new(to.x, start.y, to.y);
     let target_body = app
         .world_mut()
         .spawn((RobotBody, Transform::from_translation(goal)))
