@@ -1620,7 +1620,6 @@ pub(super) fn input(
     }
     super::fit_map::suggest::update(&mut editor, &catalog, &view);
     for event in std::mem::take(&mut events.0) {
-        // One slow frame can hold the last letters, the end of the typing and what came after it.
         if ui.focused != NAME_BOX
             && !matches!(&event, UiEvent::Value { name, .. } if name == NAME_BOX)
         {
@@ -2137,7 +2136,11 @@ mod slot_tests {
                 name: NAME_BOX.into(),
                 value: name.to_string(),
             });
-            world.resource_mut::<Events>().0.extend(values);
+            let mut events = world.resource_mut::<Events>();
+            events.0.extend(values);
+            if focused.is_empty() {
+                events.0.push(UiEvent::Submit(NAME_BOX.into()));
+            }
             app.update();
             let editor = app.world().resource::<Editor>();
             (editor.document.robot.name.clone(), editor.experimental)
