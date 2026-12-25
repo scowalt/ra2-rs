@@ -131,6 +131,17 @@ pub struct Editor {
     pub ghost_model: Option<ra2_formats::assembly::ResolvedComponent>,
     pub ghost_valid: bool,
 }
+impl Editor {
+    /// Starts an empty robot. The parts that the player has revealed stay.
+    pub fn start_over(&mut self) {
+        let revision = self.document.revision + 1;
+        *self = Self {
+            experimental: self.experimental,
+            ..default()
+        };
+        self.document.revision = revision;
+    }
+}
 impl Default for Editor {
     fn default() -> Self {
         Self {
