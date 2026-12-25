@@ -423,6 +423,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_match_lasts_three_minutes_unless_the_player_chooses_otherwise() {
+        let session = Session::default();
+        assert_eq!((session.minutes, session.remaining), (3, 180.));
+        assert_eq!(crate::team_hq::event::flow::EVENT_MINUTES, 3);
+    }
+
+    #[test]
     fn damage_messages_off_hides_status_bars_but_keeps_the_timer_and_results() {
         let assets = std::env::var_os("RA2_GAME_DIR").map_or_else(LegacyAssets::default, |root| {
             LegacyAssets::load(std::path::Path::new(&root)).unwrap()

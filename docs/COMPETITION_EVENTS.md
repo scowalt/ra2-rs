@@ -35,7 +35,7 @@ four groups of four, then a final of the four group winners. The field is shuffl
 saved in the run.
 
 Each AI team sends the robot of the player's weight class, or its first robot. The player's match
-runs in the shared battle runtime: the event's arena, the Exhibition default of five minutes,
+runs in the shared battle runtime: the event's arena, the Exhibition default of three minutes,
 the player in slot one, AI robots after. A Battle Royal between two robots runs as a Deathmatch;
 King of the Hill and Tabletop keep their rules. Matches between AI teams have no simulation: a seeded
 draw picks each winner. A match that ends with no winner is replayed. Leaving a started match,

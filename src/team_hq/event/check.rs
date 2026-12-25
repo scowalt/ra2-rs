@@ -500,7 +500,7 @@ fn script() -> Vec<Step> {
         );
         let session = w.resource::<Session>();
         assert_eq!(session.after_match, Page::Exhibition);
-        assert_eq!(session.minutes, 5);
+        assert_eq!(session.minutes, 3);
     }));
 
     s.extend(click("Help button"));

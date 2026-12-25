@@ -4,7 +4,7 @@ mod bench;
 mod bracket;
 mod catalogue;
 pub(crate) mod check;
-mod flow;
+pub(crate) mod flow;
 mod run;
 mod season_end;
 mod settle;

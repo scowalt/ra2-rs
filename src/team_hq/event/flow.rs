@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use ra2_formats::teams::Team;
 use std::path::{Path, PathBuf};
 
-pub const EVENT_MINUTES: u32 = 5;
+pub const EVENT_MINUTES: u32 = 3;
 
 pub struct Finished {
     pub run: EventRun,
