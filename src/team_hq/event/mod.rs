@@ -34,7 +34,7 @@ pub(super) struct EventPlugin;
 impl Plugin for EventPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Event>()
-            .add_systems(Startup, showcase::setup)
+            .add_systems(Startup, showcase::setup.after(crate::garage::setup))
             .add_systems(
                 Update,
                 ui::capture
@@ -49,7 +49,7 @@ impl Plugin for EventPlugin {
             )
             .add_systems(
                 Update,
-                (ui::input, ui::bind, showcase::update)
+                (ui::input, ui::bind, showcase::creep, showcase::update)
                     .chain()
                     .after(legacy_ui::Input)
                     .after(crate::battle::lifecycle)
