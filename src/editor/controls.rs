@@ -2458,19 +2458,19 @@ mod slot_tests {
     #[test]
     fn the_cheat_name_reveals_experimental_parts_for_the_session() {
         use super::super::catalog::ComponentAsset;
-        let asset = |hidden: &str| ComponentAsset {
+        let asset = |(hidden, sort): (&str, &str)| ComponentAsset {
             key: format!("components/part{hidden}.txt"),
             reference: String::new(),
             definition: ra2_formats::components::ComponentDefinition::parse(&format!(
-                "type=mechanics\nhidden={hidden}"
+                "type=mechanics\nhidden={hidden}\nsort={sort}"
             )),
             model: std::sync::Arc::new(Model::default()),
             source: Default::default(),
             preview: String::new(),
         };
         let catalog = Catalog {
-            components: ["", "0", "1", "2"]
-                .map(|h| (asset(h).key.clone(), asset(h)))
+            components: [("", "1"), ("0", "2"), ("1", ""), ("2", "")]
+                .map(|part| (asset(part).key.clone(), asset(part)))
                 .into(),
             ..Default::default()
         };
@@ -2492,6 +2492,10 @@ mod slot_tests {
         }
         enter(&mut editor, "cheatbot2");
         assert_eq!(offered(&editor), 3, "hidden = 1 stays hidden");
+        assert_eq!(
+            catalog.browse("mechanics", true)[0].key,
+            "components/part2.txt"
+        );
         assert_eq!(editor.document.robot.name, "Walrus");
         enter(&mut editor, "Razer");
         assert_eq!(offered(&editor), 3);
