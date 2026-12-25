@@ -401,6 +401,60 @@ mod tests {
     }
 
     #[test]
+    fn reopening_the_bench_shows_the_selected_repair() {
+        use arena_core::repair::PartWear;
+
+        let sandbox = Sandbox::new("reopen-repairs");
+        let mut app = page(&sandbox, 0);
+        app.add_systems(Update, bind.after(input));
+        let mut list = node("ListBox", "repairs list", [0., 0., 292., 18.], vec![]);
+        set(&mut list, "Columns", 2);
+        set(&mut list, "RowHeight", 18);
+        app.world_mut()
+            .resource_mut::<LegacyAssets>()
+            .widgets
+            .insert("teamhq/repairs.gib".into(), Arc::new(list));
+        let mut event = app.world_mut().resource_mut::<Event>();
+        let run = event.run.as_mut().unwrap();
+        run.bench = Some(1800);
+        let damage = PartWear {
+            left: 0.95,
+            internal: 0.,
+        };
+        run.wear.parts.extend([(0, damage), (1, damage)]);
+        app.update();
+
+        let visible_repair = |app: &App| {
+            let state = app.world().resource::<State>();
+            let assets = app.world().resource::<LegacyAssets>();
+            legacy_ui::layout::compose(assets, state, 292, 18)
+                .hits
+                .into_iter()
+                .find(|hit| hit.kind == "Cell")
+                .unwrap()
+                .name
+        };
+        app.world_mut()
+            .resource_mut::<State>()
+            .scroll
+            .insert("repairs list".into(), 1);
+        press(&mut app, "repair:1");
+        assert_eq!(visible_repair(&app), "repair:1");
+        assert_eq!(press(&mut app, "MainMenu button"), Page::Main);
+
+        let mut event = app.world_mut().resource_mut::<Event>();
+        let run = event.run.take().unwrap();
+        event.show(0, run);
+        app.world_mut().resource_mut::<Navigation>().page = Page::Event;
+        app.update();
+        assert_eq!(
+            app.world().resource::<Event>().picked().unwrap().component,
+            0
+        );
+        assert_eq!(visible_repair(&app), "repair:0");
+    }
+
+    #[test]
     fn a_forfeit_goes_straight_back_to_team_hq_without_a_question_or_a_prize() {
         let sandbox = Sandbox::new("forfeit");
         let mut app = page(&sandbox, 3);
