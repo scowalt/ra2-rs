@@ -1,5 +1,4 @@
-//! Computer players use the same controller and actuator path as human players. `plan` decides
-//! how each of their robots drives, and `act` presses the controls for it.
+//! Computer players use the same controller and actuator path as human players.
 use super::{
     Phase, Session, ai_controls,
     ai_tactics::{self, Tactic},
@@ -29,27 +28,19 @@ impl Plugin for ComputerPlayers {
     }
 }
 
-/// How the robots of the computer drive in this step, set anew by `plan`. A system that runs
-/// between `plan` and `act` can send them another way.
 #[derive(Resource, Default)]
 pub(crate) struct Courses(pub Vec<Course>);
 
 pub(crate) struct Course {
     pub robot: u32,
-    /// The robot's front, seen from above.
     pub forward: Vec2,
-    /// Whether it turns its wheels like a car instead of driving its sides apart.
     pub steers: bool,
     pub tactic: Tactic,
     pub target: Option<u32>,
-    /// Where it wants to go. Without a destination it follows `direction`.
     pub destination: Option<Vec2>,
     pub direction: Vec2,
-    /// It gave up on its target for a while.
     pub waiting: bool,
-    /// From -1 to 1, forwards.
     pub throttle: f32,
-    /// From -1 to 1, to the left.
     pub turn: f32,
 }
 

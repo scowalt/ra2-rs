@@ -1,26 +1,13 @@
-//! Where a robot can drive: every floor of an arena, and the room around each spot.
-//!
-//! A pit or a table edge has nothing standing on it, so `battle::ai_obstacles` cannot
-//! see it as an obstacle. This grid keeps all floor heights over each cell, which
-//! holds a bridge and the ground below it apart, and measures how far each spot is
-//! from the nearest wall or drop. Positions are world-space metres.
-
 use crate::battle::{ai_obstacles::clip_height, ai_tactics::Rect};
 use bevy::prelude::*;
 use std::{cmp::Reverse, collections::BinaryHeap, f32::consts::PI};
 
 const CELL: f32 = 0.5;
-/// A larger arena gets larger cells instead of more of them.
 const MAX_SIDE: f32 = 128.0;
-/// Surfaces flatter than this (the vertical part of their normal) are floor.
 const FLOOR: f32 = 0.65;
-/// Rise over run that still joins two spots into one floor.
 const SLOPE: f32 = 0.64;
-/// A robot drives over a step this high.
 const CURB: f32 = 0.08;
-/// The space a robot needs above the floor.
 const HEADROOM: f32 = 0.6;
-/// More room than this makes a spot no better.
 const ROOMY: f32 = 2.25;
 const SIDES: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 const AROUND: [(isize, isize); 8] = [
@@ -37,9 +24,7 @@ const AROUND: [(isize, isize); 8] = [
 struct Spot {
     cell: usize,
     y: f32,
-    /// Distance to the nearest wall, up to `ROOMY`.
     wall: f32,
-    /// Distance to the nearest edge of the floor, up to `ROOMY`.
     drop: f32,
 }
 impl Spot {
@@ -53,7 +38,6 @@ pub(super) struct Floors {
     cell: f32,
     width: usize,
     depth: usize,
-    /// The spots over cell `c` are `first[c]..first[c + 1]`.
     first: Vec<usize>,
     spots: Vec<Spot>,
 }
@@ -99,7 +83,6 @@ impl Floors {
         let z = (cell / self.width).checked_add_signed(dz)?;
         (x < self.width && z < self.depth).then_some(z * self.width + x)
     }
-    /// Cells whose centre can lie within `range` of the box from `min` to `max`.
     fn cells(&self, min: Vec2, max: Vec2, range: f32) -> impl Iterator<Item = usize> + use<> {
         let last = Vec2::new(self.width as f32 - 1.0, self.depth as f32 - 1.0);
         let low = ((min - range - self.origin) / self.cell)
@@ -118,7 +101,6 @@ impl Floors {
     fn over(&self, cell: usize) -> std::ops::Range<usize> {
         self.first[cell]..self.first[cell + 1]
     }
-    /// The spot over `cell` that belongs to the same floor as `y`, `distance` away.
     fn joined(&self, y: f32, cell: usize, distance: f32) -> Option<usize> {
         self.over(cell)
             .map(|spot| (spot, (self.spots[spot].y - y).abs()))
@@ -162,7 +144,6 @@ impl Floors {
         }
     }
 
-    /// Steep faces are walls where they stand on a floor, and drops where they hang from it.
     fn measure_faces(&mut self, steep: &[&[Vec3; 3]]) {
         for t in steep {
             let [a, b, c] = **t;
@@ -192,8 +173,6 @@ impl Floors {
             }
         }
     }
-    /// Whether the floor at `y` lies on both sides of a face that hangs from it, level
-    /// or rising, as where a ramp begins over the wall of a pit.
     fn goes_on(&self, y: f32, centre: Vec2, face: Vec2, across: Vec2) -> bool {
         [across, -across].into_iter().all(|side| {
             let beyond = face + side * self.cell * 0.5;
@@ -224,7 +203,6 @@ impl Floors {
             }
         }
     }
-    /// Whether the floor ends on this side of a spot, other than at a wall.
     fn ends(&self, spot: usize, side: (isize, isize)) -> bool {
         let spot = &self.spots[spot];
         let Some(next) = self.beside(spot.cell, side) else {
@@ -234,7 +212,6 @@ impl Floors {
             && (spot.wall > self.cell || self.over(next).any(|s| self.spots[s].y < spot.y))
     }
 
-    /// The spot a robot whose chassis is at `position` stands on.
     fn locate(&self, position: Vec3) -> Option<usize> {
         let point = position.xz();
         self.cells(point, point, self.cell * 2.0)
@@ -249,13 +226,11 @@ impl Floors {
             .map(|(spot, _)| spot)
     }
 
-    /// Whether nothing separates two neighbouring spots: the clear circles around them overlap.
     fn open(&self, a: usize, b: usize) -> bool {
         let (a, b) = (&self.spots[a], &self.spots[b]);
         a.room() + b.room() > self.centre(a.cell).distance(self.centre(b.cell))
     }
 
-    /// Cells on the line from `from` to `to`, each with the point where it is entered.
     fn line(&self, from: Vec2, to: Vec2) -> impl Iterator<Item = (Vec2, Option<usize>)> {
         let steps = (from.distance(to) / (self.cell * 0.5)).ceil().max(1.0);
         (1..=steps as usize).map(move |step| {
@@ -268,7 +243,6 @@ impl Floors {
             (point, cell)
         })
     }
-    /// The spot on the same floor that a robot reaches when it enters `cell`.
     fn enter(&self, spot: usize, cell: usize) -> Option<usize> {
         let from = &self.spots[spot];
         if from.cell == cell {
@@ -289,9 +263,6 @@ impl Floors {
         })
     }
 
-    /// Whether a robot can drive straight from one spot to another without coming
-    /// closer than `radius` to a wall or a drop. One that is closer already may only
-    /// move away from it, and one may go up to a place that is that close itself.
     fn straight(&self, from: usize, to: usize, radius: f32, avoid: &[Rect]) -> bool {
         let start = self.centre(self.spots[from].cell);
         let end = self.centre(self.spots[to].cell);
@@ -315,8 +286,6 @@ impl Floors {
         at == to
     }
 
-    /// How far `point`, at or beside the cell of `spot`, is from the nearest drop, and less than
-    /// nothing past the edge. The cells only know that for their centres.
     fn drop_at(&self, spot: usize, point: Vec2) -> f32 {
         let here = &self.spots[spot];
         let off = (point - self.centre(here.cell)) / self.cell;
@@ -330,9 +299,6 @@ impl Floors {
         here.drop + x * off.x.abs() + z * off.y.abs()
     }
 
-    /// Whether a robot at `from` stays `margin` away from a drop on a straight line
-    /// to `to`. One that is closer already may move away from it, or along it when that is no
-    /// closer than half of `margin`.
     pub(super) fn carries(&self, from: Vec3, to: Vec2, margin: f32) -> bool {
         let Some(mut at) = self.locate(from) else {
             return true;
@@ -341,14 +307,12 @@ impl Floors {
         for (point, cell) in self.line(from.xz(), to) {
             let next = cell.and_then(|cell| self.enter(at, cell));
             let Some(next) = next else {
-                // Walls are obstacles of their own.
                 let here = &self.spots[at];
                 return here.drop >= here.wall;
             };
             let drop = self.drop_at(next, point);
             let gone = point.distance(from.xz());
             let along = start - drop < 0.2 * gone && drop > margin * 0.5;
-            // Its middle can already be past the edge. Then only the way back is left.
             let away = drop - start > 0.1 * gone;
             if drop < margin && !along && !away {
                 return false;
@@ -358,14 +322,11 @@ impl Floors {
         true
     }
 
-    /// Whether the middle of a robot is within `margin` of a drop, or past it.
     pub(super) fn brink(&self, at: Vec3, margin: f32) -> bool {
         self.locate(at)
             .is_some_and(|spot| self.drop_at(spot, at.xz()) < margin)
     }
 
-    /// The direction nearest to the wanted one that keeps a robot off every edge for the next
-    /// `ahead` metres. Close to an edge is better than nowhere.
     pub(super) fn clear_way(&self, from: Vec3, wanted: Vec2, ahead: f32, radius: f32) -> Vec2 {
         if wanted == Vec2::ZERO {
             return wanted;
@@ -384,16 +345,12 @@ impl Floors {
         Vec2::ZERO
     }
 
-    /// Whether a robot at arm's length from an opponent can go straight at it.
     pub(super) fn within_reach(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
         from.xz().distance(to.xz()) < 2.0 * radius
             && (from.y - to.y).abs() < HEADROOM
             && self.carries(from, to.xz(), 0.0)
     }
 
-    /// The point to drive to first on the way from one robot to another place, or
-    /// `None` when the straight line will do or nothing leads there. `avoid` holds
-    /// areas that are only crossed when there is no other way.
     pub(super) fn detour(&self, from: Vec3, to: Vec3, radius: f32, avoid: &[Rect]) -> Option<Vec2> {
         if !from.is_finite() || !to.is_finite() {
             return None;
@@ -405,8 +362,6 @@ impl Floors {
         self.first(&self.path(start, goal, radius, avoid)?, radius, avoid)
     }
 
-    /// The point to drive to first on the shortest way out of the areas in `avoid`,
-    /// to a place that is clear of walls and drops as well.
     pub(super) fn refuge(&self, from: Vec3, radius: f32, avoid: &[Rect]) -> Option<Vec2> {
         let start = self.locate(from.is_finite().then_some(from)?)?;
         let safe = |spot| !self.within(spot, 1.0, avoid) && self.spots[spot].room() >= radius;
@@ -417,7 +372,6 @@ impl Floors {
         )
     }
 
-    /// The farthest point of a path that a robot can drive straight to.
     fn first(&self, path: &[usize], radius: f32, avoid: &[Rect]) -> Option<Vec2> {
         let next = (1..path.len())
             .rev()
@@ -439,8 +393,6 @@ impl Floors {
         )
     }
 
-    /// The cheapest way to the first spot that is `found`. `ahead` is a lower bound
-    /// of what is left to go from a point.
     fn search(
         &self,
         start: usize,
@@ -482,8 +434,6 @@ impl Floors {
                     continue;
                 }
                 let room = self.spots[next].room();
-                // To hang on an edge is worse than to pass a danger, and that is
-                // worse than to brush past one.
                 let mut effort = 1.0 + (ROOMY - room);
                 if room < radius {
                     effort += 40.0;
@@ -505,7 +455,6 @@ impl Floors {
     }
 }
 
-/// The point of an outline that is nearest to `point`, seen from above.
 fn nearest(point: Vec2, outline: &[Vec3]) -> Option<Vec2> {
     let mut from = outline.last()?.xz();
     outline
@@ -524,7 +473,6 @@ fn nearest(point: Vec2, outline: &[Vec3]) -> Option<Vec2> {
 mod tests {
     use super::*;
 
-    /// A level or sloping rectangle; `y` holds the heights at its low and high x.
     fn slab(x: [f32; 2], z: [f32; 2], y: [f32; 2]) -> Vec<[Vec3; 3]> {
         let corner = |i: usize, z: f32| Vec3::new(x[i], y[i], z);
         let [a, b, c, d] = [
@@ -545,7 +493,6 @@ mod tests {
         ];
         vec![[a, b, c], [a, c, d]]
     }
-    /// Two banks and a pit 1.5 m deep between x = -3 and 3 that ends at z = 9.
     fn pit() -> Vec<[Vec3; 3]> {
         [
             slab([-12., -3.], [-9., 12.], [0., 0.]),
@@ -566,7 +513,6 @@ mod tests {
         ]
         .concat()
     }
-    /// Follows detours in small steps and returns every position on the way.
     fn drive(floors: &Floors, from: Vec3, to: Vec3, avoid: &[Rect]) -> Vec<Vec3> {
         let mut way = vec![from];
         while way.last().unwrap().xz().distance(to.xz()) > 0.5 {
@@ -595,7 +541,6 @@ mod tests {
 
     #[test]
     fn a_pit_wall_below_the_foot_of_a_ramp_is_no_drop() {
-        // The ramps begin outside the pit, so its walls end just below them.
         let floors = Floors::new(&[pit(), bridge()].concat()).unwrap();
         let foot = floors.locate(Vec3::new(3.5, 0.2, 0.)).unwrap();
         assert!(floors.spots[foot].drop > 1.5, "{}", floors.spots[foot].drop);
@@ -620,13 +565,10 @@ mod tests {
             Vec3::new(-3., 0., 9.),
         ];
         let mut arena = pit();
-        // The ramp takes the place of the wall at the end of the pit.
         arena.truncate(arena.len() - 2);
         arena.extend([[ramp[0], ramp[1], ramp[2]], [ramp[0], ramp[2], ramp[3]]]);
         let floors = Floors::new(&arena).unwrap();
         let way = drive(&floors, Vec3::new(0., -1.4, -5.), EAST, &[]);
-        // The side wall sinks into the ramp's top end here. A robot that cuts this
-        // corner ends up with its belly on the lip.
         let end = Vec2::new(3., 8.8);
         let near = way.iter().map(|p| p.xz().distance(end));
         let near = near.min_by(f32::total_cmp).unwrap();
@@ -637,7 +579,6 @@ mod tests {
         min: [3.94, 10.05],
         max: [9.44, 14.55],
     }];
-    /// The end of Bridge of Doom's pit, where a flame zone starts 1.1 m from the edge.
     fn beside_the_flames() -> Floors {
         let edge = 2.81;
         let ramp = [
@@ -671,7 +612,6 @@ mod tests {
     #[test]
     fn a_robot_leaves_a_danger_away_from_the_edge_beside_it() {
         let floors = beside_the_flames();
-        // Straight out to the nearest side lies the corner of the pit.
         for start in [Vec3::new(3.81, 0.1, 10.67), Vec3::new(4.2, 0.1, 10.4)] {
             let mut at = start;
             while let Some(next) = floors.refuge(at, 1.21, &FLAMES) {
@@ -686,7 +626,6 @@ mod tests {
         }
     }
 
-    /// Without a way to follow, the tactics turn away from the flames and circle.
     #[test]
     fn a_robot_has_a_way_up_to_an_opponent_beside_a_danger() {
         let floors = beside_the_flames();
@@ -714,7 +653,6 @@ mod tests {
         assert!(floors.path(a, b, 1.0, &[]).is_none());
         let ramp = slab([-2., 2.], [-3., 3.], [0., 1.5]);
         let floors = Floors::new(&[low, high, ramp].concat()).unwrap();
-        // Nothing is in the way: no detour is needed.
         assert_eq!(floors.detour(from, to, 1.0, &[]), None);
         assert!(floors.carries(from, to.xz(), 1.0));
     }
@@ -724,15 +662,12 @@ mod tests {
         let floors = Floors::new(&pit()).unwrap();
         assert!(!floors.carries(WEST, Vec2::new(0., -5.), 1.0));
         assert!(floors.carries(WEST, Vec2::new(-8., 5.), 1.0));
-        // At the edge a robot may back off or drive along it, but go no closer.
         let edge = Vec3::new(-3.4, 0.1, 0.);
         assert!(floors.carries(edge, Vec2::new(-8., 0.), 1.0));
         assert!(floors.carries(edge, Vec2::new(-3.4, 4.), 0.3));
-        // With its wheels at the edge, it is better off a bit further away.
         assert!(!floors.carries(edge, Vec2::new(-3.4, 4.), 1.0));
         assert!(floors.carries(edge, Vec2::new(-3.8, 2.), 1.0));
         assert!(!floors.carries(edge, Vec2::new(0., 0.), 0.3));
-        // Over the edge there is a way back, but none along it or on.
         for x in [-3.1, -2.95, -2.85] {
             let over = Vec3::new(x, 0., 0.);
             assert!(floors.carries(over, Vec2::new(x - 0.8, 0.), 0.3), "{x}");
@@ -742,7 +677,6 @@ mod tests {
             let way = floors.clear_way(over, Vec2::X, 2.2, 1.0);
             assert!(way.x < -0.2, "{x}: {way}");
         }
-        // Nearly along it is no way over it, wherever the cells of the map lie.
         for z in 0..10 {
             let deck = slab([-6., 6.], [-2.5, 2.5], [0., 0.]);
             let ground = slab([-9., 9.], [-9. - z as f32 * 0.05, 9.], [-2., -2.]);
@@ -769,7 +703,6 @@ mod tests {
         assert!(!drive(&hall, from, to, &danger).iter().any(inside));
         let lane = Floors::new(&slab([-10., 10.], [-2., 2.], [0., 0.])).unwrap();
         assert!(drive(&lane, from, to, &danger).iter().any(inside));
-        // An opponent who stands in it is not safe there.
         let opponent = Vec3::Y * 0.1;
         assert!(drive(&hall, from, opponent, &danger).iter().any(inside));
     }

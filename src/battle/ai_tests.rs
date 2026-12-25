@@ -60,7 +60,6 @@ fn a_strong_robot_does_not_circle_on_its_way() {
     }
 }
 
-/// The garage with an arena, traps on, in place of its walls and floor.
 fn enter(path: &str, arena: &str) -> (App, super::arena::Loaded) {
     let (mut app, _) = native_garage(path);
     app.update();
@@ -106,8 +105,6 @@ fn enter(path: &str, arena: &str) -> (App, super::arena::Loaded) {
     (app, loaded)
 }
 
-/// A match by the game's rules between a parked C.R.U.S.H. at `opponent` and a robot of the
-/// computer at `start`, both facing the middle of the arena. Returns their chassis in that order.
 pub(crate) fn parked_match(
     arena: &str,
     path: &str,

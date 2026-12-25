@@ -25,31 +25,21 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-/// Seconds that a robot needs to change its course.
 const REACTION: f32 = 0.4;
-/// Metres of floor that a robot looks at before it creeps on.
 const AHEAD: f32 = 0.8;
-/// Metres of floor that a robot looks at before it turns that way.
 const OUTLOOK: f32 = 2.2;
-/// Metres from an edge at which the wheels are about to leave the floor.
 const BRINK: f32 = 0.3;
-/// Metres beside a trap that are as bad as the trap.
 const SINGED: f32 = 0.6;
-/// Seconds that a robot fights on in a trap before it gets out.
 const ENDURANCE: f32 = 3.0;
-/// Seconds that a robot which wants to move may stand before it frees itself.
 const PATIENCE: f32 = 1.5;
 
-/// The arena's floors, as the robots know them.
 #[derive(Default)]
 struct Ground {
     age: f32,
-    /// Where the parts of the arena were when `floors` was built.
     parts: Vec<(Entity, Transform)>,
     floors: Option<Floors>,
 }
 impl Ground {
-    /// Table tops tilt and trapdoors open, so look again every second.
     fn look(
         &mut self,
         meshes: &[(Entity, Vec<[Vec3; 3]>)],
@@ -87,23 +77,15 @@ impl Ground {
     }
 }
 
-/// What a robot remembers of its way.
 struct Memory {
     body: Entity,
-    /// Room that the middle of the robot needs beside a wall or an edge.
     radius: f32,
     looks_in: f32,
-    /// Where to drive first when the straight way is not clear.
     detour: Option<Vec2>,
-    /// Seconds spent in or right beside a trap. They count for less on the way through.
     heat: f32,
-    /// Seconds that the robot stands although it wants to move.
     stalled: f32,
-    /// Seconds since the robot began to free itself, and where that was.
     freeing: f32,
     stuck_at: Vec2,
-    /// A car turns round by backing away with its wheels the other way. They take a while to
-    /// swing over, so it keeps at it until it is in line.
     backs: bool,
 }
 
@@ -163,7 +145,6 @@ fn steer(
             continue;
         };
         let target = course.target.and_then(place);
-        // Off the hill, the hill comes first.
         let goal = match (course.destination, hill, target) {
             (Some(_), Some(hill), _) => Some(((hill.min + hill.max) * 0.5).with_y(hill.min.y)),
             (Some(_), None, target) => target,
@@ -205,7 +186,6 @@ impl Memory {
                 goal.and_then(|goal| floors.detour(at, goal, radius, traps))
             };
         }
-        // A robot that is stuck has to get free first.
         let detour = self
             .detour
             .filter(|_| course.tactic != Tactic::Recover && (leaves || goal.is_some()));
@@ -214,7 +194,6 @@ impl Memory {
         let (way, to_go) = if let Some(next) = detour {
             (next - location).normalize_and_length()
         } else {
-            // A place beside the target is no use when there is an edge in between.
             let staged = course
                 .destination
                 .filter(|&to| goal.is_none() || floors.carries(at, to, radius));
@@ -239,7 +218,6 @@ impl Memory {
             } else {
                 heading > FRAC_PI_2 || falls(forward * AHEAD)
             };
-            // A car only turns while it rolls.
             let pace = if self.backs { -2.0 } else { 2.0 };
             follow(forward, way, to_go, velocity, pace)
         } else if detour.is_some() {
@@ -269,15 +247,11 @@ impl Memory {
         };
         if velocity.length() > 0.3 && falls(velocity * REACTION) {
             throttle = -velocity.normalize().dot(forward);
-            // A turn takes the power from half of the wheels.
             turn *= 1.0 - throttle.abs();
         } else if floors.brink(at, BRINK) && falls(forward * AHEAD) != falls(-forward * AHEAD) {
             throttle = if falls(forward * AHEAD) { -1.0 } else { 1.0 };
             turn = 0.0;
         } else if self.freeing > 0.0 {
-            // Like the original: 2 s back, 2 s forward, with more and more power. First straight
-            // on, because a turn can give all of it to a wheel that hangs over an edge. When
-            // that does not help, with a turn, once to each side.
             let power = (0.5 + 0.4 * (self.freeing % 2.0)).min(1.0);
             let first = if (self.freeing / 2.0) as u32 % 2 == 0 {
                 -1.0
@@ -297,7 +271,6 @@ impl Memory {
             throttle = if !falls(forward * back * AHEAD) {
                 back * 0.5
             } else if turn.abs() < 0.3 {
-                // Edges on both sides and nowhere to turn: standing still loses.
                 -back * 0.25
             } else {
                 0.0
@@ -306,14 +279,11 @@ impl Memory {
                 turn = -turn;
             }
         }
-        // The core gives up on an opponent for a while when it gets no nearer. Here there may be
-        // a way after all.
         let active = !(course.waiting && fights) || trapped || self.freeing > 0.0;
         (course.throttle, course.turn) = if active { (throttle, turn) } else { (0.0, 0.0) };
     }
 }
 
-/// Throttle and turn towards a direction that is clear.
 fn head(forward: Vec2, direction: Vec2, backs_off: bool, robot: u32) -> (f32, f32) {
     let ahead = forward.dot(direction).clamp(-1.0, 1.0);
     let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
@@ -328,9 +298,6 @@ fn head(forward: Vec2, direction: Vec2, backs_off: bool, robot: u32) -> (f32, f3
     (throttle, turn)
 }
 
-/// Throttle and turn that keep a robot on its way round an edge or a wall, `to_go` metres before
-/// the next turn. It holds a speed, slows down in time and goes no slower than `slowest`. With a
-/// negative one it backs away instead.
 fn follow(forward: Vec2, way: Vec2, to_go: f32, velocity: Vec2, slowest: f32) -> (f32, f32) {
     let heading = -forward.angle_to(way);
     let turn = (heading * 2.0).clamp(-1.0, 1.0);
@@ -344,7 +311,6 @@ fn follow(forward: Vec2, way: Vec2, to_go: f32, velocity: Vec2, slowest: f32) ->
     (throttle.clamp(-1.0, 1.0), turn * slowest.signum())
 }
 
-/// How far a robot reaches from the middle of its chassis, lengthwise or sideways.
 fn reach(
     bodies: &[Entity],
     parts: &[BodyParts],

@@ -13,7 +13,6 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
-    /// Every collision mesh with the arena body that carries it, in that body's space.
     pub(crate) fn meshes(&self) -> &[(Entity, Vec<[Vec3; 3]>)] {
         &self.meshes
     }
