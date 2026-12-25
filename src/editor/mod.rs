@@ -12,6 +12,7 @@ pub(crate) mod panels;
 mod placement;
 mod preview;
 mod smoke;
+mod tips;
 pub(crate) mod viewport;
 mod wiring;
 mod zones;
@@ -346,6 +347,7 @@ fn sync(
     nav: Res<Navigation>,
     mut ui: ResMut<legacy_ui::State>,
     mut last: Local<(u64, u64, Option<Mode>, bool)>,
+    mut tips: Local<tips::Tips>,
 ) {
     let visible =
         nav.page == Page::Workshop || (nav.page == Page::Settings && nav.back == Page::Workshop);
@@ -362,6 +364,7 @@ fn sync(
     if *last == stamp {
         return;
     }
+    let entering = !last.3 || last.2 != Some(editor.mode);
     *last = stamp;
     ui.values.retain(|key, _| {
         matches!(
@@ -401,6 +404,7 @@ fn sync(
     }
 
     ui.attachments.clear();
+    tips.show(&editor, &catalog, &assets, &mut ui, entering);
     let panel = match editor.mode {
         Mode::Overview => "overview",
         Mode::Chassis => "chassis",

@@ -2298,13 +2298,44 @@ mod slot_tests {
         assert_eq!(editor.document.robot.controllers.len(), 9);
     }
 
-    #[test]
-    fn wiring_expands_only_for_a_robot_with_a_fourth_column() {
+    fn workshop_with_panels() -> App {
         let mut app = workshop();
         app.insert_resource(crate::garage::Garage::simulation(
             crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, default()),
         ))
         .add_systems(Update, super::super::sync.after(input));
+        app
+    }
+
+    #[test]
+    fn the_workshop_tip_follows_the_build_even_without_the_executable() {
+        let mut app = workshop_with_panels();
+        for (mode, action) in [
+            (Mode::Overview, "Chassis"),
+            (Mode::Chassis, "Structure Design"),
+            (Mode::Base, "points"),
+        ] {
+            app.world_mut().resource_mut::<Editor>().mode = mode;
+            app.update();
+            let ui = app.world().resource::<legacy_ui::State>();
+            let line = ui
+                .attachments
+                .iter()
+                .find_map(|(_, w)| w.find("workshop tip"))
+                .unwrap();
+            assert_eq!(
+                line.find("tip icon").unwrap().value("_Filename"),
+                "botlab/tip.bmp"
+            );
+            let text = line.find("tip text").unwrap();
+            assert_eq!(text.value("_Font"), "fg_mcn14");
+            assert!(text.value("_Text").contains(action));
+        }
+    }
+
+    #[test]
+    fn wiring_expands_only_for_a_robot_with_a_fourth_column() {
+        let mut app = workshop_with_panels();
         for (last_column, width) in [(2, 3), (3, 4), (2, 3)] {
             let mut editor = app.world_mut().resource_mut::<Editor>();
             editor.document.robot.controllers[0].position = [last_column, 1];
@@ -2332,11 +2363,7 @@ mod slot_tests {
     #[ignore = "requires BEAR and Walrus from the original installation"]
     fn bears_right_paw_works_after_saving_and_walrus_goes_back_to_three_columns() {
         let root = crate::test_assets::game_dir();
-        let mut app = workshop();
-        app.insert_resource(crate::garage::Garage::simulation(
-            crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, default()),
-        ))
-        .add_systems(Update, super::super::sync.after(input));
+        let mut app = workshop_with_panels();
         load(
             &mut app.world_mut().resource_mut::<Editor>(),
             &root.join("AI/Team2/Bot2.bot"),
