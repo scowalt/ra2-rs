@@ -45,7 +45,7 @@ pub(crate) fn garage_with(robot: RobotDefinition) -> App {
         .world_mut()
         .spawn((
             GarageContext,
-            RapierContextSimulation::default(),
+            arena_runtime::physics::simulation(),
             RapierConfiguration::new(1.0),
         ))
         .id();
@@ -2701,7 +2701,7 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
         .world_mut()
         .spawn((
             GarageContext,
-            RapierContextSimulation::default(),
+            arena_runtime::physics::simulation(),
             RapierConfiguration::new(1.0),
         ))
         .id();
