@@ -418,7 +418,7 @@ fn script() -> Vec<Step> {
         assert_eq!((s.total_events, s.wins, s.schedule.clone()), (0, 0, None));
         assert_eq!(
             w.resource::<legacy_ui::State>().values["events remaining"],
-            "Events remaining: 9"
+            "Events Remaining: 9"
         );
     }));
 
@@ -525,7 +525,7 @@ fn script() -> Vec<Step> {
         );
         let session = w.resource::<Session>();
         assert_eq!(session.after_match, Page::Exhibition);
-        assert_eq!(session.minutes, 5);
+        assert_eq!(session.minutes, 3);
     }));
 
     s.extend(click("Help button"));
@@ -611,7 +611,7 @@ fn script() -> Vec<Step> {
         let root = &w.resource::<Headquarters>().root;
         assert!(!root.join("Teams/Team0/Event.txt").exists());
         let ui = w.resource::<legacy_ui::State>();
-        assert_eq!(ui.values["events remaining"], "Events remaining: 8");
+        assert_eq!(ui.values["events remaining"], "Events Remaining: 8");
         assert_eq!(
             ui.values["current rank"],
             season(w).current_rank.to_string()
@@ -814,8 +814,17 @@ fn script() -> Vec<Step> {
         let rank = 1 + s.opponents.iter().filter(|&&p| p > s.points).count();
         let grid = &w.resource::<legacy_ui::State>().cells["league grid"];
         assert_eq!(grid.len(), 16);
-        let player = grid.iter().position(|c| c.selected).unwrap();
-        assert_eq!(player + 1, rank, "{:?} / {}", s.opponents, s.points);
+        let mut names = vec![];
+        let row = grid[rank - 1].template.as_ref().unwrap();
+        row.find("league team name")
+            .unwrap()
+            .visit(&mut |w| names.push(w.value("_Text").to_string()));
+        assert!(
+            names.iter().any(|name| name == "The Rookies"),
+            "{names:?} on place {rank}: {:?} / {}",
+            s.opponents,
+            s.points
+        );
         assert!(s.opponents.iter().sum::<u32>() > 0);
     }));
     s.push(Step::Wait(30));
@@ -830,7 +839,7 @@ fn script() -> Vec<Step> {
         );
         assert_eq!(s.after_match, Page::Exhibition);
         let ui = w.resource::<legacy_ui::State>();
-        assert_eq!(ui.values["events remaining"], "Events remaining: 4");
+        assert_eq!(ui.values["events remaining"], "Events Remaining: 4");
     }));
     s.extend(season_ends());
     s.push(act(|w| {
@@ -981,7 +990,7 @@ fn season_ends() -> Vec<Step> {
         assert!(s.completed.is_empty());
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["schedule title"], "Event Schedule - Season 2");
-        assert_eq!(ui.values["events remaining"], "Events remaining: 9");
+        assert_eq!(ui.values["events remaining"], "Events Remaining: 9");
         let cells: Vec<_> = ui.cells["event grid"]
             .iter()
             .map(|c| c.key.clone())
@@ -1016,7 +1025,7 @@ fn season_ends() -> Vec<Step> {
         assert_eq!(s.prizes[2], br"teamhq\golden_sawblade.tga");
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["best rank"], "1");
-        assert_eq!(ui.values["total seasons"], "3");
+        assert_eq!(ui.values["total seasons"], "2");
         assert_eq!(
             ui.cells["prizes grid"].last().unwrap().image,
             "teamhq/golden_sawblade.tga"

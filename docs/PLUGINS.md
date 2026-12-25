@@ -23,7 +23,7 @@ The settings file stores the ids in `plugins`. An id that a build does not know 
 | `turning-prize` | The prize turns in the event results window. | It stands still. |
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
 | `quick-import` | Import Bot works with no slot selected and fills the first empty one. | The button is greyed out until a slot is selected. |
-| `player-zones` | SmartZones also fire for robots that a person drives, in matches and in Test Robot. | They fire only for robots that the computer drives. |
+| `player-zones` | SmartZones also fire for robots that a person drives, in matches and in Test Robot. A click on one in Wiring wires it. | They fire only for robots that the computer drives. A click on one in Wiring does nothing. |
 
 In a multiplayer match the host's settings decide about `commentary` and `player-zones`, because the
 host's game runs the match and sends its sounds to the guests.
@@ -46,6 +46,7 @@ default:
 | --- | --- | --- |
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
+| `editor::Editor::zone_wiring`, whether a click in Wiring reaches a SmartZone | it doesn't | `player-zones` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
 
 ## Adding one

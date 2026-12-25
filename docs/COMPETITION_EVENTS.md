@@ -42,7 +42,7 @@ that is still to be played, black connectors, and a blue frame around the player
 ahead. `team_hq/event/bracket.rs` computes the places and sizes as the code at `0x46ad60` does.
 
 Each AI team sends the robot of the player's weight class, or its first robot. The player's match
-runs in the shared battle runtime: the event's arena, the Exhibition default of five minutes,
+runs in the shared battle runtime: the event's arena, the Exhibition default of three minutes,
 the player in slot one, AI robots after. A Battle Royal between two robots runs as a Deathmatch;
 King of the Hill and Tabletop keep their rules. Matches between AI teams have no simulation: a seeded
 draw picks each winner. A match that ends with no winner is replayed.

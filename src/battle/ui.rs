@@ -281,7 +281,7 @@ pub(crate) fn bind(
             None => camera.into(),
         },
     );
-    // Spectators pick a robot on its card. With Damage Messages off, only the name is left of it.
+    // Spectators pick a robot on its card. With Status Messages off, only the name is left of it.
     let picking = s.local_slot.is_none() && page == Page::Match;
     for slot in 0..4 {
         let present = s.robot(slot).is_some();
@@ -426,6 +426,13 @@ pub(crate) fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_lasts_three_minutes_unless_the_player_chooses_otherwise() {
+        let session = Session::default();
+        assert_eq!((session.minutes, session.remaining), (3, 180.));
+        assert_eq!(crate::team_hq::event::flow::EVENT_MINUTES, 3);
+    }
 
     #[test]
     fn damage_messages_off_hides_status_bars_but_keeps_the_timer_and_results() {

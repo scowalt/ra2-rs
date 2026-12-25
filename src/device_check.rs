@@ -433,13 +433,6 @@ fn experimental(world: &World) -> usize {
         .filter(|c| offered.contains(&format!("component:{}", normalize(c.part))))
         .count()
 }
-/// Unsorted parts, the experimental ones among them, are at the end of the list.
-fn scroll_to_end(world: &mut World) {
-    let last = offered(world).len().saturating_sub(5);
-    let mut ui = world.resource_mut::<legacy_ui::State>();
-    ui.scroll.insert("components grid".into(), last);
-    ui.revision += 1;
-}
 fn show(world: &mut World, mode: Mode) {
     let mut editor = world.resource_mut::<Editor>();
     editor.mode = mode;
@@ -501,22 +494,18 @@ fn workshop(world: &mut World, check: &mut Check) {
                 "hidden parts are offered by default"
             );
             check.before = offered(world).len() as f32;
-            scroll_to_end(world);
-            check.wait = 5;
-        }
-        5 => {
             shot(world, "workshop-default");
             check.wait = 5;
         }
-        6 => {
+        5 => {
             show(world, Mode::Overview);
             check.wait = 20;
         }
-        7 => {
+        6 => {
             check.release = Some(click(world, "bot name textbox"));
             check.wait = 5;
         }
-        8 => {
+        7 => {
             let window = check.release.take().unwrap();
             world.write_message(MouseButtonInput {
                 button: MouseButton::Left,
@@ -525,7 +514,7 @@ fn workshop(world: &mut World, check: &mut Check) {
             });
             check.wait = 5;
         }
-        9 => {
+        8 => {
             let window = world
                 .query_filtered::<Entity, With<Window>>()
                 .single(world)
@@ -546,31 +535,26 @@ fn workshop(world: &mut World, check: &mut Check) {
             world.write_message(press(
                 KeyCode::KeyC,
                 Key::Character("c".into()),
-                Some("CheatBot2"),
+                Some("cheatbot2"),
             ));
+            world.write_message(press(KeyCode::Enter, Key::Enter, None));
             check.wait = 10;
         }
-        10 => {
-            assert_eq!(
-                world.resource::<Editor>().document.robot.name,
-                "CheatBot2",
-                "the name box did not take the text"
-            );
+        9 => {
+            let editor = world.resource::<Editor>();
+            assert!(editor.experimental, "the name box did not take the text");
+            assert_ne!(editor.document.robot.name, "cheatbot2");
             show(world, Mode::Components);
             check.wait = 30;
         }
-        11 => {
+        10 => {
             assert_eq!(experimental(world), CASES.len());
             // An installation can hold more parts with the same mark.
             assert!(offered(world).len() >= check.before as usize + CASES.len());
-            scroll_to_end(world);
-            check.wait = 5;
-        }
-        12 => {
             shot(world, "workshop-cheatbot2");
             check.wait = 5;
         }
-        13 => {
+        11 => {
             let path = world.resource::<Catalog>().root.join("AI/Team13/Bot2.bot");
             let robot = ra2_formats::bot::decode(&std::fs::read(path).unwrap()).unwrap();
             let mut editor = world.resource_mut::<Editor>();
@@ -579,14 +563,14 @@ fn workshop(world: &mut World, check: &mut Check) {
             show(world, Mode::Wiring);
             check.wait = 30;
         }
-        14 => {
+        12 => {
             shot(world, "workshop-zone");
             let (window, component) = click_zone(world);
             check.release = Some(window);
             check.zone = component;
             check.wait = 5;
         }
-        15 => {
+        13 => {
             let window = check.release.take().unwrap();
             world.write_message(MouseButtonInput {
                 button: MouseButton::Left,
@@ -595,10 +579,11 @@ fn workshop(world: &mut World, check: &mut Check) {
             });
             check.wait = 10;
         }
-        16 => {
+        14 => {
             let editor = world.resource::<Editor>();
-            assert!(matches!(editor.dialog, Some(Dialog::Connection)));
-            assert_eq!(editor.selected, Some(check.zone));
+            let opened = matches!(editor.dialog, Some(Dialog::Connection));
+            assert_eq!(opened, editor.zone_wiring, "a click on the zone");
+            assert!(!opened || editor.selected == Some(check.zone));
             shot(world, "workshop-zone-wiring");
             check.wait = 20;
         }

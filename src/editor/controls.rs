@@ -193,9 +193,25 @@ fn remove_selected(editor: &mut Editor) -> Result<(), String> {
     Ok(())
 }
 
+const NAME_BOX: &str = "bot name textbox";
 /// Typed as the robot's name, this reveals the experimental parts, as in the
 /// original workshop.
 const EXPERIMENTAL_NAME: &str = "cheatbot2";
+/// Once the player has left the name box. The original compares the whole name there, and gives
+/// the robot its old name back.
+fn finish_naming(editor: &mut Editor, sounds: &mut crate::ui_sound::Sounds) {
+    let Some(former) = editor.former_name.take() else {
+        return;
+    };
+    if editor.document.robot.name != EXPERIMENTAL_NAME {
+        return;
+    }
+    while editor.document.robot.name != former && editor.document.undo() {}
+    editor.document.robot.name = former;
+    editor.experimental = true;
+    editor.ui_revision += 1;
+    sounds.play("Sounds/announcers/Misc_SinisterLaugh2.wav");
+}
 /// `kind` is the control being wired: 1 analog, 2 switch, 4 button. Both native
 /// flamethrower strings stay available, so existing wiring opens unchanged.
 pub fn actions(class: &str, kind: u32) -> &'static [&'static str] {
@@ -1144,7 +1160,7 @@ fn activate(
                 } else {
                     view.pick(point, *rect, true)
                         .or_else(|| {
-                            (editor.mode == Mode::Wiring)
+                            (editor.mode == Mode::Wiring && editor.zone_wiring)
                                 .then(|| view.pick_zone(&editor.document.robot, point, *rect))?
                         })
                         .or_else(|| view.pick(point, *rect, false))
@@ -1188,9 +1204,10 @@ fn activate(
 fn value(editor: &mut Editor, name: &str, text: &str) -> Result<(), String> {
     let scalar = text.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
     match name {
-        "bot name textbox" => {
+        NAME_BOX => {
             let name = text.to_string();
-            editor.experimental |= name.trim().eq_ignore_ascii_case(EXPERIMENTAL_NAME);
+            let former = editor.document.robot.name.clone();
+            editor.former_name.get_or_insert(former);
             editor.document.edit("Robot name", |r| {
                 r.name = name;
                 Ok(())
@@ -1602,6 +1619,9 @@ pub(super) fn input(
         }
     }
     super::fit_map::suggest::update(&mut editor, &catalog, &view);
+    if ui.focused != NAME_BOX {
+        finish_naming(&mut editor, &mut sounds);
+    }
     for event in std::mem::take(&mut events.0) {
         // A shown proposal is an ordinary movable preview. Grabbing it exits
         // suggestion browsing without cancelling or committing the current pose.
@@ -2438,19 +2458,19 @@ mod slot_tests {
     #[test]
     fn the_cheat_name_reveals_experimental_parts_for_the_session() {
         use super::super::catalog::ComponentAsset;
-        let asset = |hidden: &str| ComponentAsset {
+        let asset = |(hidden, sort): (&str, &str)| ComponentAsset {
             key: format!("components/part{hidden}.txt"),
             reference: String::new(),
             definition: ra2_formats::components::ComponentDefinition::parse(&format!(
-                "type=mechanics\nhidden={hidden}"
+                "type=mechanics\nhidden={hidden}\nsort={sort}"
             )),
             model: std::sync::Arc::new(Model::default()),
             source: Default::default(),
             preview: String::new(),
         };
         let catalog = Catalog {
-            components: ["", "0", "1", "2"]
-                .map(|h| (asset(h).key.clone(), asset(h)))
+            components: [("", "1"), ("0", "2"), ("1", ""), ("2", "")]
+                .map(|part| (asset(part).key.clone(), asset(part)))
                 .into(),
             ..Default::default()
         };
@@ -2458,13 +2478,32 @@ mod slot_tests {
         let mut editor = Editor::default();
         assert_eq!(offered(&editor), 2);
         assert_eq!(catalog.browser("mechanics").len(), 2);
-        value(&mut editor, "bot name textbox", "cheatbot").unwrap();
-        assert_eq!(offered(&editor), 2);
-        value(&mut editor, "bot name textbox", " CheatBot2").unwrap();
+        let mut sounds = crate::ui_sound::Sounds::default();
+        let mut enter = |editor: &mut Editor, name: &str| {
+            for end in 1..=name.len() {
+                value(editor, NAME_BOX, &name[..end]).unwrap();
+            }
+            finish_naming(editor, &mut sounds);
+        };
+        for name in ["Razer", "CheatBot2", " cheatbot2", "cheatbot22", "Walrus"] {
+            enter(&mut editor, name);
+            assert_eq!(offered(&editor), 2, "{name}");
+            assert_eq!(editor.document.robot.name, name);
+        }
+        enter(&mut editor, "cheatbot2");
         assert_eq!(offered(&editor), 3, "hidden = 1 stays hidden");
-        value(&mut editor, "bot name textbox", "Razer").unwrap();
+        assert_eq!(
+            catalog.browse("mechanics", true)[0].key,
+            "components/part2.txt"
+        );
+        assert_eq!(editor.document.robot.name, "Walrus");
+        enter(&mut editor, "Razer");
         assert_eq!(offered(&editor), 3);
         assert_eq!(editor.document.robot.name, "Razer");
+        assert_eq!(
+            sounds.waiting(),
+            ["sounds/announcers/misc_sinisterlaugh2.wav"]
+        );
     }
     #[test]
     fn exporting_and_importing_designs_keep_team_slot_save_state() {
