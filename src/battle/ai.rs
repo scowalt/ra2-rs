@@ -165,14 +165,14 @@ pub(crate) fn update(
         })
         .collect();
     let objective = if mode == arena_core::match_rules::Mode::KingOfHill {
-        session
-            .arena_state
-            .king
-            .as_ref()
-            .map(|zone| ai_tactics::Rect {
-                min: [zone.min.x, zone.min.z],
-                max: [zone.max.x, zone.max.z],
-            })
+        session.arena_state.king.as_ref().map(|zone| {
+            // Where a robot scores, so that it knows when it is on the hill.
+            let (min, max) = zone.reach();
+            ai_tactics::Rect {
+                min: [min.x, min.z],
+                max: [max.x, max.z],
+            }
+        })
     } else {
         None
     };
