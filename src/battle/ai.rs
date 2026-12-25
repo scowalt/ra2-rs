@@ -19,6 +19,9 @@ pub(super) struct Brain {
     /// The point of its way that the robot drives to, looked up as often as the original does.
     leg: Option<Vec2>,
     leg_timer: f32,
+    pace: arena_core::route::Pace,
+    /// `None` when the way is clear and it charges.
+    throttle: Option<f32>,
     /// How long the robot still drives away from the edge of a tabletop.
     edge_timer: f32,
     stuck: StuckPolicy,
@@ -208,21 +211,27 @@ pub(crate) fn update(
         {
             brains.remove(&robot.id);
         }
-        let brain = brains.entry(robot.id).or_insert_with(|| Brain {
-            body,
-            tactics: ai_tactics::Tactics::new(robot.id as u64),
-            controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::facing(
-                document,
-                rig,
-                facing_cache[&body],
-            )),
-            obstacles: Vec::new(),
-            scan_timer: 0.0,
-            radius: native_radius(&bindings(&catalog), &document.name),
-            leg: None,
-            leg_timer: 0.0,
-            edge_timer: 0.0,
-            stuck: StuckPolicy::default(),
+        let brain = brains.entry(robot.id).or_insert_with(|| {
+            let [radius, top_speed, throttle] =
+                native_handling(&bindings(&catalog), &document.name);
+            Brain {
+                body,
+                tactics: ai_tactics::Tactics::new(robot.id as u64),
+                controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::facing(
+                    document,
+                    rig,
+                    facing_cache[&body],
+                )),
+                obstacles: Vec::new(),
+                scan_timer: 0.0,
+                radius,
+                leg: None,
+                leg_timer: 0.0,
+                pace: arena_core::route::Pace::new(top_speed, throttle / 100.0),
+                throttle: None,
+                edge_timer: 0.0,
+                stuck: StuckPolicy::default(),
+            }
         });
         brain.scan_timer -= crate::STEP as f32;
         let rescan = brain.scan_timer <= 0.0;
@@ -259,11 +268,14 @@ pub(crate) fn update(
             session.immobility_countdown[robot.id as usize - 1] > 0,
             crate::STEP as f32,
         );
+        let velocity = velocities.get(body).map_or(Vec2::ZERO, |v| v.linear.xz());
+        let mut throttle = None;
         brain.leg_timer -= crate::STEP as f32;
         if let Some(to) = decision.destination {
             if brain.leg_timer <= 0.0 {
                 brain.leg_timer = 0.125;
                 let from = middles.get(&robot.id).copied().unwrap_or(self_position);
+                let end = Vec2::from_array(to);
                 let height = decision.target.and_then(|id| middles.get(&id));
                 let to = Vec3::new(to[0], height.map_or(from.y, |p| p.y), to[1]);
                 let next = session.arena_state.routes.next(
@@ -272,9 +284,19 @@ pub(crate) fn update(
                     brain.radius,
                 );
                 brain.leg = next.map(|p| p * SCRIPT_AXES.xz());
+                if let Some(leg) = brain.leg {
+                    let way = leg - location;
+                    let heading = forward.angle_to(way);
+                    let speed = velocity.dot(forward);
+                    let throttle = brain.pace.throttle(way.length(), heading, speed);
+                    let clear = leg.distance(end) < 0.01;
+                    let charge = clear && (way.length() < 3.0 || heading.abs() <= 0.35);
+                    brain.throttle = (!charge).then_some(throttle);
+                }
             }
             if let Some(leg) = brain.leg {
                 direction = (leg - location).normalize_or_zero();
+                throttle = brain.throttle;
             }
         } else {
             brain.leg_timer = 0.0;
@@ -291,6 +313,8 @@ pub(crate) fn update(
         let mut intent = ai_controls::Intent {
             forward: if direction == Vec2::ZERO {
                 0.0
+            } else if let Some(throttle) = throttle {
+                throttle
             } else if dot < -0.5 && reverse_allowed {
                 -0.5
             } else if dot < -0.5 {
@@ -305,7 +329,6 @@ pub(crate) fn update(
         if mode == arena_core::match_rules::Mode::TableTop
             && let Some(edge) = session.arena_state.routes.edge
         {
-            let velocity = velocities.get(body).map_or(Vec2::ZERO, |v| v.linear.xz());
             if edge.near(location, velocity.project_onto(forward)) {
                 brain.edge_timer = 1.0;
             }
@@ -428,11 +451,15 @@ fn native_nose(bindings: &str, robot_name: &str) -> Option<f32> {
     Some(nose.map_or(0.0, |nose| -radians(nose).unwrap_or(0.0)))
 }
 
-fn native_radius(bindings: &str, robot_name: &str) -> f32 {
-    binding(bindings, robot_name)
-        .and_then(|binding| setting(binding, "radius")?.trim().parse().ok())
-        .filter(|radius: &f32| radius.is_finite() && *radius > 0.0)
-        .unwrap_or(1.0)
+/// Radius, top speed and full throttle, with the defaults of `AI/__init__.py`.
+fn native_handling(bindings: &str, robot_name: &str) -> [f32; 3] {
+    let binding = binding(bindings, robot_name).unwrap_or_default();
+    [("radius", 1.0), ("topspeed", 4.0), ("throttle", 100.0)].map(|(name, default)| {
+        setting(binding, name)
+            .and_then(|value| value.trim().parse().ok())
+            .filter(|value: &f32| value.is_finite() && *value > 0.0)
+            .unwrap_or(default)
+    })
 }
 
 /// A Python angle as the bindings write it: `math.pi`, `-math.pi / 2` or a number.
@@ -452,7 +479,7 @@ fn radians(value: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{StuckPolicy, native_nose, native_radius, weapon_intent};
+    use super::{StuckPolicy, native_handling, native_nose, weapon_intent};
     use crate::battle::ai_tactics::Rect;
     use bevy::prelude::{Vec2, Vec3};
     use std::f32::consts::{FRAC_PI_2, PI};
@@ -474,17 +501,18 @@ mod tests {
     }
 
     #[test]
-    fn a_robot_keeps_the_distance_that_its_binding_asks_for() {
+    fn a_robot_is_driven_as_its_binding_asks_for() {
         let bindings = r#"
-    list.append( ("BEAR", "Chopper", { 'radius':1.4, 'topspeed' : 9.0 }) )
+    list.append( ("BEAR", "Chopper", { 'radius':1.4, 'topspeed' : 9.0, 'throttle': 110 }) )
     #list.append( ("EMERGENCY", "Flipper", { 'radius':1.2 }) )
     list.append( ("EMERGENCY", "Flipper", { 'topspeed': 12.0, 'radius' : 1.5 }) )
     list.append( ("Scout", "Rammer") )
 "#;
-        assert_eq!(native_radius(bindings, "Bear"), 1.4);
-        assert_eq!(native_radius(bindings, "EMERGENCY"), 1.5);
-        assert_eq!(native_radius(bindings, "Scout"), 1.0);
-        assert_eq!(native_radius(bindings, "A new one"), 1.0);
+        let handling = |name| native_handling(bindings, name);
+        assert_eq!(handling("Bear"), [1.4, 9.0, 110.0]);
+        assert_eq!(handling("EMERGENCY"), [1.5, 12.0, 100.0]);
+        assert_eq!(handling("Scout"), [1.0, 4.0, 100.0]);
+        assert_eq!(handling("A new one"), [1.0, 4.0, 100.0]);
     }
 
     #[test]

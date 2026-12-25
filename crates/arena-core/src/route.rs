@@ -235,6 +235,40 @@ impl Routes {
     }
 }
 
+/// How hard a robot drives to the next point of its way: the slower, the more it still
+/// has to turn. Call it eight times a second, as the original does.
+#[derive(Clone, Debug)]
+pub struct Pace {
+    top_speed: f32,
+    full: f32,
+    boost: f32,
+}
+impl Pace {
+    /// `top_speed` in metres a second and `full` throttle, 1 for 100%, are from the binding.
+    pub fn new(top_speed: f32, full: f32) -> Self {
+        Self {
+            top_speed,
+            full,
+            boost: full,
+        }
+    }
+
+    /// The throttle from 0 to 1. `heading` is the angle to the point and `speed` the one
+    /// that the robot drives forward at.
+    pub fn throttle(&mut self, distance: f32, heading: f32, speed: f32) -> f32 {
+        let heading = heading.abs();
+        if distance < speed.abs() && heading > 0.4 || speed >= self.top_speed {
+            self.boost = self.full;
+            return 0.;
+        }
+        let share = 0.5 - heading.min(0.4);
+        if speed < share * self.top_speed {
+            self.boost += self.full * 0.1;
+        }
+        (share * self.boost).min(1.)
+    }
+}
+
 fn samples(from: Vec2, to: Vec2, radius: f32) -> impl Iterator<Item = Vec2> {
     let step = radius * 0.5;
     let way = to - from;
@@ -354,6 +388,18 @@ mod tests {
         assert_eq!(next(-5., 5.), Some(Vec2::new(-8., 8.)));
         assert_eq!(next(9., 9.), Some(Vec2::new(0., 5.)));
         assert_eq!(next(0., 0.5), Some(Vec2::new(0., 5.)));
+    }
+
+    #[test]
+    fn a_robot_slows_down_for_a_turn_and_pushes_when_it_is_held_up() {
+        let mut pace = Pace::new(4., 1.);
+        assert_eq!(pace.throttle(6., 0., 3.), 0.5);
+        assert!((pace.throttle(6., 0.3, 3.) - 0.2).abs() < 1e-6);
+        assert!((pace.throttle(6., -2., 3.) - 0.1).abs() < 1e-6);
+        assert_eq!(pace.throttle(2., 1., 3.), 0.);
+        assert_eq!(pace.throttle(6., 0., 4.), 0.);
+        let held: Vec<_> = (0..12).map(|_| pace.throttle(6., 0., 0.)).collect();
+        assert!((held[0] - 0.55).abs() < 1e-6 && held[11] == 1., "{held:?}");
     }
 
     #[test]
