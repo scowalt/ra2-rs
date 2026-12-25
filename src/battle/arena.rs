@@ -107,9 +107,9 @@ pub(crate) struct Loaded {
     pub state: State,
 }
 /// Bridge of Doom's ramps end in a sharp edge that hovers 2 to 3 cm over the floor,
-/// out of sight below the drawn bridge. The original's physics carries a wedge over
-/// it (docs/NATIVE_ROUTE_AUDIT.md), ours lets it slide under and jam. So an edge this
-/// close to another fixed surface is sunk into it.
+/// out of sight below the drawn bridge. The original's wedges mostly get over it
+/// (docs/NATIVE_ROUTE_AUDIT.md), ours slide under it and jam. So an edge this close to
+/// another fixed surface is sunk into it.
 fn seat_edges(model: &mut Model) {
     const GAP: f32 = 0.05;
     const SUNK: f32 = 0.03;

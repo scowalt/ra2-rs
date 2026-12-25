@@ -277,11 +277,12 @@ pub(crate) fn update(
                 let end = Vec3::new(to[0], height.map_or(from.y, |p| p.y), to[1]);
                 let radius = brain.driver.handling.radius;
                 let next = routes.next(from * SCRIPT_AXES, end * SCRIPT_AXES, radius)? * script;
-                let way = next - location;
-                let heading = forward.angle_to(way);
-                let clear = next.distance(end.xz()) < 0.01;
-                let charges = clear && (way.length() < 3.0 || heading.abs() <= 0.35);
-                Some((way.length(), heading, charges))
+                // With a clear way straight ahead the original charges (`Charge`).
+                let aim = forward.angle_to(end.xz() - location);
+                let charges = (from.distance(end) < 3.0 || aim.abs() <= 0.35)
+                    && routes.clear(from * SCRIPT_AXES, end * SCRIPT_AXES, radius);
+                let way = if charges { end.xz() } else { next } - location;
+                Some((way.length(), forward.angle_to(way), charges))
             });
             let edge = routes
                 .edge

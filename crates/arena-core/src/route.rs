@@ -139,6 +139,14 @@ impl Routes {
         }
     }
 
+    /// `IsStraightPathClear`. `Arenas/flextop.py` adds that a point a metre or more over
+    /// the edge can't be reached.
+    pub fn clear(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
+        let (start, end) = (Vec2::new(from.x, from.z), Vec2::new(to.x, to.z));
+        let off = matches!(self.edge, Some(Edge::Round(edge)) if end.length() > edge + 1.);
+        !off && self.straight(start, end, radius)
+    }
+
     /// Whether a robot can go straight from one point to another. The original tries a
     /// point every half radius, and not the last one.
     fn straight(&self, from: Vec2, to: Vec2, radius: f32) -> bool {
@@ -463,6 +471,22 @@ mod tests {
         // A robot in the pit under the bridge is not on it.
         let below = Vec3::new(0., -1.6, 1.);
         assert_ne!(routes.next(below, east, 1.), Some(east_foot));
+    }
+
+    #[test]
+    fn the_way_onto_the_bridge_is_not_clear_and_neither_is_one_off_the_table() {
+        // The way ends at the target, but it leads over the edge line of the pit.
+        let routes = bridge();
+        let (foot, top) = (Vec3::new(-5.5, -0.3, 0.), Vec3::new(0., 0.1, 0.));
+        assert_eq!(routes.next(foot, top, 1.), Some(Vec2::ZERO));
+        assert!(!routes.clear(foot, top, 1.));
+        assert!(routes.clear(foot, Vec3::new(-8., -0.3, 5.), 1.));
+        let table = Routes {
+            edge: Some(Edge::Round(10.)),
+            ..Routes::default()
+        };
+        assert!(table.clear(Vec3::ZERO, Vec3::new(10.9, 0., 0.), 1.));
+        assert!(!table.clear(Vec3::ZERO, Vec3::new(11.1, 0., 0.), 1.));
     }
 
     #[test]
