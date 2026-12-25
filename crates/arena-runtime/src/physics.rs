@@ -8,7 +8,7 @@ use bevy_rapier3d::parry::{
         ShapeCastHit, ShapeCastOptions, TrackedContact, Unsupported,
         details::{self, NormalConstraints},
     },
-    shape::{PackedFeatureId, Shape, Triangle},
+    shape::{PackedFeatureId, Shape, TriMesh, Triangle, TrianglePseudoNormals},
 };
 use bevy_rapier3d::prelude::*;
 use bevy_rapier3d::rapier::{
@@ -69,25 +69,75 @@ pub fn spawn_static_surface(
 
 /// The physics of a scene whose floors and walls come from [`scenery`].
 pub fn simulation() -> RapierContextSimulation {
-    RapierContextSimulation::with_query_dispatcher(SceneryContacts)
+    RapierContextSimulation::with_query_dispatcher(SceneryContacts::default())
 }
 
-/// Rapier's contacts, plus the deepest point of a part in a [`scenery`] mesh.
+/// Rapier's contacts, with two corrections for a part that touches a [`scenery`] mesh.
+///
+/// Rapier corrects the direction of a contact from the neighbours of the triangle, but picks the
+/// neighbour that suits the direction best and not the one across the touched edge. On a triangle
+/// at the rim of a table, a part that scrapes over a line in the flat floor is then pushed back as
+/// if the drop beyond the rim were there. Only a contact on the rim itself may lean that way.
 ///
 /// Rapier keeps four corners of the face that lies flattest on the floor, and adds the deepest
 /// point in case they miss it. It leaves that point out when it corrects the direction of the
 /// contact, even by a rounding error. A tilted chassis whose underside has more than four corners
-/// then goes through the floor nose first.
-struct SceneryContacts;
+/// then goes through the floor nose first. That point is added back.
+#[derive(Default)]
+struct SceneryContacts<'a> {
+    /// The meshes of the two colliders whose parts are being tested.
+    meshes: [Option<&'a TriMesh>; 2],
+}
 
 /// How much deeper than Rapier's own contacts a point must be to be added.
 const DEEPER: f32 = 0.0005;
-/// How far past the edge of a triangle a point still counts, so that none falls into a seam.
+/// How far from the edge of a triangle a point still counts as on it.
 const SEAM: f32 = 0.0005;
+/// The cosine from which two directions count as the same.
+const SAME: f32 = 0.9999;
 
 type Manifold = ContactManifold<ContactManifoldData, ContactData>;
 
-/// The point of `part` deepest behind the front or back of `triangle`: where it is on the
+fn edges(triangle: &Triangle) -> [(Vec3, Vec3); 3] {
+    let Triangle { a, b, c } = *triangle;
+    [(a, b), (b, c), (c, a)]
+}
+
+/// The constraint that keeps a contact with a triangle of `mesh` straight, if it leans along
+/// `normal` although the part does not touch an edge where the surface bends. A corner that also
+/// belongs to a flat edge counts as flat. `at` is the pose of the part.
+fn straight(
+    mesh: &TriMesh,
+    index: u32,
+    normal: Vec3,
+    at: &Pose,
+    part: &dyn Shape,
+    prediction: f32,
+) -> Option<TrianglePseudoNormals> {
+    let mut allowed = mesh.triangle_normal_constraints(index)?;
+    if normal.dot(allowed.face) > SAME {
+        return None;
+    }
+    let triangle = mesh.triangle(index);
+    let part = part.as_support_map()?;
+    let touched = details::contact_support_map_support_map(at, &triangle, part, prediction)?.point1;
+    let mut bends = edges(&triangle)
+        .into_iter()
+        .zip(allowed.edges)
+        .filter(|((from, to), _)| {
+            let along = (*to - *from).normalize_or_zero();
+            along.cross(touched - *from).length() < SEAM
+        })
+        .map(|(_, edge)| edge.dot(allowed.face) <= SAME)
+        .peekable();
+    if bends.peek().is_some() && bends.all(|bends| bends) {
+        return None;
+    }
+    allowed.edges = [allowed.face; 3];
+    Some(allowed)
+}
+
+/// The point of `part` deepest behind the front of `triangle`: where it is on the
 /// triangle, on the part, and its distance. `normal` is the direction of Rapier's contact, `at`
 /// the pose of the part, and `known` the distance of the deepest point that Rapier has.
 fn deepest(
@@ -100,19 +150,13 @@ fn deepest(
 ) -> Option<(Vec3, Vec3, f32)> {
     let face = triangle.normal()?;
     let part = part.as_support_map()?;
-    if normal.dot(face).abs() < 0.9999 {
+    if normal.dot(face) < SAME {
         return None;
     }
     let point = part.local_support_point(at.rotation.inverse() * -normal);
     let depth = (at * point - triangle.a).dot(normal);
     let on_triangle = at * point - normal * depth;
-    let inside = [
-        (triangle.a, triangle.b),
-        (triangle.b, triangle.c),
-        (triangle.c, triangle.a),
-    ]
-    .iter()
-    .all(|(from, to)| {
+    let inside = edges(triangle).iter().all(|(from, to)| {
         let along = (*to - *from).normalize_or_zero();
         along.cross(on_triangle - *from).dot(face) > -SEAM
     });
@@ -125,7 +169,7 @@ fn deepest(
     (way_out.normal1.dot(normal) > 0.9).then_some((on_triangle, point, depth))
 }
 
-impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryContacts {
+impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryContacts<'_> {
     fn contact_manifolds(
         &self,
         pos12: &Pose,
@@ -136,14 +180,16 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryCont
         workspace: &mut Option<ContactManifoldsWorkspace>,
     ) -> Result<(), Unsupported> {
         // Rapier's dispatcher passes itself on to the parts, so the split has to happen here.
+        let meshes = [a.as_trimesh(), b.as_trimesh()];
+        let parts = SceneryContacts { meshes };
         if let (Some(a), Some(b)) = (a.as_composite_shape(), b.as_composite_shape()) {
             details::contact_manifolds_composite_shape_composite_shape(
-                self, pos12, a, b, prediction, manifolds, workspace,
+                &parts, pos12, a, b, prediction, manifolds, workspace,
             );
             Ok(())
-        } else if a.as_trimesh().is_some() || b.as_trimesh().is_some() {
+        } else if meshes.iter().any(Option::is_some) {
             details::contact_manifolds_trimesh_shape_shapes(
-                self, pos12, a, b, prediction, manifolds, workspace,
+                &parts, pos12, a, b, prediction, manifolds, workspace,
             );
             Ok(())
         } else {
@@ -166,6 +212,32 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryCont
         DefaultQueryDispatcher.contact_manifold_convex_convex(
             pos12, a, b, normals_a, normals_b, prediction, manifold,
         )?;
+        let first = normals_a.is_some();
+        let straight = match self.meshes {
+            _ if manifold.points.is_empty() => None,
+            [Some(mesh), _] if first => {
+                let (index, normal) = (manifold.subshape1, manifold.local_n1);
+                straight(mesh, index, normal, pos12, b, prediction)
+            }
+            [_, Some(mesh)] => {
+                let (index, normal) = (manifold.subshape2, manifold.local_n2);
+                straight(mesh, index, normal, &pos12.inverse(), a, prediction)
+            }
+            _ => None,
+        };
+        if let Some(straight) = straight {
+            let straight: Option<&dyn NormalConstraints> = Some(&straight);
+            let (on_a, on_b) = if first {
+                (straight, normals_b)
+            } else {
+                (None, straight)
+            };
+            // While there are points, Rapier may keep them and their direction.
+            let leaning = std::mem::take(&mut manifold.points);
+            DefaultQueryDispatcher
+                .contact_manifold_convex_convex(pos12, a, b, on_a, on_b, prediction, manifold)?;
+            manifold.match_contacts(&leaning);
+        }
         let known = manifold.points.iter().map(|p| p.dist);
         let known = known.fold(f32::INFINITY, f32::min);
         let found = match (normals_a, normals_b, a.as_triangle(), b.as_triangle()) {
@@ -194,7 +266,7 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryCont
     }
 }
 
-impl QueryDispatcher for SceneryContacts {
+impl QueryDispatcher for SceneryContacts<'_> {
     fn intersection_test(
         &self,
         pos12: &Pose,
@@ -270,8 +342,9 @@ const WALL: f32 = 0.01;
 /// catches on the line between two of its triangles as if it were a step. Rapier can correct
 /// this from the neighbouring triangles, but it then leans the push towards a wall that shares
 /// an edge with the floor. Surfaces that meet in an inside corner therefore keep separate
-/// vertices. `standing` holds points where robots stand in the scene: some arenas are boxes
-/// seen from the inside, whose faces point away from the robots.
+/// vertices. Only the front of a face pushes, or the side of a table would hold back a robot that
+/// drives off the top. `standing` holds points where robots stand in the scene: some arenas are
+/// boxes seen from the inside, whose faces point away from the robots and are turned round.
 pub fn scenery(
     vertices: &[Vec3],
     faces: &[[u32; 3]],
@@ -291,17 +364,16 @@ pub fn scenery(
             floor(RayCullingMode::IgnoreFrontfaces) < floor(RayCullingMode::IgnoreBackfaces)
         })
     });
-    let side = if inside_out { -1. } else { 1. };
 
     // A corner is a triangle's use of a vertex. Corners with one label stay one vertex.
     let corners: Vec<Vec3> = faces
         .iter()
-        .flatten()
-        .map(|&i| vertices[i as usize] + Vec3::ZERO)
+        .flat_map(|&[a, b, c]| if inside_out { [a, c, b] } else { [a, b, c] })
+        .map(|i| vertices[i as usize] + Vec3::ZERO)
         .collect();
     let mut label: Vec<usize> = (0..corners.len()).collect();
     for (f, a) in corners.chunks(3).enumerate() {
-        let normal = (a[1] - a[0]).cross(a[2] - a[0]).normalize_or_zero() * side;
+        let normal = (a[1] - a[0]).cross(a[2] - a[0]).normalize_or_zero();
         for (g, b) in corners.chunks(3).enumerate().skip(f + 1) {
             let shared: Vec<_> = (0..3)
                 .filter_map(|i| Some((i, (0..3).find(|&j| a[i] == b[j])?)))
@@ -333,12 +405,8 @@ pub fn scenery(
         .step_by(3)
         .map(|i| [i, i + 1, i + 2])
         .collect();
-    Collider::trimesh_with_flags(
-        separate,
-        indices,
-        TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED,
-    )
-    .map_err(|e| e.to_string())
+    Collider::trimesh_with_flags(separate, indices, TriMeshFlags::FIX_INTERNAL_EDGES)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
