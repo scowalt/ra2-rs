@@ -209,14 +209,14 @@ pub(crate) fn plan(
         })
         .collect();
     let objective = if mode == arena_core::match_rules::Mode::KingOfHill {
-        session
-            .arena_state
-            .king
-            .as_ref()
-            .map(|zone| ai_tactics::Rect {
-                min: [zone.min.x, zone.min.z],
-                max: [zone.max.x, zone.max.z],
-            })
+        session.arena_state.king.as_ref().map(|zone| {
+            // Where a robot scores, so that it knows when it is on the hill.
+            let (min, max) = zone.reach();
+            ai_tactics::Rect {
+                min: [min.x, min.z],
+                max: [max.x, max.z],
+            }
+        })
     } else {
         None
     };
@@ -291,6 +291,7 @@ pub(crate) fn plan(
             objective,
             obstacles: &brain.obstacles,
             hazards: &hazards,
+            counting_out: session.immobility_countdown[robot.id as usize - 1] > 0,
             radius: 0.6,
         };
         let decision = brain.tactics.decide(&world, crate::STEP as f32);
@@ -306,6 +307,7 @@ pub(crate) fn plan(
             session.immobility_countdown[robot.id as usize - 1] > 0,
             crate::STEP as f32,
         );
+        let faces = decision.tactic == ai_tactics::Tactic::Face;
         brain.tick -= crate::STEP as f32;
         if brain.tick <= 0.0 {
             brain.tick = route::TICK;
@@ -333,6 +335,9 @@ pub(crate) fn plan(
             brain.drive = if let Some(edge) = edge.filter(|_| brain.avoids_edge) {
                 let (throttle, heading) = edge.avoid(location * script, forward * script);
                 Some((throttle, brain.driver.turn(heading, turning)))
+            } else if faces {
+                let heading = forward.angle_to(direction);
+                Some((0.0, brain.driver.turn(heading, turning)))
             } else {
                 way.map(|(distance, heading, charges)| {
                     let speed = ahead.dot(forward);
@@ -364,8 +369,9 @@ pub(crate) fn plan(
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
-        let follows = brain.avoids_edge || decision.destination.is_some() && !waiting;
-        let (throttle, turn) = if let Some((throttle, turn)) = brain.drive.filter(|_| follows) {
+        let follows = brain.avoids_edge || faces || decision.destination.is_some() && !waiting;
+        let drive = brain.drive.or(faces.then_some((0.0, 0.0)));
+        let (throttle, turn) = if let Some((throttle, turn)) = drive.filter(|_| follows) {
             (throttle, -turn)
         } else if waiting || direction == Vec2::ZERO {
             (0.0, if waiting { 0.0 } else { turn })
