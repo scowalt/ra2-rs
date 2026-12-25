@@ -281,7 +281,7 @@ pub(crate) fn bind(
             None => camera.into(),
         },
     );
-    // Spectators pick a robot on its card. With Damage Messages off, only the name is left of it.
+    // Spectators pick a robot on its card. With Status Messages off, only the name is left of it.
     let picking = s.local_slot.is_none() && page == Page::Match;
     for slot in 0..4 {
         let present = s.robot(slot).is_some();
