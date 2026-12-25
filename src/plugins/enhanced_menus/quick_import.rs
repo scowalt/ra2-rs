@@ -1,6 +1,7 @@
 //! Import Bot works before a robot slot is selected and fills the first empty one. The original
 //! greys the button out until a slot is selected.
-use super::{on, while_on};
+use super::ID;
+use crate::plugins::{on, while_on};
 use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Events, State, UiEvent},
@@ -9,7 +10,6 @@ use crate::{
 };
 use bevy::prelude::*;
 
-pub(super) const ID: &str = "quick-import";
 const BUTTON: &str = "import button";
 
 /// The slot chosen for the player. Only a slot the player selected can have its robot replaced, so

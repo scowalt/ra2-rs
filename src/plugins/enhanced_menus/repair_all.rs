@@ -1,5 +1,6 @@
 //! A Repair All button on the repair bench of an event. The original has Repair Item and Finished.
-use super::while_on;
+use super::ID;
+use crate::plugins::while_on;
 use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Events, State, UiEvent, assets::LegacyAssets, controls::Controls},
@@ -8,7 +9,6 @@ use crate::{
 use bevy::prelude::*;
 use std::sync::Arc;
 
-pub(super) const ID: &str = "repair-all";
 pub(super) const BUTTON: &str = "repair all button";
 /// The bench's own group for its buttons. The core attaches nothing to it.
 const GROUP: &str = "button grp";
@@ -142,6 +142,7 @@ mod tests {
                 double: false,
             }]))
             .init_resource::<LegacyAssets>()
+            .init_resource::<crate::ui_sound::Sounds>()
             .init_resource::<State>();
         install(&mut app, ID, enabled);
         app.update();
@@ -190,6 +191,7 @@ mod tests {
                 back: Page::Main,
             })
             .init_resource::<Session>()
+            .init_resource::<crate::ui_sound::Sounds>()
             .init_resource::<Events>()
             .init_resource::<State>()
             .add_systems(Update, event::ui::bind);
