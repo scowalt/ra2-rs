@@ -125,12 +125,9 @@ pub fn bind(
     let Some(blank) = widget(assets, "teamhq/sresults_cell.gib") else {
         return;
     };
-    let mut rows = data::standings(team, &season, data, &blank);
-    // The original doesn't mark the player's row.
-    for row in &mut rows {
-        row.selected = false;
-    }
-    state.cells.insert(GRID.into(), rows);
+    state
+        .cells
+        .insert(GRID.into(), data::standings(team, &season, data, &blank));
 }
 
 #[cfg(test)]
