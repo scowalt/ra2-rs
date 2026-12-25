@@ -64,6 +64,8 @@ pub struct Editor {
     pub category: String,
     /// Parts with `hidden = 2` are offered until the game is closed.
     pub experimental: bool,
+    /// Lets a click in Wiring reach a SmartZone. The original has no control for one.
+    pub(crate) zone_wiring: bool,
     pub component: String,
     pub(crate) catalog_selection: bool,
     pub selected: Option<usize>,
@@ -138,6 +140,7 @@ impl Default for Editor {
             mode: Mode::Overview,
             category: "power".into(),
             experimental: false,
+            zone_wiring: false,
             component: String::new(),
             catalog_selection: false,
             selected: None,

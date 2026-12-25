@@ -1,14 +1,19 @@
 //! SmartZones also press the controls of robots that a person drives, in a match and in Test Robot.
-//! In the original only the scripts of computer-driven robots read the zones.
+//! In the original only the scripts of computer-driven robots read the zones, and a click on one in
+//! Wiring does nothing. Here it opens the wiring window, so that the player can choose what a zone
+//! presses.
 use super::while_on;
 use crate::{
+    Options,
     battle::{Session, computer_drives},
+    editor::{self, Editor},
     gameplay::{
         RobotBody, drive,
         smart_zones::{self, hold, occupied, opponent_inside, pose},
     },
     garage::Garage,
     multiplayer::Multiplayer,
+    settings::EngineSettings,
 };
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
@@ -19,9 +24,22 @@ pub(super) fn add(app: &mut App) {
     app.add_systems(
         FixedUpdate,
         while_on(ID, react.after(smart_zones::update).before(drive::motors)),
-    );
+    )
+    .add_systems(Update, wiring.before(editor::Edit));
 }
 
+fn wiring(
+    settings: Res<EngineSettings>,
+    options: Res<Options>,
+    mut editor: Option<ResMut<Editor>>,
+) {
+    let on = super::is_on(ID, &settings, &options);
+    if let Some(editor) = &mut editor
+        && editor.zone_wiring != on
+    {
+        editor.zone_wiring = on;
+    }
+}
 #[allow(clippy::type_complexity)]
 fn react(
     mut garage: ResMut<Garage>,
@@ -74,6 +92,24 @@ mod tests {
     };
 
     const HAMMER: &str = "AI/Team13/Bot2.bot";
+
+    #[test]
+    fn a_zone_can_be_wired_only_while_the_plugin_is_on() {
+        let mut app = App::new();
+        app.init_resource::<Editor>();
+        install(&mut app, ID, true);
+        let mut wired = |on: bool| {
+            let mut settings = app.world_mut().resource_mut::<EngineSettings>();
+            settings.plugins = on.then(|| ID.to_string()).into_iter().collect();
+            app.update();
+            app.world().resource::<Editor>().zone_wiring
+        };
+        assert_eq!([true, false, true].map(&mut wired), [true, false, true]);
+        assert!(
+            !Editor::default().zone_wiring,
+            "the original has no such thing"
+        );
+    }
 
     #[test]
     #[ignore = "requires original robots and garage (RA2_GAME_DIR)"]

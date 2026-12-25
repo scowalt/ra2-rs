@@ -597,8 +597,9 @@ fn workshop(world: &mut World, check: &mut Check) {
         }
         16 => {
             let editor = world.resource::<Editor>();
-            assert!(matches!(editor.dialog, Some(Dialog::Connection)));
-            assert_eq!(editor.selected, Some(check.zone));
+            let opened = matches!(editor.dialog, Some(Dialog::Connection));
+            assert_eq!(opened, editor.zone_wiring, "a click on the zone");
+            assert!(!opened || editor.selected == Some(check.zone));
             shot(world, "workshop-zone-wiring");
             check.wait = 20;
         }

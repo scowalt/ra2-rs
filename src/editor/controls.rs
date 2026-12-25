@@ -1144,7 +1144,7 @@ fn activate(
                 } else {
                     view.pick(point, *rect, true)
                         .or_else(|| {
-                            (editor.mode == Mode::Wiring)
+                            (editor.mode == Mode::Wiring && editor.zone_wiring)
                                 .then(|| view.pick_zone(&editor.document.robot, point, *rect))?
                         })
                         .or_else(|| view.pick(point, *rect, false))
