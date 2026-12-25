@@ -202,12 +202,7 @@ impl Memory {
         }
         let (step, location, radius) = (crate::STEP as f32, at.xz(), self.radius);
         let trapped = traps.iter().any(|&trap| inside(trap, location, SINGED));
-        let passing = self.detour.is_some() && self.heat <= ENDURANCE;
-        self.heat = match (trapped, passing) {
-            (false, _) => 0.0,
-            (_, true) => self.heat + step / 3.0,
-            _ => self.heat + step,
-        };
+        self.heat = if trapped { self.heat + step } else { 0.0 };
         let leaves = self.heat > ENDURANCE;
         self.looks_in -= step;
         if self.looks_in <= 0.0 {

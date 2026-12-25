@@ -345,18 +345,15 @@ impl Floors {
         Vec2::ZERO
     }
 
-    pub(super) fn within_reach(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
-        from.xz().distance(to.xz()) < 2.0 * radius
-            && (from.y - to.y).abs() < HEADROOM
-            && self.carries(from, to.xz(), 0.0)
-    }
-
     pub(super) fn detour(&self, from: Vec3, to: Vec3, radius: f32, avoid: &[Rect]) -> Option<Vec2> {
         if !from.is_finite() || !to.is_finite() {
             return None;
         }
         let (start, goal) = (self.locate(from)?, self.locate(to)?);
-        if self.within_reach(from, to, radius) || self.straight(start, goal, radius, avoid) {
+        let close = from.xz().distance(to.xz()) < 2.0 * radius && (from.y - to.y).abs() < HEADROOM;
+        if (close && self.straight(start, goal, 0., &[]))
+            || self.straight(start, goal, radius, avoid)
+        {
             return None;
         }
         self.first(&self.path(start, goal, radius, avoid)?, radius, avoid)
@@ -624,6 +621,15 @@ mod tests {
             let spot = floors.locate(at).unwrap();
             assert!(!floors.within(spot, 0.6, &FLAMES) && floors.spots[spot].room() > 1.2);
         }
+    }
+
+    #[test]
+    fn a_robot_finishes_climbing_the_ramp_before_turning_towards_a_nearby_opponent() {
+        let floors = beside_the_flames();
+        let climbing = Vec3::new(1.2, -0.3, 9.42);
+        let opponent = Vec3::new(4.5, 0.1, 9.);
+        let next = floors.detour(climbing, opponent, 1.7, &FLAMES);
+        assert!(next.is_some_and(|point| point.y > 10.63), "{next:?}");
     }
 
     #[test]

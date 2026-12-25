@@ -376,27 +376,30 @@ fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
         min: [-3., -3.],
         max: [3., 3.],
     };
-    let mut memory = memory();
-    let goal = Vec3::new(1.5, 0.3, 0.);
-    let mut fight = |seconds: f32| {
-        for _ in 0..(seconds * SECOND as f32) as usize {
+    let goal = Vec3::new(1.25, 0.3, 0.);
+    for start in [-0.5, -2.5] {
+        let mut memory = memory();
+        for tick in 0..=4 * SECOND {
             let mut course = course(goal.xz(), false);
-            let at = Vec3::Y * 0.3;
+            let x = (start + tick as f32 / SECOND as f32).min(-0.5);
             memory.steer(
                 &mut course,
                 &floors,
                 &[trap],
-                at,
+                Vec3::new(x, 0.3, 0.),
                 Some(goal),
                 Vec2::X,
                 [],
                 false,
             );
+            if tick == 5 * SECOND / 2 {
+                assert!(course.turn.abs() < 0.1, "breaks off the attack too soon");
+            }
+            if tick == 4 * SECOND {
+                assert!(course.turn.abs() > 0.5, "stays in the trap from {start}");
+            }
         }
-        memory.detour
-    };
-    assert_eq!(fight(2.), None);
-    assert!(fight(2.).is_some(), "stays in the trap");
+    }
 }
 
 #[test]
