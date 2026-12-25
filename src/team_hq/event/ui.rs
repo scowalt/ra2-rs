@@ -3,7 +3,7 @@ use super::{
     bench, bracket,
     flow::{self, Event},
     run::Entrant,
-    season_end,
+    season_end::{self, Ceremony},
     spec::EventSpec,
 };
 use crate::{
@@ -63,14 +63,14 @@ pub fn input(
     mut previous: Local<Option<Page>>,
 ) {
     flow::restore(&mut event, &mut session, &nav);
-    // A season whose last event is played opens its results before Team HQ, also after a restart.
     if nav.page == Page::TeamHQ
         && *previous != Some(Page::TeamHQ)
         && let (Some(data), Ok(team)) = (&data, hq.team())
         && season_end::due(&hq, data, team)
     {
-        open_season_end(&mut event, &mut state, team);
-        nav.page = Page::Event;
+        if let Err(error) = season_end::close(&mut hq, data, team, None) {
+            warn!("The season could not be closed: {error}");
+        }
     }
     let arrived = nav.page == Page::Event && *previous != Some(Page::Event);
     *previous = Some(nav.page);
@@ -139,15 +139,15 @@ pub fn input(
                 Ok(())
             }
             "continue button" if event.ceremony.is_some() => {
-                season_end::advance(&mut hq, &data, &mut event).map(|closed| {
-                    if closed {
-                        return_to_hq(&mut hq, &mut event, &mut nav);
-                    }
-                })
+                season_end::close(&mut hq, &data, event.team, event.ceremony)
+                    .map(|()| return_to_hq(&mut hq, &mut event, &mut nav))
             }
             "continue button" if season_end::due(&hq, &data, event.team) => {
                 let team = event.team;
-                open_season_end(&mut event, &mut state, team);
+                if let Some(season) = hq.teams.records[team].season() {
+                    state.scroll.remove(season_end::GRID);
+                    event.end_season(team, Ceremony::of(&season));
+                }
                 Ok(())
             }
             "continue button" => {
@@ -166,19 +166,12 @@ pub fn input(
                 }
                 left
             }
-            "forfeit button" if event.run.is_some() => {
-                event.forfeiting = true;
-                Ok(())
-            }
-            "no button" | "cancel button" => {
-                event.forfeiting = false;
-                Ok(())
-            }
-            "yes button" if event.forfeiting => {
+            "forfeit button" => {
                 if let Some(run) = event.run.as_mut() {
                     run.forfeit();
                 }
                 flow::save_or_settle(&mut hq, &data, &mut event)
+                    .map(|()| return_to_hq(&mut hq, &mut event, &mut nav))
             }
             _ => {
                 if let Some(row) = name.strip_prefix("repair:").and_then(|n| n.parse().ok()) {
@@ -193,14 +186,9 @@ pub fn input(
     }
 }
 
-fn open_season_end(event: &mut Event, state: &mut State, team: usize) {
-    state.scroll.remove(season_end::GRID);
-    event.end_season(team);
-}
-
 fn return_to_hq(hq: &mut Headquarters, event: &mut Event, nav: &mut Navigation) {
     event.finished = None;
-    event.forfeiting = false;
+    event.ceremony = None;
     hq.tab = 2;
     hq.slot_selected = false;
     hq.revision += 1;
@@ -234,16 +222,16 @@ fn bracket_widget(layout: &bracket::Layout, logo: impl Fn(Entrant) -> String) ->
     group
 }
 
-fn dialog(state: &mut State, assets: &LegacyAssets, caption: &str, message: &str, confirm: bool) {
+fn dialog(state: &mut State, assets: &LegacyAssets, caption: &str, message: &str) {
     let Some(mut window) = widget(assets, "common/messagebox.gib") else {
         return;
     };
     state.values.insert("caption bar".into(), caption.into());
     state.values.insert("text box".into(), message.into());
     for (name, show) in [
-        ("yes button", confirm),
-        ("no button", confirm),
-        ("ok button", !confirm),
+        ("yes button", false),
+        ("no button", false),
+        ("ok button", true),
         ("cancel button", false),
     ] {
         visible(&mut window, name, show);
@@ -362,17 +350,8 @@ pub fn bind(
         };
         legacy_ui::widgets::help(&mut state, &assets, title, page);
     }
-    if event.forfeiting {
-        dialog(
-            &mut state,
-            &assets,
-            "Forfeit Event?",
-            "Forfeit this event? You will be eliminated, and your prize depends on the rounds you have won.",
-            true,
-        );
-    }
     if let Some(message) = event.message.as_ref().or(session.error.as_ref()) {
-        dialog(&mut state, &assets, "Competition Event", message, false);
+        dialog(&mut state, &assets, "Competition Event", message);
     }
 }
 
@@ -381,6 +360,96 @@ mod tests {
     use super::super::flow::tests::{Sandbox, data, enter_event};
     use super::*;
     use crate::battle::Phase;
+
+    /// The event page with a team that has this many events behind it, in first place.
+    fn page(sandbox: &Sandbox, completed: usize) -> App {
+        let mut hq = sandbox.hq(9);
+        let mut season = hq.teams.records[0].season().unwrap();
+        season.points = 9000;
+        season.schedule = Some((0..9).collect());
+        season.completed = (0..completed).collect();
+        hq.teams.records[0].set_season(&season).unwrap();
+        let event = enter_event(&mut hq, completed);
+        let mut app = App::new();
+        app.insert_resource(hq)
+            .insert_resource(event)
+            .insert_resource(data(9))
+            .insert_resource(Navigation {
+                page: Page::Event,
+                back: Page::Main,
+            })
+            .insert_resource(crate::frontend::Draft(default()))
+            .init_resource::<Session>()
+            .init_resource::<legacy_ui::Events>()
+            .init_resource::<State>()
+            .init_resource::<crate::ui_sound::Sounds>()
+            .init_resource::<crate::Options>()
+            .init_resource::<crate::editor::catalog::Catalog>()
+            .init_resource::<LegacyAssets>()
+            .init_resource::<crate::settings::EngineSettings>()
+            .add_systems(Update, input);
+        app.update();
+        app
+    }
+    fn press(app: &mut App, button: &str) -> Page {
+        let mut events = app.world_mut().resource_mut::<legacy_ui::Events>();
+        events.0.push(UiEvent::Activate {
+            name: button.into(),
+            owner: String::new(),
+            point: Vec2::ZERO,
+            double: false,
+        });
+        app.update();
+        app.world().resource::<Navigation>().page
+    }
+
+    #[test]
+    fn a_forfeit_goes_straight_back_to_team_hq_without_a_question_or_a_prize() {
+        let sandbox = Sandbox::new("forfeit");
+        let mut app = page(&sandbox, 3);
+        assert_eq!(press(&mut app, "forfeit button"), Page::TeamHQ);
+        let world = app.world();
+        assert_eq!(world.resource::<Headquarters>().tab, 2);
+        assert!(world.resource::<Event>().finished.is_none());
+        let season = sandbox.season();
+        assert_eq!(season.completed, [0, 1, 2, 3]);
+        assert_eq!((season.total_events, season.losses), (1, 0));
+    }
+
+    #[test]
+    fn a_ninth_event_forfeited_in_first_place_starts_the_next_season_without_a_sawblade() {
+        let sandbox = Sandbox::new("forfeit-ninth");
+        let mut app = page(&sandbox, 8);
+        assert_eq!(press(&mut app, "forfeit button"), Page::TeamHQ);
+        app.update();
+        assert_eq!(app.world().resource::<Navigation>().page, Page::TeamHQ);
+        let season = sandbox.season();
+        assert_eq!((season.seasons_played, season.best_rank), (1, 1));
+        assert!(season.completed.is_empty() && season.prizes.is_empty());
+    }
+
+    #[test]
+    fn a_ninth_event_played_in_first_place_shows_only_the_golden_sawblade() {
+        for (points, window) in [(9000, Ceremony::GoldenSawblade), (0, Ceremony::Standings)] {
+            let sandbox = Sandbox::new(&format!("ninth-{points}"));
+            let mut app = page(&sandbox, 8);
+            let mut event = app.world_mut().resource_mut::<Event>();
+            event.run.as_mut().unwrap().forfeit();
+            assert_eq!(press(&mut app, "play button"), Page::Event);
+            let mut hq = app.world_mut().resource_mut::<Headquarters>();
+            let mut season = hq.teams.records[0].season().unwrap();
+            season.points = points;
+            hq.teams.records[0].set_season(&season).unwrap();
+
+            assert_eq!(press(&mut app, "continue button"), Page::Event);
+            assert_eq!(app.world().resource::<Event>().ceremony, Some(window));
+            assert_eq!(press(&mut app, "continue button"), Page::TeamHQ);
+            let season = sandbox.season();
+            assert_eq!(season.seasons_played, 1);
+            let sawblades = usize::from(window == Ceremony::GoldenSawblade);
+            assert_eq!(season.prizes.len(), sawblades);
+        }
+    }
 
     /// A program that is asked to close during the first match of an event.
     fn closed(name: &str, ask: impl FnOnce(&mut World)) -> u32 {

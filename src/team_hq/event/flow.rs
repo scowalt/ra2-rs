@@ -43,7 +43,6 @@ pub struct Event {
     pub run: Option<EventRun>,
     pub finished: Option<Finished>,
     pub ceremony: Option<Ceremony>,
-    pub forfeiting: bool,
     /// The run holds something that its file does not. A won round is one until the bench closes.
     pub unsaved: bool,
     pub help: bool,
@@ -62,10 +61,10 @@ impl Event {
             ..Self::default()
         };
     }
-    pub fn end_season(&mut self, team: usize) {
+    pub fn end_season(&mut self, team: usize, ceremony: Ceremony) {
         *self = Self {
             team,
-            ceremony: Some(Ceremony::Standings),
+            ceremony: Some(ceremony),
             revision: self.revision + 1,
             ..Self::default()
         };
@@ -314,7 +313,6 @@ pub fn save_or_settle(
         run,
     });
     event.run = None;
-    event.forfeiting = false;
     event.unsaved = false;
     event.touch();
     Ok(())
