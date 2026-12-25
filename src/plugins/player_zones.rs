@@ -1,6 +1,6 @@
 //! SmartZones also press the controls of robots that a person drives, in a match and in Test Robot.
 //! In the original only the scripts of computer-driven robots read the zones.
-use super::on;
+use super::while_on;
 use crate::{
     battle::{Session, computer_drives},
     gameplay::{
@@ -18,10 +18,7 @@ pub(super) const ID: &str = "player-zones";
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         FixedUpdate,
-        react
-            .after(smart_zones::update)
-            .before(drive::motors)
-            .run_if(on(ID)),
+        while_on(ID, react.after(smart_zones::update).before(drive::motors)),
     );
 }
 
@@ -87,14 +84,17 @@ mod tests {
         run(&mut app, SECOND);
         assert!(!robot(&app, 0).zones[0].occupied && !striking(&app));
         let mut strikes = 0;
+        let mut seen = 0;
         let mut active = false;
         for _ in 0..10 * SECOND {
             enter_zone(&mut app, true);
             app.update();
             strikes += usize::from(striking(&app) && !active);
             active = striking(&app);
+            seen += usize::from(robot(&app, 0).zones[0].occupied);
         }
-        assert!(robot(&app, 0).zones[0].occupied);
+        // Each blow makes the robot hop, which lifts the zone off the opponent for a moment.
+        assert!(seen > 5 * SECOND, "in the zone for {seen} of 1200 steps");
         assert!(strikes >= 2, "it must fire again after returning");
         enter_zone(&mut app, false);
         app.update();

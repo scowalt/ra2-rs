@@ -1,6 +1,6 @@
 //! Import Bot works before a robot slot is selected and fills the first empty one. The original
 //! greys the button out until a slot is selected.
-use super::on;
+use super::{on, while_on};
 use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Events, State, UiEvent},
@@ -21,14 +21,13 @@ pub(super) fn add(app: &mut App) {
     app.init_resource::<Chosen>().add_systems(
         Update,
         (
-            press
-                .after(legacy_ui::Input)
-                .before(team_hq::Input)
-                .run_if(on(ID)),
-            enable
-                .after(team_hq::sync)
-                .before(legacy_ui::Paint)
-                .run_if(on(ID)),
+            while_on(
+                ID,
+                (
+                    press.after(legacy_ui::Input).before(team_hq::Input),
+                    enable.after(team_hq::sync).before(legacy_ui::Paint),
+                ),
+            ),
             // Nobody watches which slots the player selects meanwhile.
             (|mut chosen: ResMut<Chosen>| chosen.0 = None).run_if(not(on(ID))),
         ),

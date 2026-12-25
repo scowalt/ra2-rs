@@ -18,13 +18,16 @@ use crate::{
     frontend::options::{PluginItem, PluginList},
     settings::EngineSettings,
 };
-use bevy::prelude::*;
+use bevy::{
+    ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
+    prelude::*,
+};
 
 struct Registered {
     /// What the player reads about the plugin.
     item: PluginItem,
-    /// Adds the plugin's systems. Every one of them must run only while `on` holds for the plugin,
-    /// so that a switch needs no restart.
+    /// Adds the plugin's systems, each of them through `while_on`, so that a switch needs no
+    /// restart.
     add: fn(&mut App),
 }
 const REGISTRY: &[Registered] = &[
@@ -98,7 +101,14 @@ const REGISTRY: &[Registered] = &[
 fn is_on(id: &str, settings: &EngineSettings, options: &Options) -> bool {
     settings.plugins.contains(id) || options.plugins.contains(id)
 }
-/// The run condition of every system in the layer.
+/// Runs each of these systems only while the plugin is on. Options can switch it between two of
+/// them, so the later one must ask again: `run_if` on the whole group would ask only once.
+fn while_on<M>(
+    id: &'static str,
+    systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+) -> ScheduleConfigs<ScheduleSystem> {
+    systems.distributive_run_if(on(id))
+}
 fn on(id: &'static str) -> impl Fn(Res<EngineSettings>, Res<Options>) -> bool + Clone {
     move |settings, options| is_on(id, &settings, &options)
 }
@@ -183,7 +193,7 @@ mod tests {
                 ..default()
             })
             .init_resource::<Ran>()
-            .add_systems(Update, (|mut ran: ResMut<Ran>| ran.0 += 1).run_if(on("a")));
+            .add_systems(Update, while_on("a", |mut ran: ResMut<Ran>| ran.0 += 1));
             app.update();
             app.world().resource::<Ran>().0 == 1
         };
@@ -191,6 +201,42 @@ mod tests {
         assert!(!runs(&["b"], &["from-another-version"]));
         assert!(runs(&["a"], &[]));
         assert!(runs(&[], &["a"]));
+    }
+
+    #[test]
+    fn a_switch_counts_for_the_next_system_of_the_same_frame() {
+        fn off(mut settings: ResMut<EngineSettings>) {
+            settings.plugins.clear();
+        }
+        fn first() {}
+        fn second() {
+            panic!("ran after the plugin was switched off");
+        }
+        let mut app = App::new();
+        app.insert_resource(EngineSettings {
+            plugins: ["a".into()].into(),
+            ..default()
+        })
+        .init_resource::<Options>()
+        .add_systems(
+            Update,
+            (while_on("a", (first.before(off), second.after(off))), off),
+        );
+        app.update();
+    }
+
+    #[test]
+    fn every_plugin_adds_its_systems_through_while_on() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins");
+        for Registered { item, .. } in REGISTRY {
+            let file = folder.join(format!("{}.rs", item.id.replace('-', "_")));
+            let code = std::fs::read_to_string(&file).unwrap();
+            assert!(
+                code.contains("while_on(") && !code.contains("run_if(on("),
+                "{} does not notice a switch in the middle of a frame",
+                item.id
+            );
+        }
     }
 
     /// Why `code` depends on the layer, if it does. Everything here but `PluginLayer` is private,
@@ -241,11 +287,18 @@ mod tests {
             })
             .collect();
         assert!(core.len() > 100, "only {} files were read", core.len());
+        // These store and show the switches. Nothing else in the core may ask about them.
+        let switches = [
+            "src/settings.rs",
+            "src/launch.rs",
+            "src/frontend/options.rs",
+        ];
         let mut found = vec![];
         for file in core {
             let text = std::fs::read_to_string(file).unwrap();
+            let reads = !switches.iter().any(|path| **file == root.join(path));
             for (number, line) in text.lines().enumerate() {
-                if names_the_layer(line) {
+                if names_the_layer(line) || reads && line.contains(".plugins") {
                     let file = file.strip_prefix(root).unwrap().display();
                     found.push(format!("{file}:{}: {}", number + 1, line.trim()));
                 }

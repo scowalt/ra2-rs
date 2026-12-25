@@ -1,5 +1,5 @@
 //! Turns the prize of the event results window on its pedestal. In the original it stands still.
-use super::on;
+use super::while_on;
 use crate::team_hq::event::DisplayedPrize;
 use bevy::prelude::*;
 use std::f32::consts::TAU;
@@ -9,7 +9,7 @@ pub(super) const ID: &str = "turning-prize";
 const TURN: f32 = 16.;
 
 pub(super) fn add(app: &mut App) {
-    app.add_systems(Update, turn.run_if(on(ID)));
+    app.add_systems(Update, while_on(ID, turn));
 }
 
 /// Real time, because virtual time stands still outside a match.

@@ -1,6 +1,6 @@
 //! The announcer opens each round of an event: "We begin round one of the event. The winner of this
 //! match will head to round two!" The recordings ship with the original, but nothing plays them.
-use super::on;
+use super::while_on;
 use crate::{
     battle::{Announcer, Scene},
     frontend::{Navigation, Page},
@@ -14,9 +14,7 @@ pub(super) const ID: &str = "round-calls";
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         Update,
-        call.after(event::ui::input)
-            .before(legacy_ui::Paint)
-            .run_if(on(ID)),
+        while_on(ID, call.after(event::ui::input).before(legacy_ui::Paint)),
     );
 }
 

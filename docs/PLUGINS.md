@@ -1,7 +1,8 @@
 # Plugins
 
-The default game is the original Robot Arena 2. Anything that goes beyond it is a plugin in
-`src/plugins/`, one file each, and every plugin is off until the player switches it on.
+The default game is meant to be the original Robot Arena 2. Anything that goes beyond it is a plugin
+in `src/plugins/`, one file each, and every plugin is off until the player switches it on. The core
+still differs from the original in places. Those are faults to correct there, not plugins.
 
 ## Switching them on
 
@@ -31,6 +32,7 @@ host's game runs the match and sends its sounds to the guests.
 
 `src/lib.rs` adds `plugins::PluginLayer` after the core, and is the only file outside `src/plugins/`
 that names the layer. A test (`the_core_never_names_the_plugin_layer`) fails when another one does.
+Only the settings, the launch options and the Options window handle the switches.
 The layer may use anything in the core.
 
 `src/plugins/mod.rs` holds the registry: id, name, description and the function that adds the
@@ -48,8 +50,8 @@ default:
 
 ## Adding one
 
-1. Write `src/plugins/<name>.rs` with an `ID` and an `add` function. Give every system
-   `.run_if(on(ID))`, so that the switch works without a restart.
+1. Write `src/plugins/<name>.rs` with an `ID` and an `add` function. Add every system through
+   `while_on(ID, ...)`, so that the switch works at once and without a restart.
 2. Add it to `REGISTRY` in `src/plugins/mod.rs`. Keep the description to one line of the Options
    window.
 3. If it needs something the core does not offer, add a small extension point to the core. Its
@@ -57,8 +59,8 @@ default:
 4. Test both ways with `tests::install`: off gives the original's behaviour, on gives yours.
 5. Add it to the table above, with what the original does.
 
-`tools/event-check.sh` plays competition events in the real game and also checks that each plugin's
-behaviour shows up exactly when the plugin is on. Name the plugins in `RA2_PLUGINS`:
+`tools/event-check.sh` plays competition events in the real game and also checks that the behaviour
+of each plugin except `player-zones` shows up exactly when the plugin is on. Name the plugins in `RA2_PLUGINS`:
 
 ```sh
 tools/event-check.sh logs/event

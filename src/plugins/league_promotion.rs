@@ -1,7 +1,7 @@
 //! Each Golden Sawblade moves the team up one league, and no team is relegated. The original names
 //! three leagues, but nothing in it ever moves a team out of Amateur. The league is counted from
 //! the prizes, so Teams.txt needs no extra field.
-use super::on;
+use super::while_on;
 use crate::{
     legacy_ui::{self, State, widgets::patch},
     team_hq::{
@@ -21,12 +21,14 @@ pub(super) const ID: &str = "league-promotion";
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         Update,
-        (
-            standings.after(team_hq::sync),
-            season_results.after(event::ui::bind),
-        )
-            .before(legacy_ui::Paint)
-            .run_if(on(ID)),
+        while_on(
+            ID,
+            (
+                standings.after(team_hq::sync),
+                season_results.after(event::ui::bind),
+            )
+                .before(legacy_ui::Paint),
+        ),
     );
 }
 

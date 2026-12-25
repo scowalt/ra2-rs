@@ -5,7 +5,7 @@
 //! multiplayer match the host's announcer speaks, and the lines reach the guests as sounds.
 mod rules;
 
-use super::on;
+use super::while_on;
 use crate::{
     battle::{self, Phase, Session, hazards::Kind},
     gameplay::{self, RobotBody, RobotOwner},
@@ -19,13 +19,15 @@ pub(super) const ID: &str = "commentary";
 pub(super) fn add(app: &mut App) {
     app.init_resource::<Commentary>().add_systems(
         FixedUpdate,
-        (
-            before
-                .after(gameplay::damage::contacts)
-                .before(battle::step),
-            after.after(battle::step),
-        )
-            .run_if(on(ID)),
+        while_on(
+            ID,
+            (
+                before
+                    .after(gameplay::damage::contacts)
+                    .before(battle::step),
+                after.after(battle::step),
+            ),
+        ),
     );
 }
 

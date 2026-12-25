@@ -1,7 +1,7 @@
 //! Dips to black at every camera cut of an arena introduction and where the match camera takes
 //! over. The original cuts hard: its scripts only fade from black at the opening, and that fade's
 //! length is used here too.
-use super::on;
+use super::while_on;
 use crate::{
     battle::{self, COUNTDOWN, Darkness, Phase, Session},
     content::introduction::Timeline,
@@ -13,9 +13,11 @@ pub(super) const ID: &str = "cut-fades";
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         Update,
-        fade.after(battle::blackout::measure)
-            .before(battle::blackout::paint)
-            .run_if(on(ID)),
+        while_on(
+            ID,
+            fade.after(battle::blackout::measure)
+                .before(battle::blackout::paint),
+        ),
     );
 }
 

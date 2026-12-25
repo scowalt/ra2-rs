@@ -1,5 +1,5 @@
 //! A Repair All button on the repair bench of an event. The original has Repair Item and Finished.
-use super::on;
+use super::while_on;
 use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Events, State, UiEvent, assets::LegacyAssets, controls::Controls},
@@ -20,11 +20,13 @@ const GROUP: &str = "button grp";
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         Update,
-        (
-            press.after(legacy_ui::Input).before(event::ui::input),
-            draw.after(event::ui::bind).before(legacy_ui::Paint),
-        )
-            .run_if(on(ID)),
+        while_on(
+            ID,
+            (
+                press.after(legacy_ui::Input).before(event::ui::input),
+                draw.after(event::ui::bind).before(legacy_ui::Paint),
+            ),
+        ),
     );
 }
 
@@ -232,11 +234,13 @@ mod tests {
         event.touch();
         assert_eq!(buttons(&mut app), [true, true, false]);
         assert!(app.world().resource::<State>().disabled.contains(BUTTON));
-        // Switching it off in Options takes it out of the window that is still open.
-        app.world_mut()
-            .resource_mut::<EngineSettings>()
-            .plugins
-            .clear();
+        // Options applies its switches in the middle of a frame, before the bench is redrawn.
+        app.add_systems(
+            Update,
+            (|mut settings: ResMut<EngineSettings>| settings.plugins.clear())
+                .after(event::ui::input)
+                .before(event::ui::bind),
+        );
         app.update();
         assert!(
             app.world()

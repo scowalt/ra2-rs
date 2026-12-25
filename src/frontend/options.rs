@@ -206,6 +206,10 @@ pub(super) fn input(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Preference controls bind application resources"
+)]
 pub(super) fn sync(
     nav: Res<Navigation>,
     draft: Res<Draft>,

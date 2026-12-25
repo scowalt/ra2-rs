@@ -273,18 +273,21 @@ fn hammer_strikes_only_while_an_opponent_is_in_its_zone() {
     assert!(!striking(&app), "the hammer fired at nobody");
     let before = hp(&app, 1);
     let mut strikes = 0;
+    let mut seen = 0;
     let mut active = false;
     for _ in 0..10 * SECOND {
         enter_zone(&mut app, true);
         app.update();
         strikes += usize::from(striking(&app) && !active);
         active = striking(&app);
+        seen += usize::from(robot(&app, 0).zones[0].occupied);
     }
     println!(
         "ZONE HAMMER: {strikes} strikes in 10 s, {:.0} HP",
         hp(&app, 1) - before
     );
-    assert!(robot(&app, 0).zones[0].occupied);
+    // Each blow makes the robot hop, which lifts the zone off the opponent for a moment.
+    assert!(seen > 5 * SECOND, "in the zone for {seen} of 1200 steps");
     assert!(strikes >= 2, "it must fire again after returning");
     assert!(hp(&app, 1) > before, "the hammer hit nothing");
     enter_zone(&mut app, false);
