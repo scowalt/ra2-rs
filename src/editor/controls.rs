@@ -245,8 +245,7 @@ pub(super) fn begin_connection(editor: &mut Editor, index: usize) -> Result<(), 
     let robot = &editor.document.robot;
     let part = robot.components.get(index).ok_or("Missing component")?;
     let controller = editor
-        .selected_controller
-        .and_then(|i| robot.controllers.get(i))
+        .selected_controller()
         .ok_or("Select a controller from the grid first")?;
     if !matches!(
         part.class.as_str(),
@@ -360,8 +359,7 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
     editor.closed = editor.outline.len() >= 3;
     editor.document.load(robot);
     if editor.source.as_deref() != Some(path) {
-        editor.selected_control_slot = [0, 0];
-        editor.selected_controller = None;
+        editor.selected_control_slot = None;
     }
     editor.catalog_selection = false;
     editor.source = Some(path.into());
@@ -622,23 +620,14 @@ fn dialog_ok(
                 }
                 Ok(())
             })?;
-            editor.selected_control_slot = position;
-            editor.selected_controller = editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .position(|c| c.position == position);
+            editor.selected_control_slot = Some(position);
             editor.dialog = None;
         }
         Some(Dialog::Connection) => {
             let index = editor.selected.ok_or("Select a component")?;
             let controller = editor
-                .document
-                .robot
-                .controllers
-                .get(editor.selected_controller.ok_or("Select a control")?)
-                .ok_or("Missing controller")?
+                .selected_controller()
+                .ok_or("Select a control")?
                 .clone();
             let choices = actions(
                 &editor.document.robot.components[index].class,
@@ -845,15 +834,9 @@ fn activate(
         return armor(editor, assets, index);
     }
     if let Some(position) = control_position(editor, name) {
-        if editor.selected_control_slot == position
-            && let Some(c) = editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .find(|c| c.position == position)
+        if editor.selected_control_slot == Some(position)
+            && let Some(c) = editor.selected_controller().cloned()
         {
-            let c = c.clone();
             editor.control_inputs = default_inputs();
             for (input, record) in editor.control_inputs.iter_mut().zip(c.keys) {
                 *input = record;
@@ -868,13 +851,7 @@ fn activate(
                 creating: false,
             });
         }
-        editor.selected_control_slot = position;
-        editor.selected_controller = editor
-            .document
-            .robot
-            .controllers
-            .iter()
-            .position(|c| c.position == editor.selected_control_slot);
+        editor.selected_control_slot = Some(position);
         return Ok(());
     }
     if let Some(file) = name.strip_prefix("file:") {
@@ -1030,25 +1007,23 @@ fn activate(
         super::guides::help::BODY => return Ok(()),
         "snapshot button" => editor.snapshot_requested = true,
         "new analog" | "new switch" | "new button" => {
-            new_control(editor, ui, name, editor.selected_control_slot)?;
+            new_control(
+                editor,
+                ui,
+                name,
+                editor.selected_control_slot.unwrap_or_default(),
+            )?;
         }
         "delete button" if editor.mode == Mode::Wiring => {
-            let position = editor.selected_control_slot;
-            if !editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .any(|c| c.position == position)
-            {
+            let Some(position) = editor.selected_controller().map(|c| c.position) else {
                 return Ok(());
-            }
+            };
             editor.document.edit("Delete controller", |r| {
                 r.controllers.retain(|c| c.position != position);
                 r.bindings.retain(|b| b.controller != position);
                 Ok(())
             })?;
-            editor.selected_controller = None;
+            editor.selected_control_slot = None;
         }
         "input1" => editor.capture_key = Some(0),
         "input2" => editor.capture_key = Some(1),
@@ -1939,10 +1914,13 @@ pub(super) fn input(
                         control_position(&editor, &target.name),
                     )
                 {
+                    let selected = editor.selected_controller_index();
                     let _ = editor.document.edit("Move controller", |r| {
                         swap_controller_positions(r, a, b);
                         Ok(())
                     });
+                    editor.selected_control_slot =
+                        selected.map(|i| editor.document.robot.controllers[i].position);
                 }
 
                 editor.active_point = None;
@@ -2073,7 +2051,7 @@ mod slot_tests {
             kind: 4,
             keys: vec![vec![]],
         });
-        editor.selected_controller = Some(0);
+        editor.selected_control_slot = Some([0, 0]);
         editor.mode = Mode::Wiring;
         let mut view = world.resource_mut::<View>();
         view.pose = Transform::from_xyz(0., 0., 5.);
@@ -2290,7 +2268,7 @@ mod slot_tests {
             assert_eq!(editor.document.robot.controllers.len(), i + 1);
             assert_eq!(
                 editor.selected_control_slot,
-                [(i % 3) as i32, (i / 3) as i32]
+                Some([(i % 3) as i32, (i / 3) as i32])
             );
             assert_eq!(editor.document.robot.controllers[0].kind, 4);
         }
@@ -2345,6 +2323,42 @@ mod slot_tests {
     }
 
     #[test]
+    fn empty_wiring_slots_are_for_creation_not_deletion() {
+        let mut app = workshop_with_panels();
+        app.world_mut()
+            .resource_mut::<Editor>()
+            .selected_control_slot = None;
+        app.update();
+        wiring_click(&mut app, "delete button");
+        wiring_click(&mut app, "control:0");
+        let editor = app.world().resource::<Editor>();
+        assert!(editor.dialog.is_none());
+        assert_eq!(editor.selected_controller().unwrap().name, "Fire");
+        wiring_click(&mut app, "control:0");
+        assert!(matches!(
+            app.world().resource::<Editor>().dialog,
+            Some(Dialog::Controller {
+                creating: false,
+                ..
+            })
+        ));
+        wiring_click(&mut app, "cancel button");
+        wiring_click(&mut app, "control:8");
+        wiring_click(&mut app, "delete button");
+        wiring_click(&mut app, "new button");
+        let editor = app.world().resource::<Editor>();
+        assert_eq!(editor.document.robot.controllers.len(), 1);
+        assert!(matches!(
+            editor.dialog,
+            Some(Dialog::Controller {
+                creating: true,
+                position: [2, 2],
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn wiring_expands_only_for_a_robot_with_a_fourth_column() {
         let mut app = workshop_with_panels();
         for (last_column, width) in [(2, 3), (3, 4), (2, 3)] {
@@ -2359,8 +2373,8 @@ mod slot_tests {
             let key = cell.key.clone();
             wiring_click(&mut app, &key);
             let editor = app.world().resource::<Editor>();
-            assert_eq!(editor.selected_control_slot, [last_column, 1]);
-            assert_eq!(editor.selected_controller, Some(0));
+            assert_eq!(editor.selected_control_slot, Some([last_column, 1]));
+            assert_eq!(editor.selected_controller().unwrap().name, "Fire");
         }
     }
 
@@ -2465,14 +2479,13 @@ mod slot_tests {
         assert_eq!(cells[3].label, "RightPaw");
         wiring_click(&mut app, "control:3");
         let mut editor = app.world_mut().resource_mut::<Editor>();
-        let index = editor.selected_controller.unwrap();
-        assert_eq!(editor.selected_control_slot, [3, 0]);
+        assert_eq!(editor.selected_controller().unwrap().position, [3, 0]);
         let path = std::env::temp_dir().join(format!("ra2-paw-{}.bot", std::process::id()));
         save(&mut editor, &path).unwrap();
         load(&mut editor, &path).unwrap();
         std::fs::remove_file(path).unwrap();
         let robot = &editor.document.robot;
-        assert_eq!(robot.controllers[index].position, [3, 0]);
+        assert_eq!(editor.selected_controller().unwrap().position, [3, 0]);
         let paw = robot
             .bindings
             .iter()
@@ -2491,7 +2504,7 @@ mod slot_tests {
             9
         );
         let editor = app.world().resource::<Editor>();
-        assert_eq!(editor.selected_controller, None);
+        assert_eq!(editor.selected_control_slot, None);
         let controls = editor.document.robot.controllers.len();
         wiring_click(&mut app, "delete button");
         let robot = &app.world().resource::<Editor>().document.robot;
@@ -2499,7 +2512,7 @@ mod slot_tests {
         wiring_click(&mut app, "control:0");
         let editor = app.world().resource::<Editor>();
         assert!(editor.dialog.is_none());
-        assert!(editor.selected_controller.is_some());
+        assert!(editor.selected_controller().is_some());
     }
 
     #[test]
@@ -2709,7 +2722,7 @@ mod slot_tests {
                     action: "Spin Clockwise".into(),
                 });
             }
-            editor.selected_controller = Some(0);
+            editor.selected_control_slot = Some([0, 0]);
             begin_connection(&mut editor, 1).unwrap();
             assert_eq!(editor.binding_actions, [0, 0]);
             let expected = if kind == 1 { [1, 2] } else { [2, 0] };
@@ -2803,7 +2816,8 @@ mod slot_tests {
             back: Page::TeamHQ,
         };
         let mut choose = |editor: &mut Editor, component: usize, control: usize| {
-            editor.selected_controller = Some(control);
+            editor.selected_control_slot =
+                Some(editor.document.robot.controllers[control].position);
             begin_connection(editor, component).unwrap();
             editor.binding_actions[0] = 1;
             dialog_ok(editor, &ui, &Catalog::default(), &mut nav).unwrap();
@@ -2825,7 +2839,7 @@ mod slot_tests {
         assert_eq!(choose(&mut editor, first + 1, 1), "Fire");
         assert_eq!(choose(&mut editor, first + 2, 0), "Forward");
         assert_eq!(choose(&mut editor, first + 3, 1), "Activate");
-        editor.selected_controller = Some(1);
+        editor.selected_control_slot = Some([1, 0]);
         assert!(begin_connection(&mut editor, first + 4).is_err());
         assert!(begin_connection(&mut editor, first + 5).is_err());
         // Wiring from elsewhere opens and is saved back unchanged.
@@ -2836,7 +2850,8 @@ mod slot_tests {
         }
         let saved = bindings(&editor);
         for control in [0, 1] {
-            editor.selected_controller = Some(control);
+            editor.selected_control_slot =
+                Some(editor.document.robot.controllers[control].position);
             begin_connection(&mut editor, first).unwrap();
             dialog_ok(&mut editor, &ui, &Catalog::default(), &mut nav).unwrap();
         }

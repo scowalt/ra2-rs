@@ -395,10 +395,7 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                         .insert("component name".into(), asset.name().into());
                     ui.images
                         .insert("component image".into(), asset.preview.clone());
-                    let kind = editor
-                        .selected_controller
-                        .and_then(|i| editor.document.robot.controllers.get(i))
-                        .map_or(1, |c| c.kind);
+                    let kind = editor.selected_controller().map_or(1, |c| c.kind);
                     let choices = controls::actions(&part.class, kind);
                     for (name, i) in [("input1 map", 0), ("input2 map", 1)] {
                         ui.choices
@@ -409,10 +406,7 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                         );
                     }
                 }
-                if let Some(c) = editor
-                    .selected_controller
-                    .and_then(|i| editor.document.robot.controllers.get(i))
-                {
+                if let Some(c) = editor.selected_controller() {
                     ui.values.insert(
                         "control label".into(),
                         c.name.trim_start_matches("Name: ").into(),

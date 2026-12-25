@@ -21,7 +21,7 @@ use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Cell, Lines, assets::LegacyAssets},
 };
-use arena_core::editor::Workshop;
+use arena_core::{editor::Workshop, robot::Controller};
 use bevy::prelude::*;
 use catalog::Catalog;
 pub(crate) use placement::default_socket;
@@ -93,8 +93,7 @@ pub struct Editor {
     pub hue_color: [u8; 4],
     pub luminance: f32,
     pub paint_effect: usize,
-    pub selected_controller: Option<usize>,
-    pub selected_control_slot: [i32; 2],
+    pub selected_control_slot: Option<[i32; 2]>,
     pub source: Option<std::path::PathBuf>,
     pub status: String,
     pub ui_revision: u64,
@@ -131,6 +130,20 @@ pub struct Editor {
     pub ghost_valid: bool,
 }
 impl Editor {
+    fn selected_controller_index(&self) -> Option<usize> {
+        let slot = self.selected_control_slot?;
+        self.document
+            .robot
+            .controllers
+            .iter()
+            .position(|c| c.position == slot)
+    }
+
+    fn selected_controller(&self) -> Option<&Controller> {
+        self.selected_controller_index()
+            .map(|i| &self.document.robot.controllers[i])
+    }
+
     /// Wiring starts at 3 × 3. A saved control in column four (BEAR's right paw)
     /// expands the grid when the original loads it, despite wiring.gib saying four.
     fn control_columns(&self) -> i32 {
@@ -192,8 +205,7 @@ impl Default for Editor {
             hue_color: [190, 190, 190, 255],
             luminance: 0.5,
             paint_effect: 0,
-            selected_controller: None,
-            selected_control_slot: [0, 0],
+            selected_control_slot: None,
             source: None,
             status: String::new(),
             ui_revision: 0,
@@ -613,7 +625,7 @@ fn sync(
                         image: fallback
                             .map(|c| panels::control_image(c.kind).to_string())
                             .unwrap_or_default(),
-                        selected: editor.selected_control_slot == position,
+                        selected: editor.selected_control_slot == Some(position),
                     }
                 })
                 .collect(),
@@ -638,11 +650,7 @@ fn sync(
             Dialog::Controller { kind: 1, .. } => "botlab/ctrl_analog_props",
             Dialog::Controller { kind: 2, .. } => "botlab/ctrl_switch_props",
             Dialog::Controller { .. } => "botlab/ctrl_button_props",
-            Dialog::Connection => match editor
-                .selected_controller
-                .and_then(|i| editor.document.robot.controllers.get(i))
-                .map(|c| c.kind)
-            {
+            Dialog::Connection => match editor.selected_controller().map(|c| c.kind) {
                 Some(2) => "botlab/wiring_connection_switch",
                 Some(4) => "botlab/wiring_connection_button",
                 _ => "botlab/wiring_connection_analog",
