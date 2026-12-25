@@ -4,6 +4,7 @@
 //! The layer may use the core. The core never names the layer: where a plugin needs something from
 //! it, the core gets a small extension point that does nothing by default.
 mod ai_zones;
+mod auto_gamepad;
 mod check;
 mod commentary;
 mod cut_fades;
@@ -56,6 +57,14 @@ const REGISTRY: &[Registered] = &[
             description: "Arena introductions dip to black at camera cuts",
         },
         add: cut_fades::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: auto_gamepad::ID,
+            name: "Automatic Gamepad",
+            description: "Map keys to the pad and fill in for missing pads",
+        },
+        add: auto_gamepad::add,
     },
     Registered {
         item: PluginItem {

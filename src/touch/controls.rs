@@ -1093,7 +1093,7 @@ fn hardware_arrows_follow_drive_direction() {
             assert!(down);
             keys.press(code);
         }
-        let samples = crate::editor::controls::samples(&robot, &keys, true);
+        let samples = crate::editor::controls::samples(&robot, &keys, None, true);
         for _ in 0..120 {
             {
                 let mut garage = app.world_mut().resource_mut::<Garage>();

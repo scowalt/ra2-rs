@@ -3,25 +3,20 @@ use super::*;
 use crate::garage::Garage;
 use arena_net::{codec::Message, native_input::CommandBuffer, transport::*};
 use arena_net_io::LinkEndpoint;
-#[test]
-fn a_client_sends_its_bound_pad_inputs_and_the_automatic_mapping() {
-    use crate::gamepad::tests::{PADS, joystick_record, pads, set, wired};
-    use bevy::input::gamepad::GamepadButton;
-    let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
-    let robot = wired(&[
-        (4, &[joystick_record(0, 5)], &["Fire"]),
-        (4, &[vec![0, 0, 57, 0]], &["Fire"]),
-    ]);
-    let (mut app, [pad]) = pads();
+
+pub(crate) fn client_with_pad(robot: arena_core::robot::RobotDefinition) -> (App, Entity) {
+    let (mut app, [pad]) = crate::gamepad::tests::pads();
     let context = app.world_mut().spawn_empty().id();
     let mut instance =
-        crate::gameplay::RobotInstance::new(1, context, crate::config::GarageConfig::default());
+        crate::gameplay::RobotInstance::new(2, context, crate::config::GarageConfig::default());
     instance.document = Some(robot);
     let mut network = Multiplayer::default();
     network
         .seats
-        .insert(network.peer, arena_net::session::Seat::Robot(0));
+        .insert(network.peer, arena_net::session::Seat::Robot(1));
     app.insert_resource(battle::Session {
+        network: true,
+        local_slot: network.slot(),
         robots: vec![instance],
         ..default()
     })
@@ -31,15 +26,28 @@ fn a_client_sends_its_bound_pad_inputs_and_the_automatic_mapping() {
         page: Page::Match,
         back: Page::Main,
     });
+    (app, pad)
+}
+
+#[test]
+fn a_client_sends_only_its_bound_pad_inputs() {
+    use crate::gamepad::tests::{joystick_record, set, wired};
+    use bevy::input::gamepad::GamepadButton;
+    let (mut app, pad) = client_with_pad(wired(&[
+        (4, &[joystick_record(0, 5)], &["Fire"]),
+        (4, &[vec![0, 0, 57, 0]], &["Fire"]),
+    ]));
     let mut sent = |button, value| {
-        levels(app.world());
         set(&mut app, pad, button, value);
         levels(app.world())
     };
     assert_eq!(sent(GamepadButton::RightTrigger2, 1.), [255, 0]);
     assert_eq!(sent(GamepadButton::RightTrigger2, 0.), [0, 0]);
-    // The trigger is taken, so the automatic mapping puts Space on the next free button.
-    assert_eq!(sent(GamepadButton::South, 1.), [0, 255]);
+    assert_eq!(sent(GamepadButton::South, 1.), [0, 0]);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    assert_eq!(levels(app.world()), [0, 255]);
 }
 
 pub(super) fn source(name: &str) -> (Blueprint, Frame) {

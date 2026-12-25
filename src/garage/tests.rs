@@ -7,6 +7,18 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
     let robot = crate::test_assets::robot(path);
     (garage_with(robot.clone()), robot)
 }
+pub(crate) fn enable_player_input(app: &mut App) {
+    app.init_resource::<legacy_ui::Events>()
+        .init_resource::<legacy_ui::State>()
+        .insert_resource(legacy_ui::Output::new(
+            default(),
+            Entity::PLACEHOLDER,
+            Entity::PLACEHOLDER,
+        ))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_systems(Update, update);
+}
+
 /// The same garage for a robot that a test has rebuilt or wired differently.
 pub(crate) fn garage_with(robot: RobotDefinition) -> App {
     let root = crate::test_assets::game_dir();
