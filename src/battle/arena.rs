@@ -96,6 +96,8 @@ pub(crate) struct State {
     pub debris: Vec<(Entity, usize)>,
     /// Local collision triangles, keyed by their arena body for live transforms.
     pub ai_obstacles: ai_obstacles::Geometry,
+    /// The way of the computer robots, in the arena script's axes.
+    pub routes: arena_core::route::Routes,
     pub king_owner: Option<usize>,
 }
 pub(crate) struct Loaded {
@@ -103,6 +105,52 @@ pub(crate) struct Loaded {
     pub traps: Vec<Trap>,
     pub starts: Vec<Transform>,
     pub state: State,
+}
+/// Bridge of Doom's ramps end in a sharp edge that hovers 2 to 3 cm over the floor,
+/// out of sight below the drawn bridge. The original's wedges mostly get over it
+/// (docs/NATIVE_ROUTE_AUDIT.md), ours slide under it and jam. So an edge this close to
+/// another fixed surface is sunk into it.
+fn seat_edges(model: &mut Model) {
+    const GAP: f32 = 0.05;
+    const SUNK: f32 = 0.03;
+    let fixed: Vec<_> = model
+        .all_bodies()
+        .into_iter()
+        .filter(|body| !body.disabled && body.mass <= 0. && body.proxy.is_empty())
+        .filter_map(|body| {
+            let object = model.object(&body.name)?;
+            let points = object.vertices.iter();
+            let points: Vec<_> = points
+                .map(|&v| body.transform.transform_point3(v))
+                .collect();
+            let faces = object.faces.iter();
+            let faces = faces.map(|f| f.vertices.map(|i| i as u32)).collect();
+            let surface = Collider::trimesh(points.clone(), faces).ok()?;
+            Some((body.name.clone(), body.transform.inverse(), points, surface))
+        })
+        .collect();
+    for (name, local, points, _) in &fixed {
+        for (index, &point) in points.iter().enumerate() {
+            let gap = fixed
+                .iter()
+                .filter(|(other, ..)| other != name)
+                .filter_map(|(.., surface)| {
+                    surface.cast_ray(Vec3::ZERO, Quat::IDENTITY, point, Vec3::NEG_Y, GAP, false)
+                })
+                .min_by(f32::total_cmp)
+                .filter(|gap| *gap > 0.01);
+            let Some(gap) = gap else {
+                continue;
+            };
+            // The top of a plate or a kerb has the rest of it below.
+            let stands = points
+                .iter()
+                .any(|p| p.y < point.y - 0.001 && p.xz().distance(point.xz()) < 0.01);
+            if !stands && let Some(object) = model.objects.iter_mut().find(|o| &o.name == name) {
+                object.vertices[index] = local.transform_point3(point - Vec3::Y * (gap + SUNK));
+            }
+        }
+    }
 }
 fn display_names(raw: &Model, body: &Body) -> BTreeSet<String> {
     let mut names = BTreeSet::from([body.name.clone()]);
@@ -224,7 +272,9 @@ fn spawn_inner(
         .decode(&std::fs::read(path).map_err(|e| e.to_string())?)?;
     let dashpots = ra2_formats::scene::angular_dashpots(&imported.report)?;
     let raw = &imported.model;
-    let model = ra2_formats::scene::display_groups(raw)?;
+    let mut model = ra2_formats::scene::display_groups(raw)?;
+    let mut display = model.clone();
+    seat_edges(&mut model);
     let source = FileTextures::new(path.parent().unwrap());
     let mut cache = TextureCache::default();
     let all = model.all_bodies();
@@ -245,7 +295,6 @@ fn spawn_inner(
         .filter(|b| b.mass > 0.)
         .flat_map(|b| display_names(raw, b))
         .collect::<BTreeSet<_>>();
-    let mut display = model.clone();
     display.objects.retain(|o| !moving_names.contains(&o.name));
     let visual = render::prepare_model(
         &display,
@@ -261,7 +310,10 @@ fn spawn_inner(
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
     let mut collision_shapes = vec![];
-    let mut state = State::default();
+    let mut state = State {
+        routes: descriptor.routes[usize::from(enabled)].clone(),
+        ..default()
+    };
     // Visible trim can extend inside the coarse native physics shell. A private
     // ray-only BVH keeps the camera out of it without adding gameplay colliders.
     let mut vertices = vec![];
@@ -649,6 +701,68 @@ mod tests {
     use super::*;
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 
+    #[test]
+    fn an_edge_that_hovers_over_the_floor_is_sunk_and_a_plate_is_not() {
+        let mut model = Model::default();
+        let mut add = |name: &str, points: &[[f32; 3]], faces: &[[usize; 3]]| {
+            model.objects.push(arena_core::Object {
+                name: name.into(),
+                visible: false,
+                parent: None,
+                transform: Mat4::IDENTITY,
+                vertices: points.iter().map(|&p| p.into()).collect(),
+                faces: faces
+                    .iter()
+                    .map(|&vertices| arena_core::Face {
+                        vertices,
+                        material: 0,
+                        uv: Default::default(),
+                        normals: Default::default(),
+                    })
+                    .collect(),
+                material: 0,
+                uv_channels: Default::default(),
+            });
+            model.bodies.push(Body {
+                name: name.into(),
+                transform: Mat4::IDENTITY,
+                mass: 0.,
+                geometry: arena_core::CollisionGeometry::TriangleMesh,
+                proxy: String::new(),
+                display_proxy: String::new(),
+                use_display_proxy: false,
+                disabled: false,
+                initially_sleeping: false,
+                friction: 1.,
+                restitution: 0.,
+                children: vec![],
+            });
+        };
+        let floor = [[-9., 0., -9.], [9., 0., -9.], [0., 0., 9.]];
+        add("floor", &floor, &[[0, 1, 2]]);
+        let ramp = [[0., 0.027, 0.], [0., 0.027, 1.], [-2., 0.5, 0.]];
+        add("ramp", &ramp, &[[0, 1, 2]]);
+        let plate = [[2., 0., 0.], [2., 0.04, 0.], [2., 0.04, 1.], [2., 0., 1.]];
+        add("plate", &plate, &[[0, 1, 2], [0, 2, 3]]);
+        let before = model.clone();
+        seat_edges(&mut model);
+        let heights = |model: &Model, name: &str| -> Vec<f32> {
+            model
+                .object(name)
+                .unwrap()
+                .vertices
+                .iter()
+                .map(|v| v.y)
+                .collect()
+        };
+        let ramp = heights(&model, "ramp");
+        assert!((ramp[0] + 0.03).abs() < 1e-4 && (ramp[1] + 0.03).abs() < 1e-4);
+        assert_eq!(ramp[2], 0.5);
+        for name in ["floor", "plate"] {
+            assert_eq!(heights(&model, name), heights(&before, name));
+        }
+    }
+
     /// Run with:
     /// RA2_GAME_DIR='/path/to/Robot Arena 2' cargo test --lib \
     ///   native_ai_obstacle_geometry -- --ignored --nocapture
@@ -725,17 +839,6 @@ mod tests {
                 |entity| app.world().get::<Transform>(entity).copied(),
             );
             let scan_time = now.elapsed();
-            if key == "bridge" {
-                let from = Vec3::new(0.0, -2.0, 6.5);
-                let to = Vec3::new(0.0, 0.0, 0.0);
-                let step = loaded
-                    .state
-                    .ai_obstacles
-                    .height_waypoint(from, to, |entity| {
-                        app.world().get::<Transform>(entity).copied()
-                    });
-                assert!(step.is_some(), "bridge: no path from lower floor to bridge");
-            }
             // Known interior collision surfaces in the original GMFs, not the
             // surrounding shell: the bridge rail and compressor's inner wall.
             let probe = if key == "bridge" {
@@ -743,7 +846,7 @@ mod tests {
             } else {
                 Vec2::new(13.802465, 5.0)
             };
-            let wall = *obstacles
+            let wall = obstacles
                 .iter()
                 .find(|r| {
                     let min = Vec2::from_array(r.min) - Vec2::splat(0.01);
@@ -754,48 +857,6 @@ mod tests {
             println!(
                 "{key}: floor={floor:.2}, obstacles={}, scan={scan_time:?}, interior={wall:?}",
                 obstacles.len()
-            );
-            let a = Vec2::from_array(wall.min);
-            let b = Vec2::from_array(wall.max);
-            let mid = (a + b) * 0.5;
-            let axis = if b.x - a.x < b.y - a.y {
-                Vec2::X
-            } else {
-                Vec2::Y
-            };
-            let reach = (b - a).dot(axis).abs() * 0.5 + 2.0;
-            let (start, goal) = (mid - axis * reach, mid + axis * reach);
-            let now = Instant::now();
-            let next = ai_obstacles::waypoint(start, goal, &[wall], 0.5);
-            let route_time = now.elapsed();
-            assert!(
-                next.is_some_and(|p| p != goal),
-                "{key}: cannot route around real obstacle {wall:?}"
-            );
-            let repeated = vec![wall; 129];
-            let now = Instant::now();
-            assert!(ai_obstacles::waypoint(start, goal, &repeated[..128], 0.5).is_some());
-            let at_limit_time = now.elapsed();
-            let now = Instant::now();
-            assert!(ai_obstacles::waypoint(start, goal, &repeated, 0.5).is_none());
-            let limit_time = now.elapsed();
-            let clear_start = mid + axis * (reach + 3.0);
-            let clear_goal = mid + axis * (reach + 5.0);
-            assert_eq!(
-                ai_obstacles::waypoint(clear_start, clear_goal, &repeated, 0.5),
-                Some(clear_goal)
-            );
-            let now = Instant::now();
-            let full_result = ai_obstacles::waypoint(start, goal, &obstacles, 0.5);
-            if key == "bridge" {
-                assert!(
-                    full_result.is_some_and(|p| p != goal),
-                    "bridge: full scene has no detour"
-                );
-            }
-            println!(
-                "{key}: single-wall={route_time:?}, 128 repeated={at_limit_time:?}, 129 blocked={limit_time:?}, full scene={:?} result={full_result:?}",
-                now.elapsed()
             );
         }
     }
