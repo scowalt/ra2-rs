@@ -2130,6 +2130,42 @@ mod slot_tests {
     }
 
     #[test]
+    #[ignore = "requires the stock SmartZone mesh and a robot with one fitted"]
+    fn wiring_shows_the_translucent_zone_but_overview_does_not() {
+        let mut app = workshop();
+        let catalog = Catalog::load(
+            &crate::test_assets::game_dir(),
+            &mut LegacyAssets::default(),
+        )
+        .unwrap();
+        app.insert_resource(catalog)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Time<Real>>()
+            .add_systems(Update, super::super::viewport::update.after(input));
+        app.world_mut().resource_mut::<Editor>().document.robot =
+            crate::test_assets::robot("AI/Team5/Bot0.bot");
+        for mode in [Mode::Wiring, Mode::Overview] {
+            app.world_mut().resource_mut::<Editor>().mode = mode;
+            app.update();
+            let world = app.world_mut();
+            let zone = world
+                .query::<(&Name, &MeshMaterial3d<StandardMaterial>)>()
+                .iter(world)
+                .find(|(name, _)| name.starts_with("smart_zone / "));
+            assert_eq!(zone.is_some(), mode == Mode::Wiring);
+            if let Some((_, handle)) = zone {
+                let material = world
+                    .resource::<Assets<StandardMaterial>>()
+                    .get(&handle.0)
+                    .unwrap();
+                assert_eq!(material.alpha_mode, AlphaMode::Blend);
+                assert_eq!(material.base_color.alpha(), 0.25);
+            }
+        }
+    }
+
+    #[test]
     fn a_click_on_a_smart_zone_in_wiring_does_nothing() {
         let mut app = workshop();
         let click = UiEvent::Activate {
