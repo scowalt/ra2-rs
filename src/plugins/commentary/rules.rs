@@ -1,10 +1,7 @@
 //! What the ringside announcer says about a battle, and when he keeps quiet.
 //! The caller reports what happened; this decides which original line it deserves, if any.
-//! The original ships these recordings but plays none of them in battle, so the rules are ours.
 use std::collections::BTreeMap;
 
-/// Applied HP of one hit from an opponent that earns the critical-hit sound and a remark.
-pub const HEAVY_HIT: f32 = 35.;
 /// Seconds left when the announcer first mentions the clock.
 pub const LOW_TIME: f32 = 30.;
 /// No `Misc_*` recording is longer, so lines this far apart cannot overlap.
@@ -35,6 +32,7 @@ pub enum Moment {
     FellOut,
 }
 impl Moment {
+    #[cfg(test)]
     pub const ALL: [Self; 13] = [
         Self::HeavyHit,
         Self::Burned,

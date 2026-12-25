@@ -1,5 +1,5 @@
 //! Native season data as the Team HQ tabs show it. Field order verified against 1.12 reader 0x4fabf0.
-use super::event::{Availability, EventCatalogue, EventRun};
+use super::event::{Availability, EventCatalogue, EventRun, SeasonMessages};
 use super::*;
 use ra2_formats::season::Season;
 #[derive(Default)]
@@ -44,6 +44,8 @@ pub struct NativeData {
     pub opponents: Vec<Team>,
     pub opponent_ids: Vec<usize>,
     pub events: EventCatalogue,
+    /// The original's words for the end of a season, when its executable is installed.
+    pub season_messages: Option<SeasonMessages>,
 }
 impl NativeData {
     pub fn load(root: &Path) -> Self {
@@ -55,6 +57,7 @@ impl NativeData {
             opponents,
             opponent_ids,
             events: EventCatalogue::load(root),
+            season_messages: SeasonMessages::load(root),
         }
     }
     pub fn opponent(&self, id: usize) -> Option<&Team> {
@@ -62,21 +65,22 @@ impl NativeData {
         self.opponents.get(at)
     }
 }
-/// The player's team and the AI teams in order of points, one `blank` cell each.
+/// The player's team and the AI teams in order of points, one `blank` cell each. The original
+/// doesn't mark the player's.
 pub fn standings(team: &Team, season: &Season, data: &NativeData, blank: &Widget) -> Vec<Cell> {
-    let mut standings: Vec<_> = std::iter::once((team, season.points, true))
+    let mut standings: Vec<_> = std::iter::once((team, season.points))
         .chain(
             data.opponents
                 .iter()
                 .zip(&season.opponents)
-                .map(|(team, &points)| (team, points, false)),
+                .map(|(team, &points)| (team, points)),
         )
         .collect();
     standings.sort_by_key(|a| std::cmp::Reverse(a.1));
     standings
         .into_iter()
         .enumerate()
-        .map(|(rank, (team, points, player))| {
+        .map(|(rank, (team, points))| {
             let mut cell = blank.clone();
             for (name, value) in [
                 ("league team name", team.name()),
@@ -89,7 +93,6 @@ pub fn standings(team: &Team, season: &Season, data: &NativeData, blank: &Widget
             patch_image(&mut cell, "league team logo", &team.logo());
             Cell {
                 key: format!("standings:{rank}"),
-                selected: player,
                 template: Some(Arc::new(cell)),
                 ..default()
             }
@@ -112,25 +115,20 @@ pub fn bind(
         if (1..=16).contains(&n) {
             n.to_string()
         } else {
-            "n/a".into()
+            "N/A".into()
         }
     };
-    let league = season.league().name().to_uppercase();
     ui.values
         .insert("season".into(), format!("Season {}", stats.seasons));
-    ui.values.insert(
-        "competition level".into(),
-        format!("{league} LEAGUE STANDINGS"),
-    );
     for (key, value) in [
-        ("total seasons", stats.seasons.to_string()),
+        ("total seasons", season.seasons_played.to_string()),
         ("current rank", rank(season.place())),
         (
             "best rank",
             if stats.seasons > 1 {
                 rank(stats.best_rank)
             } else {
-                "n/a".into()
+                "N/A".into()
             },
         ),
         ("total events", stats.total_events.to_string()),
@@ -144,7 +142,7 @@ pub fn bind(
                 let n = stats.fastest_win as u32;
                 format!("{}:{:02}", n / 60, n % 60)
             } else {
-                "n/a".into()
+                "N/A".into()
             },
         ),
     ] {
@@ -155,7 +153,7 @@ pub fn bind(
     ui.values.insert(
         "events remaining".into(),
         format!(
-            "Events remaining: {}",
+            "Events Remaining: {}",
             calendar
                 .iter()
                 .filter(|(_, state)| *state == Availability::Open)
@@ -289,5 +287,36 @@ mod tests {
         assert_eq!(season.schedule, Some((0..9).rev().collect()));
         assert_eq!(stats.prizes, ["UI/teamhq/trophy1.tga"]);
         assert_eq!(season.opponents.len(), 15);
+    }
+    #[test]
+    fn a_new_team_reads_as_in_the_original() {
+        let hq = event::flow::tests::Sandbox::new("new-team").hq(0);
+        let mut ui = legacy_ui::State::default();
+        let mut assets = LegacyAssets::default();
+        bind(None, &hq, &Team::empty(), None, &mut assets, &mut ui);
+        for (name, shown) in [
+            ("events remaining", "Events Remaining: 0"),
+            ("season", "Season 1"),
+            ("total seasons", "0"),
+            ("best rank", "N/A"),
+            ("fastest win", "N/A"),
+        ] {
+            assert_eq!(ui.values[name], shown, "{name}");
+        }
+    }
+    #[test]
+    #[ignore = "requires original season data and layouts (RA2_GAME_DIR)"]
+    fn the_league_tab_does_not_mark_the_team_of_the_player() {
+        let root = crate::test_assets::game_dir();
+        let data = NativeData::load(&root);
+        let mut assets = LegacyAssets::load(&root).unwrap();
+        let mut hq = event::flow::tests::Sandbox::new("league-tab").hq(25);
+        hq.tab = 1;
+        let mut ui = legacy_ui::State::default();
+        let team = &hq.teams.records[0];
+        bind(Some(&data), &hq, team, None, &mut assets, &mut ui);
+        let rows = &ui.cells["league grid"];
+        assert_eq!(rows.len(), 16);
+        assert!(rows.iter().all(|row| !row.selected));
     }
 }

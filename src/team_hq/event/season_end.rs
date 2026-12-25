@@ -1,9 +1,8 @@
-//! The end of a season: final standings, the Golden Sawblade for the winner, then the next season.
-//! Nothing is written before the last window closes, so a season left halfway is shown again.
-use super::{
-    flow::{Event, seed},
-    settle,
-};
+//! The end of a season: the Golden Sawblade for first place or the final standings for any other,
+//! then the next season. Nothing is written before the window closes. A season that is over when
+//! Team HQ opens gets no window and no trophy, as in the original (0x4fffa0): its last event was
+//! forfeited, or the game was closed on the way.
+use super::{flow::seed, season_messages::SeasonMessages, settle};
 use crate::{
     legacy_ui::{State, assets::LegacyAssets, widgets::widget},
     team_hq::{
@@ -12,7 +11,7 @@ use crate::{
     },
 };
 use ra2_formats::{
-    league::{Finish, draw_schedule},
+    league::{Finish, GOLDEN_SAWBLADE, draw_schedule},
     season::Season,
 };
 use std::sync::Arc;
@@ -24,6 +23,15 @@ pub enum Ceremony {
     Standings,
     GoldenSawblade,
 }
+impl Ceremony {
+    /// The one window that a finished season opens (original 0x46e2f5 to 0x46e42a).
+    pub fn of(season: &Season) -> Self {
+        match season.place() {
+            1 => Self::GoldenSawblade,
+            _ => Self::Standings,
+        }
+    }
+}
 
 pub fn due(hq: &Headquarters, data: &NativeData, team: usize) -> bool {
     hq.teams
@@ -33,27 +41,24 @@ pub fn due(hq: &Headquarters, data: &NativeData, team: usize) -> bool {
         .is_some_and(|season| settle::season_over(&season, data.events.len()))
 }
 
-/// Moves to the next window. Returns true once the season is closed and saved.
-pub fn advance(
+/// Starts the next season.
+pub fn close(
     hq: &mut Headquarters,
     data: &NativeData,
-    event: &mut Event,
-) -> Result<bool, String> {
+    team: usize,
+    ceremony: Option<Ceremony>,
+) -> Result<(), String> {
     let mut db = hq.teams.clone();
-    let record = &mut db.records[event.team];
+    let record = &mut db.records[team];
     let mut season = record
         .season()
         .ok_or("This team's season record cannot be read")?;
-    if event.ceremony == Some(Ceremony::Standings) && Finish::of(season.place()) == Finish::Champion
-    {
-        event.ceremony = Some(Ceremony::GoldenSawblade);
-        return Ok(false);
+    if ceremony == Some(Ceremony::GoldenSawblade) {
+        season.prizes.push(GOLDEN_SAWBLADE.into());
     }
     season.close(draw_schedule(data.events.len(), seed()));
     record.set_season(&season)?;
-    hq.persist(db)?;
-    event.ceremony = None;
-    Ok(true)
+    hq.persist(db)
 }
 
 fn ordinal(n: u32) -> String {
@@ -67,16 +72,14 @@ fn ordinal(n: u32) -> String {
     format!("{n}{suffix}")
 }
 
-/// The original has a message for each of these groups. The words here are this port's own.
-fn message(season: &Season) -> String {
+/// The words are this port's own where the original's are not installed.
+fn message(season: &Season, originals: Option<&SeasonMessages>) -> String {
     let place = season.place();
-    let words = match Finish::of(place) {
-        Finish::Champion => {
-            let promotion = season.league().next().map_or(String::new(), |league| {
-                format!(" Next season you move up to the {} League.", league.name())
-            });
-            format!("First place! Nobody scored more team points than you this season.{promotion}")
-        }
+    let finish = Finish::of(place);
+    if let Some(originals) = originals {
+        return originals.of(finish).into();
+    }
+    let words = match finish {
         Finish::Contender => format!(
             "You finished {}, right behind the leaders. The Golden Sawblade went to another team, but it was close. Go and get it next season!",
             ordinal(place)
@@ -117,7 +120,8 @@ pub fn bind(
     let Some(season) = team.season() else {
         return;
     };
-    state.values.insert("message".into(), message(&season));
+    let message = message(&season, data.season_messages.as_ref());
+    state.values.insert("message".into(), message);
     let Some(blank) = widget(assets, "teamhq/sresults_cell.gib") else {
         return;
     };
@@ -131,16 +135,13 @@ mod tests {
     use super::*;
     use crate::team_hq::event::{
         flow::{
-            save_or_settle,
+            Event, save_or_settle,
             tests::{Sandbox, data},
         },
         run::{EventRun, MatchResult},
-        store,
+        season_messages, store,
     };
-    use ra2_formats::{
-        league::{GOLDEN_SAWBLADE, League},
-        teams::Teams,
-    };
+    use ra2_formats::teams::Teams;
 
     /// Plays every open event of the season on disk: the player wins or forfeits all of them.
     fn play_season(hq: &mut Headquarters, data: &NativeData, win: bool) {
@@ -178,21 +179,20 @@ mod tests {
         }
         assert!(due(hq, data, 0));
     }
-    fn ceremony() -> Event {
-        let mut event = Event::default();
-        event.end_season(0);
-        event
+    /// Continue in the results window of the last event, then in the window that follows.
+    fn finish(hq: &mut Headquarters, data: &NativeData) -> Ceremony {
+        let ceremony = Ceremony::of(&hq.teams.records[0].season().unwrap());
+        close(hq, data, 0, Some(ceremony)).unwrap();
+        ceremony
     }
-    fn shown(hq: &Headquarters, data: &NativeData, event: &Event, assets: &LegacyAssets) -> State {
+    fn shown(
+        hq: &Headquarters,
+        data: &NativeData,
+        ceremony: Ceremony,
+        assets: &LegacyAssets,
+    ) -> State {
         let mut state = State::default();
-        bind(
-            event.ceremony.unwrap(),
-            hq,
-            data,
-            event.team,
-            assets,
-            &mut state,
-        );
+        bind(ceremony, hq, data, 0, assets, &mut state);
         state
     }
     fn check_new_season(season: &Season, catalogue: usize) {
@@ -212,65 +212,78 @@ mod tests {
         play_season(&mut hq, &data, false);
         let before = sandbox.season();
         assert_eq!((before.points, before.place()), (0, 16));
-        let mut event = ceremony();
-        let before_close = std::fs::read(sandbox.0.join("Teams/Teams.txt")).unwrap();
-        assert!(due(&sandbox.hq(25), &data, 0), "also after a restart");
-        assert_eq!(
-            std::fs::read(sandbox.0.join("Teams/Teams.txt")).unwrap(),
-            before_close
-        );
-        assert_eq!(advance(&mut hq, &data, &mut event), Ok(true));
-        assert_eq!(event.ceremony, None);
+        assert_eq!(finish(&mut hq, &data), Ceremony::Standings);
         let after = sandbox.season();
         check_new_season(&after, 25);
         assert_eq!((after.seasons_played, after.best_rank), (1, 16));
-        assert_eq!(after.league(), League::Amateur);
         assert!(after.prizes.is_empty());
         assert_eq!(after.total_events, 9);
         assert!(!due(&hq, &data, 0));
     }
 
     #[test]
-    fn a_won_season_shows_the_golden_sawblade_and_records_it_once() {
+    fn the_standings_do_not_mark_the_players_row() {
+        let sandbox = Sandbox::new("season-row");
+        let hq = sandbox.hq(9);
+        let mut assets = LegacyAssets::default();
+        let row = crate::legacy_ui::controls::node("Group", "row", [0.; 4], vec![]);
+        let file = "teamhq/sresults_cell.gib";
+        assets.widgets.insert(file.into(), Arc::new(row));
+        let state = shown(&hq, &data(9), Ceremony::Standings, &assets);
+        let rows = &state.cells[GRID];
+        assert_eq!(rows.len(), 16);
+        assert!(rows.iter().all(|row| !row.selected));
+    }
+
+    #[test]
+    fn the_original_words_replace_ours_when_they_are_installed() {
+        let sandbox = Sandbox::new("season-words");
+        let mut hq = sandbox.hq(9);
+        let mut season = hq.teams.records[0].season().unwrap();
+        season.opponents.fill(100);
+        hq.teams.records[0].set_season(&season).unwrap();
+        let mut data = data(9);
+        let words = |data: &NativeData| {
+            let state = shown(&hq, data, Ceremony::Standings, &LegacyAssets::default());
+            state.values["message"].clone()
+        };
+        assert!(words(&data).contains("You finished 16th"));
+        data.season_messages = SeasonMessages::find(&season_messages::tests::executable());
+        assert_eq!(words(&data), "<text font fg_mcn16>bottom</text>");
+    }
+
+    #[test]
+    fn a_won_season_shows_only_the_golden_sawblade_and_records_it_once() {
         let sandbox = Sandbox::new("season-won");
         let data = data(25);
         let mut hq = sandbox.hq(25);
         play_season(&mut hq, &data, true);
         assert_eq!(sandbox.season().place(), 1);
-        let mut event = ceremony();
-        assert_eq!(advance(&mut hq, &data, &mut event), Ok(false));
-        assert_eq!(event.ceremony, Some(Ceremony::GoldenSawblade));
-        assert_eq!(sandbox.season().prizes.len(), 9, "event trophies only");
+        let sawblade = Some(Ceremony::GoldenSawblade);
         sandbox.block("Teams/Teams.tmp");
-        assert!(advance(&mut hq, &data, &mut event).is_err());
-        assert_eq!(event.ceremony, Some(Ceremony::GoldenSawblade));
+        assert!(close(&mut hq, &data, 0, sawblade).is_err());
+        assert!(due(&hq, &data, 0));
+        assert_eq!(sandbox.season().prizes.len(), 9, "event trophies only");
         sandbox.unblock("Teams/Teams.tmp");
-        assert_eq!(advance(&mut hq, &data, &mut event), Ok(true));
+        assert_eq!(finish(&mut hq, &data), Ceremony::GoldenSawblade);
         let after = sandbox.season();
         check_new_season(&after, 25);
         assert_eq!(after.prizes.len(), 10);
         assert_eq!(after.prizes[9], GOLDEN_SAWBLADE.as_bytes());
         assert_eq!((after.seasons_played, after.best_rank), (1, 1));
-        assert_eq!(after.league(), League::SemiProfessional);
     }
 
     #[test]
     fn each_final_place_gets_its_own_message() {
         let mut season = ra2_formats::teams::Team::empty().season().unwrap();
         let mut messages = std::collections::BTreeSet::new();
-        for better in 0..=15 {
+        for better in 1..=15 {
             season.opponents = (0..15).map(|i| u32::from(i < better)).collect();
-            messages.insert(message(&season));
-            if better > 0 {
-                let place = format!("finished {}", ordinal(better + 1));
-                assert!(message(&season).contains(&place), "{place}");
-            }
+            messages.insert(message(&season, None));
+            let place = format!("finished {}", ordinal(better + 1));
+            assert!(message(&season, None).contains(&place), "{place}");
         }
-        assert_eq!(messages.len(), 16);
-        season.opponents.fill(0);
-        assert!(message(&season).contains("move up to the Semi-Professional League"));
-        season.prizes = vec![GOLDEN_SAWBLADE.into(); 2];
-        assert!(!message(&season).contains("move up"));
+        assert_eq!(messages.len(), 15);
         assert_eq!(
             [1, 2, 3, 4, 11, 12, 13, 16].map(ordinal),
             ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "16th"]
@@ -290,18 +303,17 @@ mod tests {
         assert_eq!((data.events.len(), data.opponents.len()), (25, 15));
         let assets = LegacyAssets::load(&original).unwrap();
         let mut hq = sandbox.hq(25);
-        let shown = |hq: &Headquarters, event: &Event| shown(hq, &data, event, &assets);
 
         play_season(&mut hq, &data, false);
-        let mut event = ceremony();
-        let state = shown(&hq, &event);
+        let state = shown(&hq, &data, Ceremony::Standings, &assets);
         let lost = sandbox.season().place();
         assert!(lost > 1);
-        assert!(state.values["message"].contains(&ordinal(lost)));
+        let season = hq.teams.records[0].season().unwrap();
+        let words = message(&season, data.season_messages.as_ref());
+        assert_eq!(state.values["message"], words);
         let rows = &state.cells[GRID];
         assert_eq!(rows.len(), 16);
-        assert_eq!(rows.iter().filter(|r| r.selected).count(), 1);
-        assert!(rows[lost as usize - 1].selected);
+        assert!(rows.iter().all(|row| !row.selected));
         let mut names: Vec<_> = data.opponents.iter().map(|t| t.name()).collect();
         names.push(hq.teams.records[0].name());
         let mut last = u32::MAX;
@@ -329,20 +341,15 @@ mod tests {
         assert!(frame.hits.iter().any(|h| h.name == "continue button"));
         assert!(frame.regions.contains_key("message"));
         assert!(frame.scroll_limits[GRID] > 0);
-        assert_eq!(advance(&mut hq, &data, &mut event), Ok(true));
+        assert_eq!(finish(&mut hq, &data), Ceremony::Standings);
         check_new_season(&sandbox.season(), 25);
 
         play_season(&mut hq, &data, true);
-        let mut event = ceremony();
-        let state = shown(&hq, &event);
-        assert!(state.values["message"].contains("First place"));
-        assert!(state.cells[GRID][0].selected);
-        assert_eq!(advance(&mut hq, &data, &mut event), Ok(false));
-        let state = shown(&hq, &event);
+        let state = shown(&hq, &data, Ceremony::GoldenSawblade, &assets);
         assert_eq!(state.root.as_ref().unwrap().name(), "golden saw window");
         let frame = crate::legacy_ui::layout::compose(&assets, &state, 800, 600);
         assert!(frame.hits.iter().any(|h| h.name == "continue button"));
-        assert_eq!(advance(&mut hq, &data, &mut event), Ok(true));
+        assert_eq!(finish(&mut hq, &data), Ceremony::GoldenSawblade);
 
         let season = sandbox.season();
         check_new_season(&season, 25);

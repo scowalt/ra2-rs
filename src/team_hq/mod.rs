@@ -1,5 +1,5 @@
 //! Original team-selection/HQ layouts bound to native Teams.txt and team BOT slots.
-mod data;
+pub(crate) mod data;
 pub(crate) mod event;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) mod pack;
@@ -25,7 +25,7 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
-enum Dialog {
+pub(crate) enum Dialog {
     Team(Option<usize>),
     DeleteTeam,
     Scrap,
@@ -41,17 +41,16 @@ pub struct Headquarters {
     pub teams: Teams,
     pub selected: Option<usize>,
     pub slot: usize,
-    slot_selected: bool,
-    slot_auto: bool,
-    tab: usize,
-    dialog: Option<Dialog>,
+    pub(crate) slot_selected: bool,
+    pub(crate) tab: usize,
+    pub(crate) dialog: Option<Dialog>,
     logo: String,
-    revision: u64,
+    pub(crate) revision: u64,
     catalogue: usize,
 }
 pub struct TeamHqPlugin;
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
-struct Input;
+pub(crate) struct Input;
 impl Plugin for TeamHqPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(event::EventPlugin)
@@ -166,7 +165,6 @@ fn setup(mut commands: Commands, options: Res<Options>, mut assets: ResMut<Legac
         selected,
         slot: 0,
         slot_selected: false,
-        slot_auto: false,
         tab: 0,
         dialog,
         logo: String::new(),
@@ -240,19 +238,6 @@ impl Headquarters {
     }
     fn active_event(&self, team: usize) -> Option<event::EventRun> {
         event::active_run(&self.root, team, &self.teams.records[team], self.catalogue)
-    }
-    fn pick_import_slot(&mut self) -> Result<(), String> {
-        if self.slot_selected && !self.slot_auto {
-            return Ok(());
-        }
-        self.slot_selected = false;
-        let robots = self.teams.records[self.team()?].robots();
-        self.slot = (0..6).find(|slot| !robots.contains(slot)).ok_or(
-            "All six robot slots are full. Select the robot you want to replace, then choose Import Bot again.",
-        )?;
-        self.slot_selected = true;
-        self.slot_auto = true;
-        Ok(())
     }
     fn ensure_robot_free(&self) -> Result<(), String> {
         let id = self.team()?;
@@ -388,7 +373,6 @@ impl Headquarters {
             {
                 self.slot = slot.min(5);
                 self.slot_selected = true;
-                self.slot_auto = false;
             }
             if let Some(logo) = name.strip_prefix("logo:") {
                 self.logo = logo.into();
@@ -413,7 +397,6 @@ impl Headquarters {
         {
             self.slot = slot.min(5);
             self.slot_selected = true;
-            self.slot_auto = false;
             return Ok(());
         }
         match name {
@@ -461,9 +444,7 @@ impl Headquarters {
                 if self.teams.records[id].robots().contains(&self.slot) {
                     editor::controls::load(editor, &path)?;
                 } else {
-                    let revision = editor.document.revision + 1;
-                    *editor = Editor::default();
-                    editor.document.revision = revision;
+                    editor.start_over();
                 }
                 editor.team_slot = Some((id, self.slot));
                 editor.team_root = Some(self.root.clone());
@@ -475,7 +456,6 @@ impl Headquarters {
                 nav.page = Page::Workshop;
             }
             "import button" => {
-                self.pick_import_slot()?;
                 self.ensure_robot_free()?;
                 ui.values.insert("import path".into(), String::new());
                 self.dialog = Some(Dialog::Import);
@@ -498,7 +478,7 @@ impl Headquarters {
     }
 }
 #[allow(clippy::too_many_arguments)]
-fn input(
+pub(crate) fn input(
     mut hq: ResMut<Headquarters>,
     mut events: ResMut<legacy_ui::Events>,
     mut ui: ResMut<legacy_ui::State>,
@@ -707,9 +687,10 @@ fn robot_cells(hq: &Headquarters, id: usize, assets: &mut LegacyAssets) -> Vec<C
     cells
 }
 #[allow(clippy::too_many_arguments)]
-fn sync(
+pub(crate) fn sync(
     mut hq: ResMut<Headquarters>,
     nav: Res<Navigation>,
+    settings: Res<EngineSettings>,
     mut ui: ResMut<legacy_ui::State>,
     mut assets: ResMut<LegacyAssets>,
     mut last: Local<Option<(Page, u64)>>,
@@ -724,7 +705,8 @@ fn sync(
         *last = None;
         return;
     }
-    if *last == Some((page, hq.revision)) {
+    // An option can change what a page offers.
+    if *last == Some((page, hq.revision)) && !settings.is_changed() {
         return;
     }
     if last.is_none()
@@ -793,9 +775,7 @@ fn sync(
         ui.images
             .insert("hq logo img".into(), normalize(&team.logo()));
         let panel = ["hq_robots", "hq_league", "hq_events", "hq_history"][hq.tab];
-        if let Ok(mut w) = assets.widget(&format!("teamhq/{panel}.gib")) {
-            // The original leaves this title no room for "SEMI-PROFESSIONAL LEAGUE STANDINGS".
-            legacy_ui::widgets::patch(Arc::make_mut(&mut w), "title group", "Size", "320 0 0.34 1");
+        if let Ok(w) = assets.widget(&format!("teamhq/{panel}.gib")) {
             ui.slots.insert("hq content group".into(), w);
         }
         for (i, name) in [
@@ -813,7 +793,8 @@ fn sync(
             ui.cells
                 .insert("robot grid".into(), robot_cells(&hq, id, &mut assets));
             if !hq.slot_selected {
-                ui.disabled.insert("workshop button".into());
+                ui.disabled
+                    .extend(["workshop button".into(), "import button".into()]);
             }
             if !hq.slot_selected || !team.robots().contains(&hq.slot) {
                 ui.disabled
@@ -1023,7 +1004,6 @@ mod tests {
             selected: Some(0),
             slot: 2,
             slot_selected: true,
-            slot_auto: false,
             tab: 0,
             dialog: Some(Dialog::Import),
             logo: String::new(),
@@ -1063,38 +1043,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
-    fn import_works_before_a_robot_slot_is_picked() {
-        let root = std::env::temp_dir().join(format!("ra2-hq-import-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let press = |hq: &mut Headquarters, name: &str| {
-            let settings = EngineSettings::default();
-            hq.activate(
-                name,
-                "",
-                &mut legacy_ui::State::default(),
-                &mut Editor::default(),
-                &mut Navigation {
-                    page: Page::TeamHQ,
-                    back: Page::Main,
-                },
-                &mut Draft(settings.clone()),
-                &settings,
-            )
-        };
+    fn import_waits_until_a_robot_slot_is_selected() {
         let mut teams = Teams::default();
         teams.active.push(0);
-        for slot in [0, 1, 2, 3] {
-            teams.records[0].set_robot(slot, true).unwrap();
-        }
-        write_atomic(&root.join("Teams/Teams.txt"), &teams.encode()).unwrap();
         let mut app = App::new();
         app.insert_resource(Headquarters {
-            root: root.clone(),
+            root: PathBuf::new(),
             teams,
             selected: Some(0),
             slot: 0,
             slot_selected: false,
-            slot_auto: false,
             tab: 0,
             dialog: None,
             logo: String::new(),
@@ -1105,32 +1063,49 @@ mod tests {
             page: Page::TeamHQ,
             back: Page::Main,
         })
+        .init_resource::<EngineSettings>()
         .init_resource::<legacy_ui::State>()
         .init_resource::<LegacyAssets>()
         .add_systems(Update, sync);
-        app.update();
-        let disabled = &app.world().resource::<legacy_ui::State>().disabled;
-        assert!(!disabled.contains("import button"));
-        assert!(disabled.contains("scrap button"));
-
-        let mut hq = app.world_mut().remove_resource::<Headquarters>().unwrap();
-        let bot = pack::tests::sample_bot();
-        for slot in [4, 5] {
-            assert_eq!(press(&mut hq, "import button"), Ok(()));
-            assert!(matches!(hq.dialog, Some(Dialog::Import)));
-            assert_eq!((hq.slot, hq.slot_selected), (slot, true));
-            hq.import_robot(&bot).unwrap();
-            assert_eq!(std::fs::read(robot_path(&root, 0, slot)).unwrap(), bot);
-            hq.dialog = None;
+        for selected in [false, true] {
+            let mut hq = app.world_mut().resource_mut::<Headquarters>();
+            hq.slot_selected = selected;
+            hq.revision += 1;
+            app.update();
+            let disabled = &app.world().resource::<legacy_ui::State>().disabled;
+            assert_eq!(disabled.contains("import button"), !selected);
+            assert!(disabled.contains("scrap button"), "the slot is empty");
         }
-
-        assert!(press(&mut hq, "import button").is_err_and(|e| e.contains("replace")));
-        assert!(hq.dialog.is_none() && !hq.slot_selected);
-        press(&mut hq, "robot:5").unwrap();
-        assert_eq!(press(&mut hq, "import button"), Ok(()));
-        assert!(matches!(hq.dialog, Some(Dialog::Import)));
-        assert_eq!(hq.slot, 5);
-        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn an_empty_slot_starts_a_new_robot_and_keeps_the_revealed_parts() {
+        let mut hq = event::flow::tests::Sandbox::new("empty-slot").hq(0);
+        hq.slot = 5;
+        assert!(!hq.teams.records[0].robots().contains(&5));
+        let mut editor = Editor::default();
+        editor.document.robot.name = "Razer".into();
+        editor.experimental = true;
+        let revision = editor.document.revision;
+        let settings = EngineSettings::default();
+        let mut nav = Navigation {
+            page: Page::TeamHQ,
+            back: Page::Main,
+        };
+        hq.activate(
+            "workshop button",
+            "",
+            &mut default(),
+            &mut editor,
+            &mut nav,
+            &mut Draft(settings.clone()),
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(nav.page, Page::Workshop);
+        assert_eq!(editor.team_slot, Some((0, 5)));
+        assert_eq!(editor.document.robot.name, "New Robot");
+        assert!(editor.document.revision > revision);
+        assert!(editor.experimental);
     }
     #[test]
     #[ignore = "requires the original UI and BOT assets"]
@@ -1167,7 +1142,6 @@ mod tests {
             selected: Some(0),
             slot: 0,
             slot_selected: false,
-            slot_auto: false,
             tab: 0,
             dialog: None,
             logo: String::new(),
@@ -1367,6 +1341,7 @@ mod tests {
             .insert_resource(nav)
             .insert_resource(ui)
             .insert_resource(std::mem::take(&mut assets))
+            .init_resource::<EngineSettings>()
             .add_systems(Update, sync);
         app.update();
         let state = app.world().resource::<legacy_ui::State>();

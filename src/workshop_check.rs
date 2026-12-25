@@ -433,10 +433,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
         }
         17 => {
             // Fresh unsaved document: this check never saves into native player files.
-            let revision = world.resource::<Editor>().document.revision + 1;
-            let mut editor = world.resource_mut::<Editor>();
-            *editor = Editor::default();
-            editor.document.revision = revision;
+            world.resource_mut::<Editor>().start_over();
             world.resource_mut::<Navigation>().page = Page::Workshop;
         }
         18 => {

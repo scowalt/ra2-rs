@@ -148,10 +148,8 @@ pub fn input(
             .insert(bevy::window::CursorIcon::from(icon));
         drag.text_cursor = text_cursor;
     }
-    if buttons.just_pressed(MouseButton::Left) && hit.is_none() && !state.focused.is_empty() {
-        state.focused.clear();
-        state.revision += 1;
-    }
+    // Keep the field focused until it has consumed this frame's keystrokes.
+    let mut clicked_away = buttons.just_pressed(MouseButton::Left) && hit.is_none();
     if let Some(p) = cursor {
         let delta = drag.hover_last.map(|last| p - last).unwrap_or_default();
         drag.hover_last = Some(p);
@@ -221,7 +219,7 @@ pub fn input(
                     drag.last_click = Some((hit.name.clone(), now, p));
                     state.edit.wake(now);
                 } else {
-                    state.focused.clear();
+                    clicked_away = true;
                 }
                 state.revision += 1;
             }
@@ -433,6 +431,7 @@ pub fn input(
         &mut clipboard,
         &mut drag,
         now,
+        clicked_away,
     );
 }
 
@@ -449,10 +448,11 @@ fn edit_fields(
     clipboard: &mut bevy::clipboard::Clipboard,
     drag: &mut Drag,
     now: std::time::Duration,
+    clicked_away: bool,
 ) {
     let shift_keys = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
     let mut shift = keys.any_pressed(shift_keys);
-    if keys.just_pressed(KeyCode::Tab) {
+    if !clicked_away && keys.just_pressed(KeyCode::Tab) {
         let fields: Vec<_> = output
             .hits
             .iter()
@@ -611,7 +611,7 @@ fn edit_fields(
         handled = true;
     }
     if let Some((target, read)) = &mut drag.paste {
-        if *target != name || state.focused != name {
+        if clicked_away || *target != name || state.focused != name {
             drag.paste = None;
         } else if let Some(result) = read.poll_result() {
             if let Ok(value) = result {
@@ -648,12 +648,20 @@ fn edit_fields(
     }
     if text != before {
         state.values.insert(name.clone(), text.clone());
-        events.0.push(UiEvent::Value {
-            name: name.clone(),
-            value: text,
-        });
+        // A button in this frame (Save, for example) needs the finished text.
+        events.0.insert(
+            0,
+            UiEvent::Value {
+                name: name.clone(),
+                value: text,
+            },
+        );
     }
-    if submit {
+    if clicked_away {
+        state.focused.clear();
+        state.edit = default();
+        state.revision += 1;
+    } else if submit {
         events.0.push(UiEvent::Submit(name));
     }
 }

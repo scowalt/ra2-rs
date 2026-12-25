@@ -6,11 +6,23 @@ use arena_runtime::{
     content::{ComponentTextures, FileTextures, TextureBytes, TextureSource},
     render::{self, RenderSettings, TextureCache},
 };
+use bevy_rapier3d::rapier::dynamics::SpringCoefficients;
 use ra2_formats::{
     assembly::{self, ResolvedComponent},
     components::{ComponentDefinition, normalize},
 };
 use std::{collections::BTreeSet, sync::Arc};
+/// Solver steps per tick on top of Rapier's own four.
+pub(super) const EXTRA_SOLVER_ITERATIONS: usize = 16;
+/// Rapier's default joint closes any gap within one solver step, at any speed. When a wall stops
+/// a hinged weapon and the chassis runs on, each solver step adds another push, and the wall
+/// throws the robot back faster than it came. Softer hinges give about a millimetre while driving.
+pub(super) const JOINT_SOFTNESS: SpringCoefficients<f32> = SpringCoefficients {
+    natural_frequency: 300.,
+    damping_ratio: 1.,
+};
+/// How far above its place a robot spawns, to drop onto the ground.
+pub(crate) const DROP: f32 = 0.12;
 struct Paint<'a>(&'a [u8]);
 impl TextureSource for Paint<'_> {
     fn read(&self, _: &str) -> Result<TextureBytes, String> {
@@ -63,7 +75,7 @@ pub(crate) fn robot(
     let mut placement = garage
         .placement
         .ok_or("Robot ground placement was not set")?;
-    placement.translation.y += -assembly.bounds.0.y + 0.12;
+    placement.translation.y += -assembly.bounds.0.y + DROP;
     let placement = placement.to_matrix();
     garage.origin = placement * Mat4::from_rotation_y(robot.heading);
     let rest = ra2_formats::pose::body_frames(&rig)?;
@@ -356,7 +368,7 @@ pub(crate) fn robot(
                 Velocity::zero(),
                 Sleeping::disabled(),
                 Ccd::enabled(),
-                AdditionalSolverIterations(16),
+                AdditionalSolverIterations(EXTRA_SOLVER_ITERATIONS),
                 grip,
                 Restitution::coefficient(0.03),
                 Damping {
@@ -475,6 +487,7 @@ pub(crate) fn robot(
         .local_anchor1(parent)
         .local_anchor2(child)
         .contacts_enabled(false)
+        .softness(JOINT_SOFTNESS)
         .build();
         let motor_axis = if linear {
             JointAxis::LinX

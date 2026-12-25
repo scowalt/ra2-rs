@@ -115,6 +115,10 @@ impl Sounds {
             self.pending.push(ra2_formats::components::normalize(path));
         }
     }
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> &[String] {
+        &self.pending
+    }
 }
 #[derive(Component)]
 struct Voice;
@@ -143,6 +147,7 @@ pub(crate) fn setup(
         "sounds/cmp_removal.wav".into(),
         "sounds/cmp_generic.wav".into(),
         "sounds/snapshot.wav".into(),
+        "sounds/announcers/misc_sinisterlaugh2.wav".into(),
         "sounds/chat.wav".into(),
         "sounds/spectator_joined.wav".into(),
     ]);

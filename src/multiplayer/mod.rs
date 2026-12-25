@@ -760,6 +760,7 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
     let mut physics = blake3::Hasher::new();
     physics.update(format!("{:?}", config.garage).as_bytes());
     for code in [
+        include_str!("../battle/arena.rs"),
         include_str!("../gameplay/drive.rs"),
         include_str!("../gameplay/tyres.rs"),
         include_str!("../gameplay/damage.rs"),
@@ -768,6 +769,7 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
         include_str!("../../crates/arena-core/src/health.rs"),
         include_str!("../../crates/arena-core/src/device.rs"),
         include_str!("../gameplay/devices.rs"),
+        include_str!("../../crates/arena-runtime/src/physics.rs"),
     ] {
         physics.update(code.replace("\r\n", "\n").as_bytes());
     }

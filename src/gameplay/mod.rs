@@ -3,13 +3,15 @@ pub(crate) mod camera;
 pub(crate) mod damage;
 pub(crate) mod device_effects;
 #[cfg(test)]
-mod device_tests;
+pub(crate) mod device_tests;
 pub(crate) mod devices;
 pub(crate) mod drive;
 #[cfg(test)]
 mod internal_tests;
 pub(crate) mod mass;
 pub(crate) mod numbers;
+#[cfg(test)]
+mod ram_tests;
 pub(crate) mod smart_zones;
 pub(crate) mod spawn;
 pub(crate) mod surface;

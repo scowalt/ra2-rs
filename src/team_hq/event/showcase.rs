@@ -1,10 +1,15 @@
-//! The original event_results arena with the prize, behind the event results window.
-use super::flow::Event;
+//! The original event_results arena with the prize and the player's robot, behind the event results
+//! window.
+use super::flow::{self, Event};
 use crate::{
     content::event_results,
     editor::catalog::Catalog,
     frontend::{Backdrop, Navigation, Page},
-    gameplay::spawn::read,
+    gameplay::{
+        RobotBody, RobotInstance,
+        spawn::{self, read},
+    },
+    garage::Garage,
     team_hq::Headquarters,
 };
 use arena_core::{Model, Vec3};
@@ -24,23 +29,26 @@ use ra2_formats::{
 use std::{f32::consts::TAU, path::PathBuf};
 
 const LAYER: usize = 12;
-/// Seconds the prize takes to turn once on its pedestal.
-const TURN: f32 = 16.;
 /// Illuminance of a light of intensity 1. The original clamps its lights at the texture's own
 /// colour. At this value the two lights together bring a prize's front to about that.
 const FULL_LIGHT: f32 = 1250.;
+/// Radians a second. The original's robot is a real one on its wheels and creeps round by about 45
+/// degrees in two minutes.
+const CREEP: f32 = TAU / 8. / 120.;
 
 #[derive(Component)]
 pub(super) struct ShowcaseCamera;
-/// Everything of the prize but its pedestal.
+/// Everything of the prize but its pedestal, with its origin in the middle of the prize.
 #[derive(Component)]
-pub(super) struct Turntable;
+pub(crate) struct DisplayedPrize;
 
 /// What the scene shows. A new value replaces the scene, `None` removes it.
 #[derive(Clone, Debug, PartialEq)]
 struct Display {
     prize: Option<String>,
     logo: PathBuf,
+    team: usize,
+    slot: usize,
 }
 
 #[derive(Resource)]
@@ -48,9 +56,14 @@ pub(super) struct Showcase {
     camera: Entity,
     display: Option<Display>,
     root: Option<Entity>,
+    robot: RobotInstance,
 }
 
-pub(super) fn setup(mut commands: Commands) {
+pub(super) fn setup(
+    mut commands: Commands,
+    garage: Res<Garage>,
+    config: Res<crate::config::Config>,
+) {
     let camera = commands
         .spawn((
             ShowcaseCamera,
@@ -67,11 +80,32 @@ pub(super) fn setup(mut commands: Commands) {
             Transform::default(),
         ))
         .id();
+    // Like the bench's robot, this one is only looked at.
+    let mut robot = RobotInstance::new(0, garage.context, config.garage.clone());
+    robot.layer = LAYER;
     commands.insert_resource(Showcase {
         camera,
         display: None,
         root: None,
+        robot,
     });
+}
+
+/// Real time, because virtual time stands still outside a match.
+pub(super) fn creep(
+    showcase: Res<Showcase>,
+    time: Res<Time<Real>>,
+    mut bodies: Query<&mut Transform, With<RobotBody>>,
+) {
+    let Some(stand) = showcase.robot.placement else {
+        return;
+    };
+    let turn = Quat::from_rotation_y(CREEP * time.delta_secs());
+    for &body in &showcase.robot.bodies {
+        if let Ok(mut pose) = bodies.get_mut(body) {
+            pose.rotate_around(stand.translation, turn);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -83,21 +117,17 @@ pub(super) fn update(
     hq: Res<Headquarters>,
     nav: Res<Navigation>,
     catalog: Res<Catalog>,
-    time: Res<Time<Real>>,
     mut cameras: Query<(&mut Camera, &mut Transform, &mut Projection), With<ShowcaseCamera>>,
-    mut turntables: Query<&mut Transform, (With<Turntable>, Without<ShowcaseCamera>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    let showcase = &mut *showcase;
     let Ok((mut camera, mut pose, mut projection)) = cameras.get_mut(showcase.camera) else {
         return;
     };
     // The menu camera reads the backdrop at the start of the next frame, so follow it from there.
     camera.is_active = backdrop.0;
-    for mut turntable in &mut turntables {
-        turntable.rotate_y(TAU / TURN * time.delta_secs());
-    }
     let page = if nav.page == Page::Settings {
         nav.back
     } else {
@@ -115,6 +145,8 @@ pub(super) fn update(
                 .get(event.team)
                 .map(|team| hq.root.join(team.logo()))
                 .unwrap_or_default(),
+            team: event.team,
+            slot: done.run.slot,
         });
     if showcase.display == display {
         return;
@@ -122,8 +154,9 @@ pub(super) fn update(
     if let Some(root) = showcase.root.take() {
         commands.entity(root).despawn();
     }
+    showcase.robot.clear(&mut commands);
     if let Some(display) = &display {
-        match spawn(
+        match scene(
             &mut commands,
             display,
             &catalog,
@@ -131,13 +164,28 @@ pub(super) fn update(
             &mut materials,
             &mut images,
         ) {
-            Ok((root, scene)) => {
+            Ok((root, scene, stand)) => {
                 *pose = Transform::from_translation(scene.position).with_rotation(scene.rotation);
                 *projection = Projection::Perspective(PerspectiveProjection {
                     fov: scene.fov,
                     ..default()
                 });
                 showcase.root = Some(root);
+                showcase.robot.placement = Some(stand);
+                let shown = flow::robot(&hq.root, display.team, display.slot).and_then(|robot| {
+                    spawn::robot(
+                        &mut commands,
+                        &mut showcase.robot,
+                        &robot,
+                        &catalog,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                });
+                if let Err(error) = shown {
+                    warn!("Robot in the event results: {error}");
+                }
             }
             Err(error) => warn!("Event results arena: {error}"),
         }
@@ -164,14 +212,30 @@ impl TextureSource for ArenaTextures {
     }
 }
 
-fn spawn(
+/// The marked square is the arena's only start point.
+fn stand(model: &Model) -> Result<Transform, String> {
+    let point = model
+        .attachments
+        .iter()
+        .find(|a| {
+            let kind = a.properties.get("type");
+            kind.is_some_and(|kind| kind.eq_ignore_ascii_case("startpoint"))
+        })
+        .ok_or("The event results arena has no start point")?;
+    let mut stand = Transform::from_matrix(point.transform);
+    // On the floor, which is at the height of zero.
+    stand.translation.y = -spawn::DROP;
+    Ok(stand)
+}
+
+fn scene(
     commands: &mut Commands,
     display: &Display,
     catalog: &Catalog,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
-) -> Result<(Entity, event_results::Scene), String> {
+) -> Result<(Entity, event_results::Scene, Transform), String> {
     let file = |path: &str| {
         catalog
             .index
@@ -182,6 +246,7 @@ fn spawn(
     let path = file(&scene.model)?;
     let arena = ra2_formats::ModelImporters::with_ra2()
         .decode(&std::fs::read(path).map_err(|e| e.to_string())?)?;
+    let stand = stand(&arena.model)?;
     let model = display_groups(&arena.model)?;
     let textures = ArenaTextures {
         arena: FileTextures::new(path.parent().unwrap()),
@@ -246,9 +311,11 @@ fn spawn(
             LAYER,
         );
         commands.entity(pedestal).insert(ChildOf(root));
-        commands.entity(prize).insert((Turntable, ChildOf(root)));
+        commands
+            .entity(prize)
+            .insert((DisplayedPrize, ChildOf(root)));
     }
-    Ok((root, scene))
+    Ok((root, scene, stand))
 }
 
 fn split_pedestal(model: Model) -> (Model, Model) {
@@ -295,7 +362,7 @@ fn omni(light: &OmniLight, focus: Vec3) -> (PointLight, Transform) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::{flow::Finished, run::EventRun, spec, spec::Prize};
     use super::*;
     use bevy::{
@@ -331,7 +398,10 @@ mod tests {
     }
 
     fn install(app: &mut App, root: &Path) {
-        app.init_resource::<Backdrop>()
+        let robot = RobotInstance::new(0, Entity::PLACEHOLDER, default());
+        app.insert_resource(Garage::simulation(robot))
+            .insert_resource(crate::config::Config::load(Path::new("@embedded")).unwrap())
+            .init_resource::<Backdrop>()
             .init_resource::<Event>()
             .insert_resource(catalog(root))
             .insert_resource(Headquarters {
@@ -340,7 +410,6 @@ mod tests {
                 selected: None,
                 slot: 0,
                 slot_selected: false,
-                slot_auto: false,
                 tab: 2,
                 dialog: None,
                 logo: String::new(),
@@ -352,10 +421,10 @@ mod tests {
                 back: Page::Main,
             })
             .add_systems(Startup, setup)
-            .add_systems(Update, update);
+            .add_systems(Update, (creep, update).chain());
     }
 
-    fn headless(root: &Path) -> App {
+    pub fn headless(root: &Path) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
             .init_asset::<Mesh>()
@@ -366,7 +435,7 @@ mod tests {
         app
     }
 
-    fn finish(app: &mut App, model: Option<&str>) {
+    pub fn finish(app: &mut App, model: Option<&str>) {
         let ai: Vec<_> = (0..15).map(|team| (team, 0)).collect();
         app.world_mut().resource_mut::<Event>().finished = Some(Finished {
             run: EventRun::start(0, 0, 2, 4, &ai, 7).unwrap(),
@@ -382,7 +451,7 @@ mod tests {
 
     fn prizes_on_show(app: &mut App) -> usize {
         app.world_mut()
-            .query::<&Turntable>()
+            .query::<&DisplayedPrize>()
             .iter(app.world())
             .count()
     }
@@ -447,7 +516,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed original game"]
-    fn the_scene_stays_behind_options_and_the_prize_turns() {
+    fn the_scene_stays_behind_options_and_the_prize_stands_still() {
         let mut app = headless(&crate::test_assets::game_dir());
         finish(
             &mut app,
@@ -464,10 +533,82 @@ mod tests {
         assert_eq!(app.world().resource::<Showcase>().root, root);
         let mut prizes = app
             .world_mut()
-            .query_filtered::<&Transform, With<Turntable>>();
-        let turned = prizes.single(app.world()).unwrap().rotation;
-        assert!(turned.angle_between(Quat::IDENTITY) > 0.001);
-        assert!((turned * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-4));
+            .query_filtered::<&Transform, With<DisplayedPrize>>();
+        let prize = prizes.single(app.world()).unwrap();
+        assert_eq!(prize.rotation, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn the_robot_stands_on_the_floor_at_the_start_point_and_faces_as_the_point_does() {
+        let mut model = Model::default();
+        assert!(stand(&model).is_err());
+        let facing = Quat::from_rotation_y(2.8);
+        model.attachments.push(arena_core::Attachment {
+            name: "Point01".into(),
+            transform: Mat4::from_rotation_translation(facing, Vec3::new(-1.7, 1.9, 2.3)),
+            properties: [("type".into(), "startpoint".into())].into(),
+        });
+        let stand = stand(&model).unwrap();
+        let floor = Vec3::new(-1.7, -spawn::DROP, 2.3);
+        assert!(stand.translation.abs_diff_eq(floor, 1e-6));
+        assert!(stand.rotation.angle_between(facing) < 1e-3);
+    }
+
+    #[test]
+    fn the_robot_creeps_round_its_place_and_the_prize_does_not() {
+        let mut app = headless(Path::new("/nonexistent"));
+        let stand = Transform::from_xyz(-2., 0., 3.);
+        let body = app
+            .world_mut()
+            .spawn((RobotBody, Transform::from_xyz(-1., 0.5, 3.)))
+            .id();
+        let prize = app
+            .world_mut()
+            .spawn((DisplayedPrize, Transform::default()))
+            .id();
+        let mut showcase = app.world_mut().resource_mut::<Showcase>();
+        showcase.robot.placement = Some(stand);
+        showcase.robot.bodies.push(body);
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.update();
+        }
+        let pose = |entity| *app.world().get::<Transform>(entity).unwrap();
+        let (pose, prize) = (pose(body), pose(prize));
+        let angle = pose.rotation.to_axis_angle();
+        assert!(
+            angle.1 > 1e-4 && angle.0.abs_diff_eq(Vec3::Y, 1e-3),
+            "{angle:?}"
+        );
+        let arm = pose.translation - stand.translation;
+        assert!((arm.xz().length() - 1.).abs() < 1e-3 && arm.y == 0.5);
+        assert!(arm.z < 0., "counterclockwise from above");
+        assert_eq!(prize, Transform::default());
+    }
+
+    #[test]
+    #[ignore = "requires installed original game"]
+    fn the_original_robot_stands_whole_in_the_marked_square_until_the_window_closes() {
+        let root = crate::test_assets::game_dir();
+        let mut app = headless(&root);
+        let mut ui = crate::legacy_ui::assets::LegacyAssets::default();
+        app.insert_resource(Catalog::load(&root, &mut ui).unwrap());
+        app.update();
+        let before = app.world().entities().count_spawned();
+        finish(&mut app, None);
+        app.update();
+        let showcase = app.world().resource::<Showcase>();
+        let robot = &showcase.robot;
+        let parts = robot.document.as_ref().unwrap().components.len();
+        assert!(!robot.bodies.is_empty() && parts > 3);
+        assert!(robot.damage.health.parts.iter().all(|p| p.fraction() == 1.));
+        let hull = app.world().get::<Transform>(robot.bodies[0]).unwrap();
+        let square = Vec3::new(-1.72, hull.translation.y, 2.28);
+        assert!(hull.translation.distance(square) < 0.6, "{hull:?}");
+        assert!((0. ..1.).contains(&hull.translation.y));
+        app.world_mut().resource_mut::<Event>().finished = None;
+        app.update();
+        assert_eq!(app.world().entities().count_spawned(), before);
     }
 
     #[derive(Resource, Default)]
@@ -549,7 +690,7 @@ mod tests {
     fn turn(app: &mut App, angle: f32) {
         let mut prizes = app
             .world_mut()
-            .query_filtered::<&mut Transform, With<Turntable>>();
+            .query_filtered::<&mut Transform, With<DisplayedPrize>>();
         for mut prize in prizes.iter_mut(app.world_mut()) {
             prize.rotation = Quat::from_rotation_y(angle);
         }

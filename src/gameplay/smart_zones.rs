@@ -1,6 +1,6 @@
 //! SmartZones: an opponent inside the zone's volume holds down the controls that
-//! the zone is connected to. The original AI scripts did this for computer
-//! players only; here it belongs to the robot, whoever drives it.
+//! the zone is connected to. As in the original, where only the AI scripts read the
+//! zones, this works for robots that the computer drives.
 use super::*;
 use crate::editor::catalog::Catalog;
 use arena_core::{robot::RobotAssembly, smart_zone};
@@ -54,7 +54,7 @@ pub(crate) fn build(
     }
     zones
 }
-fn pose(t: &Transform) -> Pose {
+pub(crate) fn pose(t: &Transform) -> Pose {
     Pose::from_parts(t.translation, t.rotation)
 }
 /// One zone in the world. Its box rejects most shapes before the exact test.
@@ -72,7 +72,7 @@ impl<'a> Probe<'a> {
             bounds: hull.raw.compute_aabb(&pose),
         }
     }
-    fn touches(&self, collider: &Collider, at: Pose) -> bool {
+    pub fn touches(&self, collider: &Collider, at: Pose) -> bool {
         use parry::bounding_volume::BoundingVolume;
         self.bounds.intersects(&collider.raw.compute_aabb(&at))
             && parry::query::intersection_test(
@@ -107,74 +107,95 @@ impl<'a> Probe<'a> {
             })
     }
 }
+/// For each zone of the robot, whether `inside` finds somebody in it. Only a working zone on a
+/// robot that can act notices anything.
+pub(crate) fn occupied(
+    robot: &RobotInstance,
+    poses: &Query<&Transform, With<RobotBody>>,
+    inside: impl Fn(&Probe) -> bool,
+) -> Vec<bool> {
+    robot
+        .zones
+        .iter()
+        .map(|zone| {
+            robot.running
+                && robot.controllable()
+                && robot.damage.health.operational(zone.component)
+                && robot
+                    .bodies
+                    .get(zone.body)
+                    .and_then(|e| poses.get(*e).ok())
+                    .is_some_and(|body| inside(&Probe::new(&zone.hull, body)))
+        })
+        .collect()
+}
+pub(crate) fn opponent_inside(
+    battle: &crate::battle::Session,
+    robot: &RobotInstance,
+    probe: &Probe,
+    poses: &Query<&Transform, With<RobotBody>>,
+) -> bool {
+    let side = |id: u32| battle.mode.side(id as usize - 1);
+    battle.robots.iter().any(|other| {
+        other.running
+            && other.id != robot.id
+            && side(other.id) != side(robot.id)
+            && probe.touches_robot(other, poses)
+    })
+}
+/// Holds down the controls of the occupied zones and lets go of the others.
+pub(crate) fn hold(robot: &mut RobotInstance, occupied: &[bool]) {
+    if robot.zones.is_empty() {
+        return;
+    }
+    robot.automatic.clear();
+    for (zone, &occupied) in robot.zones.iter_mut().zip(occupied) {
+        zone.occupied = occupied;
+        if occupied {
+            robot
+                .automatic
+                .resize(zone.presses.len(), Command::default());
+            for (total, press) in robot.automatic.iter_mut().zip(&zone.presses) {
+                *total = total.merge(*press);
+            }
+        }
+    }
+}
 /// Runs after every source of player and AI commands and before the actuators.
 /// The result is rebuilt each step, so a control never stays pressed.
-#[allow(clippy::type_complexity)]
 pub(crate) fn update(
-    mut host: ResMut<crate::garage::Garage>,
+    mut garage: ResMut<crate::garage::Garage>,
     mut battle: Option<ResMut<crate::battle::Session>>,
+    net: Option<Res<crate::multiplayer::Multiplayer>>,
     poses: Query<&Transform, With<RobotBody>>,
-    loose: Query<(&Transform, &Collider, &RigidBody, &RapierContextEntityLink), Without<RobotBody>>,
 ) {
     // A client shows what the host replicates; only the host decides.
     if battle.as_ref().is_some_and(|s| s.network && !s.authority) {
         return;
     }
-    let mode = battle.as_ref().map(|s| s.mode);
-    let occupied: Vec<Vec<bool>> = instances(&host, battle.as_deref())
-        .enumerate()
-        .map(|(index, robot)| {
-            let test_robot = index == 0;
-            robot
-                .zones
-                .iter()
-                .map(|zone| {
-                    if !robot.running
-                        || !robot.controllable()
-                        || !robot.damage.health.operational(zone.component)
-                    {
-                        return false;
-                    }
-                    let Some(body) = robot.bodies.get(zone.body).and_then(|e| poses.get(*e).ok())
-                    else {
-                        return false;
-                    };
-                    let probe = Probe::new(&zone.hull, body);
-                    let side = |id: u32| mode.map_or(id as usize, |m| m.side(id as usize - 1));
-                    if test_robot {
-                        // Nobody else is here. Loose obstacles stand in for opponents.
-                        return loose.iter().any(|(at, collider, kind, context)| {
-                            context.0 == robot.context
-                                && *kind == RigidBody::Dynamic
-                                && probe.touches(collider, pose(at))
-                        });
-                    }
-                    battle.iter().flat_map(|s| s.robots.iter()).any(|other| {
-                        other.running
-                            && other.id != robot.id
-                            && side(other.id) != side(robot.id)
-                            && probe.touches_robot(other, &poses)
-                    })
+    let nobody = |robot: &RobotInstance| vec![false; robot.zones.len()];
+    // A person drives in Test Robot.
+    let quiet = nobody(&garage);
+    hold(&mut garage, &quiet);
+    let Some(battle) = &mut battle else {
+        return;
+    };
+    let net = net.as_deref().filter(|_| battle.network);
+    let seen: Vec<_> = battle
+        .robots
+        .iter()
+        .map(|robot| {
+            if crate::battle::computer_drives(net, robot.id) {
+                occupied(robot, &poses, |probe| {
+                    opponent_inside(battle, robot, probe, &poses)
                 })
-                .collect()
+            } else {
+                nobody(robot)
+            }
         })
         .collect();
-    for (robot, occupied) in instances_mut(&mut host, battle.as_deref_mut()).zip(occupied) {
-        if robot.zones.is_empty() {
-            continue;
-        }
-        robot.automatic.clear();
-        for (zone, occupied) in robot.zones.iter_mut().zip(occupied) {
-            zone.occupied = occupied;
-            if occupied {
-                robot
-                    .automatic
-                    .resize(zone.presses.len(), Command::default());
-                for (total, press) in robot.automatic.iter_mut().zip(&zone.presses) {
-                    *total = total.merge(*press);
-                }
-            }
-        }
+    for (robot, seen) in battle.robots.iter_mut().zip(seen) {
+        hold(robot, &seen);
     }
 }
 #[cfg(test)]

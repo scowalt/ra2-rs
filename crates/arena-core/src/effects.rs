@@ -1,11 +1,13 @@
 //! What an impact looks like. The host reports each accepted impact once as a [`Strike`];
 //! every machine turns the same strike into the same sparks, shrapnel and chassis mark.
 //! Nothing here changes HP, scoring or physics.
-use crate::{Vec3, commentary::HEAVY_HIT, health::ContactMaterial};
+use crate::{Vec3, health::ContactMaterial};
 use serde::{Deserialize, Serialize};
 
 /// Below this HP a hit leaves no chassis mark, as it leaves no dent.
 pub const MARK_HP: f32 = 1.;
+/// Applied HP of one hit that earns the critical-hit sound and the larger effects.
+pub const HEAVY_HIT: f32 = 35.;
 /// Strikes one robot can queue, or one network message can carry, before the oldest are dropped.
 pub const MAX_STRIKES: usize = 64;
 

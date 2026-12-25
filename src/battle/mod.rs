@@ -8,11 +8,9 @@ pub(crate) mod ai_tests;
 mod announcer;
 pub(crate) mod arena;
 mod audio;
-mod blackout;
+pub(crate) mod blackout;
 mod camera;
-#[cfg(test)]
-mod commentary_tests;
-mod hazards;
+pub(crate) mod hazards;
 mod immobility;
 pub(crate) mod immobility_marker;
 pub(crate) mod ui;
@@ -22,15 +20,14 @@ use crate::{
     gameplay::{RobotBody, RobotInstance},
     legacy_ui,
 };
+pub(crate) use ai::computer_drives;
 pub(crate) use announcer::{Announcer, Scene};
-use arena_core::{
-    commentary::{self, Moment},
-    match_rules::Mode,
-};
+use arena_core::match_rules::Mode;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};
 use bevy_rapier3d::prelude::*;
+pub(crate) use blackout::Darkness;
 pub(crate) const LAYER: usize = 10;
-const COUNTDOWN: f32 = 3.;
+pub(crate) const COUNTDOWN: f32 = 3.;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
     Setup,
@@ -38,13 +35,6 @@ pub(crate) enum Phase {
     Countdown(f32),
     Playing,
     Finished(Option<usize>),
-}
-/// The announcer's view of the running match.
-#[derive(Default)]
-pub(crate) struct Commentary {
-    pub commentator: commentary::Commentator,
-    postures: [commentary::Posture; 4],
-    parts_lost: [usize; 4],
 }
 #[derive(Resource)]
 pub(crate) struct Session {
@@ -84,6 +74,8 @@ pub(crate) struct Session {
     pub camera: Entity,
     pub environment: Vec<Entity>,
     pub hazards_runtime: Vec<arena::Trap>,
+    /// The traps that hurt or caught a robot in the last step, once for each time.
+    pub trap_strikes: Vec<hazards::Kind>,
     pub error: Option<String>,
     pub start: bool,
     pub after_match: Page,
@@ -96,7 +88,6 @@ pub(crate) struct Session {
     pub announcement: u64,
     pub sound_events: Vec<(String, Vec3)>,
     pub impacts: Vec<(u32, usize, f32, Vec3)>,
-    pub commentary: Commentary,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -120,7 +111,7 @@ impl Default for Session {
             winners: [false; 4],
             selected: [None; 4],
             wear: default(),
-            minutes: 5,
+            minutes: 3,
             weight: None,
             hazards: true,
             tab: 0,
@@ -129,11 +120,12 @@ impl Default for Session {
             picker_team: String::new(),
             picker_bot: None,
             phase: Phase::Setup,
-            remaining: 300.,
+            remaining: 180.,
             context: Entity::PLACEHOLDER,
             camera: Entity::PLACEHOLDER,
             environment: vec![],
             hazards_runtime: vec![],
+            trap_strikes: vec![],
             error: None,
             start: false,
             after_match: Page::Exhibition,
@@ -146,7 +138,6 @@ impl Default for Session {
             announcement: 0,
             sound_events: vec![],
             impacts: vec![],
-            commentary: default(),
         }
     }
 }
@@ -175,7 +166,8 @@ impl Session {
             .wrapping_add(1);
         self.say(options[(self.announcement >> 32) as usize % options.len()]);
     }
-    fn say(&mut self, name: &str) {
+    /// Has the announcer say a recording. Guests hear it too, like every sound of the match.
+    pub(crate) fn say(&mut self, name: &str) {
         self.sound_events
             .push((format!("Sounds/announcers/{name}.wav"), Vec3::ZERO));
     }
@@ -207,6 +199,29 @@ impl Session {
             if self.selected[slot].is_none() && !self.library.is_empty() {
                 self.selected[slot] = Some(slot.min(self.library.len() - 1));
             }
+        }
+    }
+    /// Ends the match with its winners and sends the announcer off.
+    fn finish(&mut self, winners: [bool; 4]) {
+        self.winners = winners;
+        self.phase = Phase::Finished(winners.iter().position(|w| *w));
+        for r in &mut self.robots {
+            r.running = false;
+        }
+        for trap in &mut self.hazards_runtime {
+            trap.active = false;
+        }
+        self.announce("End");
+        self.revision += 1;
+    }
+    /// End Match and Quit give an event match away: whatever the player scored, the opponent with
+    /// the most points wins (original 0x418770).
+    pub(crate) fn concede(&mut self) {
+        let opponent = (1..self.mode.slots())
+            .filter(|&slot| self.robot(slot).is_some() && !self.eliminated[slot])
+            .max_by(|&a, &b| self.score[a].total_cmp(&self.score[b]));
+        if let Some(opponent) = opponent {
+            self.finish(std::array::from_fn(|slot| slot == opponent));
         }
     }
     /// The slot the match camera follows.
@@ -283,7 +298,13 @@ impl Plugin for BattlePlugin {
                 Startup,
                 blackout::setup.after(crate::frontend::FrontendSetup),
             )
-            .add_systems(Update, blackout::update.after(lifecycle))
+            .init_resource::<Darkness>()
+            .add_systems(
+                Update,
+                (blackout::measure, blackout::paint)
+                    .chain()
+                    .after(lifecycle),
+            )
             .add_systems(Update, hazards::animate.after(lifecycle))
             .add_systems(
                 Update,
@@ -305,7 +326,7 @@ pub(crate) fn setup(
     session.context = commands
         .spawn((
             MatchContext,
-            RapierContextSimulation::default(),
+            arena_runtime::physics::simulation(),
             RapierConfiguration {
                 physics_pipeline_active: false,
                 ..RapierConfiguration::new(1.)
@@ -443,7 +464,7 @@ pub(crate) fn clear(session: &mut Session, commands: &mut Commands) {
     session.winners = [false; 4];
     session.impacts.clear();
     session.sound_events.clear();
-    session.commentary = default();
+    session.trap_strikes.clear();
     session.phase = Phase::Setup;
     session.presentation = default();
     session.intro_cue = 0;
@@ -551,7 +572,6 @@ pub(crate) fn lifecycle(
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos() as u64;
-                s.commentary.commentator = commentary::Commentator::new(s.announcement);
                 let players =
                     std::array::from_fn(|slot| s.robots.iter().any(|r| r.id as usize == slot + 1));
                 s.presentation =
@@ -672,21 +692,15 @@ pub(crate) fn step(
             s.revision += 1;
         }
         Phase::Playing => {
-            let before = s.remaining;
             s.remaining = (s.remaining - crate::STEP as f32).max(0.);
-            if before > commentary::LOW_TIME && s.remaining <= commentary::LOW_TIME {
-                s.commentary.commentator.notice(Moment::LowTime);
-            }
             let mut scored = Vec::new();
             let mut effects = Vec::new();
-            let mut heavy_hit = false;
             for robot in &mut s.robots {
                 for (other, part, amount, point) in std::mem::take(&mut robot.damage.impacts) {
                     if let Ok(owner) = owners.get(other)
                         && owner.0 != robot.id
                         && owner.0 > 0
                     {
-                        heavy_hit |= amount >= commentary::HEAVY_HIT;
                         scored.push((
                             owner.0 as usize - 1,
                             arena_core::match_rules::damage_points(amount),
@@ -706,60 +720,43 @@ pub(crate) fn step(
                 }
             }
             s.impacts.extend(effects);
-            if heavy_hit {
-                s.commentary.commentator.notice(Moment::HeavyHit);
-            }
             let mut active = [false; 4];
             let mut eliminated = s.eliminated;
-            let mode = s.mode;
             let mut countdown = [0; 4];
+            let mut expired = [false; 4];
             let s = &mut *s;
             let ringout_y = s.arena_state.ringout_y;
-            for r in &mut s.robots {
+            for r in &s.robots {
                 let slot = r.id as usize - 1;
                 active[slot] = true;
                 let pose = r.bodies.first().and_then(|e| poses.get(*e).ok());
                 let ringout = pose.is_none_or(|p| p.translation.y < ringout_y);
                 let dead = pose.is_none_or(|p| defeated(r, p.translation));
-                // Tabletop's objective is falling off; a disabled robot can still be pushed off.
-                eliminated[slot] |= ringout || (mode != Mode::TableTop && dead);
-                if mode != Mode::TableTop
-                    && !eliminated[slot]
+                eliminated[slot] |= ringout || dead;
+                if !eliminated[slot]
                     && let Some(p) = pose
                 {
-                    (countdown[slot], eliminated[slot]) =
+                    (countdown[slot], expired[slot]) =
                         s.immobility[slot].advance(p.translation.xz());
-                    s.counted_out[slot] = eliminated[slot];
                 }
-                if eliminated[slot] || dead {
+            }
+            // The original checks for a winner between count-outs, even on the same tick.
+            for (slot, due) in expired.into_iter().enumerate() {
+                if !due {
+                    continue;
+                }
+                if arena_core::match_rules::resolve(s.mode, active, eliminated, s.score, false)
+                    .is_some()
+                {
+                    break;
+                }
+                eliminated[slot] = true;
+                s.counted_out[slot] = true;
+            }
+            for r in &mut s.robots {
+                if eliminated[r.id as usize - 1] {
                     r.running = false;
                 }
-                let Commentary {
-                    commentator,
-                    postures,
-                    parts_lost,
-                } = &mut s.commentary;
-                if eliminated[slot] && !s.eliminated[slot] {
-                    if ringout {
-                        commentator.notice(Moment::FellOut);
-                    } else if !s.counted_out[slot] {
-                        commentator.notice(Moment::KnockedOut);
-                    }
-                }
-                if countdown[slot] > 0 && s.immobility_countdown[slot] == 0 {
-                    commentator.notice(Moment::Immobilized);
-                }
-                if let Some(p) = pose
-                    && postures[slot].flipped(p.up().y, crate::STEP as f32)
-                    && !eliminated[slot]
-                {
-                    commentator.notice(Moment::Flipped);
-                }
-                let lost = r.damage.detached_roots.len();
-                if lost > parts_lost[slot] && !eliminated[slot] {
-                    commentator.notice(Moment::PartLost);
-                }
-                parts_lost[slot] = lost;
             }
             if countdown
                 .iter()
@@ -806,21 +803,8 @@ pub(crate) fn step(
                 s.score,
                 s.remaining <= 0.,
             ) {
-                s.winners = winners;
-                s.phase = Phase::Finished(winners.iter().position(|w| *w));
-                for r in &mut s.robots {
-                    r.running = false;
-                }
-                for trap in &mut s.hazards_runtime {
-                    trap.active = false;
-                }
+                s.finish(winners);
                 nav.page = Page::Results;
-                s.announce("End");
-                if let Some(line) = s.commentary.commentator.last_word() {
-                    s.say(line);
-                }
-            } else if let Some(line) = s.commentary.commentator.advance(crate::STEP as f32) {
-                s.say(line);
             }
             s.revision += 1;
         }
