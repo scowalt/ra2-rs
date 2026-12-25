@@ -541,18 +541,52 @@ mod tests {
         }
     }
 
-    /// A platform of 4 by 4 m, 0.3 m high.
-    fn platform() -> Collider {
-        let corners = [(-2., -2.), (2., -2.), (2., 2.), (-2., 2.)];
-        let vertices: Vec<_> = [0.3, 0.]
-            .iter()
-            .flat_map(|&y| corners.map(|(x, z)| Vec3::new(x, y, z)))
-            .collect();
-        let mut faces = vec![[0, 2, 1], [0, 3, 2]];
-        for (i, j) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
-            faces.extend([[i, j, j + 4], [i, j + 4, i + 4]]);
+    #[test]
+    fn a_low_part_slides_over_a_table_and_off_its_edge() {
+        let table = platform(3., 0.);
+        let blade = Collider::cuboid(0.5, 0.02, 0.3);
+        // A line catches only if a step of the simulation ends just before it.
+        for i in 0..768_u16 {
+            let (first, step) = (i % 2 == 0, f32::from(i / 2));
+            let heading = Quat::from_rotation_y((step * 15.).to_radians());
+            let nose_down = heading * Quat::from_rotation_x(-0.5_f32.to_radians());
+            let start = Vec3::new((step * 0.61) % 1.6 - 0.8, 0.023, (step * 0.37) % 1. + 1.);
+            let velocity = heading * Vec3::NEG_Z * 8.;
+            let (mut world, body) = world(
+                &table,
+                &blade,
+                RigidBodyBuilder::dynamic()
+                    .translation(heading * start)
+                    .rotation(nose_down.to_scaled_axis())
+                    .linvel(velocity)
+                    .lock_rotations(),
+                first,
+            );
+            let mut change = 0_f32;
+            for _ in 0..60 {
+                world.step();
+                change = change.max((world.bodies[body].linvel() - velocity).xz().length());
+            }
+            assert!(
+                change < 0.1,
+                "slide {i}, robot first {first}: lost {change:.2} m/s"
+            );
         }
-        scenery(&vertices, &faces, &Transform::IDENTITY, &[Vec3::Y]).unwrap()
+    }
+
+    /// A square platform, 0.3 m high, that reaches `half` metres from the middle. One side has a
+    /// corner halfway, so that a line in the top runs nearly along the edge of its triangle.
+    fn platform(half: f32, top: f32) -> Collider {
+        let rim = [(-1., -1.), (1., -1.), (1., 0.), (1., 1.), (-1., 1.)];
+        let vertices: Vec<_> = [top, top - 0.3]
+            .iter()
+            .flat_map(|&y| rim.map(|(x, z)| Vec3::new(x * half, y, z * half)))
+            .collect();
+        let mut faces = vec![[0, 2, 1], [0, 3, 2], [0, 4, 3]];
+        for (i, j) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)] {
+            faces.extend([[i, j, j + 5], [i, j + 5, i + 5]]);
+        }
+        scenery(&vertices, &faces, &Transform::IDENTITY, &[Vec3::Y * top]).unwrap()
     }
 
     #[test]
@@ -569,7 +603,7 @@ mod tests {
         .unwrap();
         for step in 0..20_u8 {
             let (mut world, body) = world(
-                &platform(),
+                &platform(2., 0.3),
                 &hull,
                 RigidBodyBuilder::dynamic()
                     .translation(Vec3::new(-2.6 - f32::from(step) * 0.004, 0., 0.3))
@@ -602,7 +636,7 @@ mod tests {
             Vec3::new(0., 0.4, 0.),
         ];
         let hull = Collider::convex_hull(&corners).unwrap();
-        let platform = platform();
+        let platform = platform(2., 0.3);
         for i in 0..800_u16 {
             let (first, i) = (i % 2 == 0, f32::from(i / 2));
             let turn = Quat::from_rotation_y(i * 0.7)
