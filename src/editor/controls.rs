@@ -982,12 +982,17 @@ fn activate(
             editor.mode = Mode::Chassis;
         }
         "snap checkbox" => editor.snap = !editor.snap,
-        "power button" => editor.category = "power".into(),
-        "extenders button" => editor.category = "extenders".into(),
-        "mechanics button" => editor.category = "mechanics".into(),
-        "mobility button" => editor.category = "mobility".into(),
-        "weapons button" => editor.category = "weapons".into(),
-        "extras button" => editor.category = "extras".into(),
+        "power button" | "extenders button" | "mechanics button" | "mobility button"
+        | "weapons button" | "extras button" => {
+            editor.category = name.trim_end_matches(" button").into();
+            ui.scroll.remove("components grid");
+            if let Some(first) = catalog
+                .browse(&editor.category, editor.experimental)
+                .first()
+            {
+                select_component(editor, catalog, &first.key, false);
+            }
+        }
         "attach button" => {
             editor.moving = None;
             if editor.document.robot.chassis.model.is_none() {
@@ -2597,8 +2602,7 @@ mod slot_tests {
         }
         assert_eq!(bindings(&editor), saved);
     }
-    #[test]
-    fn the_cheat_name_reveals_experimental_parts_for_the_session() {
+    fn mechanics_catalog() -> Catalog {
         use super::super::catalog::ComponentAsset;
         let asset = |(hidden, sort): (&str, &str)| ComponentAsset {
             key: format!("components/part{hidden}.txt"),
@@ -2610,12 +2614,56 @@ mod slot_tests {
             source: Default::default(),
             preview: String::new(),
         };
-        let catalog = Catalog {
+        Catalog {
             components: [("", "1"), ("0", "2"), ("1", ""), ("2", "")]
                 .map(|part| (asset(part).key.clone(), asset(part)))
                 .into(),
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn opening_a_category_selects_the_first_visible_part() {
+        let mut app = workshop();
+        app.insert_resource(mechanics_catalog());
+        for (experimental, first) in [
+            (false, "components/part.txt"),
+            (true, "components/part2.txt"),
+        ] {
+            let world = app.world_mut();
+            let mut editor = world.resource_mut::<Editor>();
+            editor.mode = Mode::Components;
+            editor.experimental = experimental;
+            editor.category = "power".into();
+            editor.selected = Some(1);
+            world
+                .resource_mut::<legacy_ui::State>()
+                .scroll
+                .insert("components grid".into(), 5);
+            world.resource_mut::<Events>().0.push(UiEvent::Activate {
+                name: "mechanics button".into(),
+                owner: String::new(),
+                point: Vec2::ZERO,
+                double: false,
+            });
+            app.update();
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(editor.category, "mechanics");
+            assert_eq!(editor.component, first);
+            assert!(editor.catalog_selection);
+            assert!(editor.selected.is_none());
+            assert!(
+                !app.world()
+                    .resource::<legacy_ui::State>()
+                    .scroll
+                    .contains_key("components grid")
+            );
+        }
+    }
+
+    #[test]
+    fn the_cheat_name_reveals_experimental_parts_for_the_session() {
+        let catalog = mechanics_catalog();
         let offered = |editor: &Editor| catalog.browse("mechanics", editor.experimental).len();
         let mut editor = Editor::default();
         assert_eq!(offered(&editor), 2);
