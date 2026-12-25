@@ -303,7 +303,7 @@ impl Tactics {
             (Tactic::Idle, [0.0, 0.0])
         };
 
-        let mut hold = on_hill;
+        let mut unstuck = false;
         if let Some(hill) = objective {
             let center = scale(add(hill.min, hill.max), 0.5);
             let to_center = sub(center, me.position);
@@ -319,7 +319,7 @@ impl Tactics {
                 destination = None;
                 desired = scale(unit(me.forward), if back { -1.0 } else { 1.0 });
                 tactic = Tactic::Recover;
-                hold = false;
+                unstuck = true;
             } else if target.is_none() && self.recovery_time <= 0.0 {
                 if length(to_center) > 2.0 {
                     // Like the original's Reign tactic: the edge is not far enough in.
@@ -350,7 +350,14 @@ impl Tactics {
         let direction = if destination.is_some() || tactic == Tactic::Face {
             desired
         } else {
-            steer(world, desired, objective.filter(|_| hold))
+            let hold = objective.filter(|_| on_hill && !unstuck);
+            let way = steer(world, desired, hold);
+            // Where walls leave no way, trying still beats being counted out.
+            if unstuck && length(way) == 0.0 {
+                desired
+            } else {
+                way
+            }
         };
         // A robot that turns on the spot is not stuck.
         self.last_direction = if tactic == Tactic::Face {
@@ -837,6 +844,18 @@ mod tests {
         let d = Tactics::new(0).decide(&w, 0.125);
         assert_eq!((d.target, d.destination), (Some(1), None));
         assert!(d.direction[0] < -0.99);
+        // Neither do walls all around it.
+        let wall = |min, max| Rect { min, max };
+        let walls = [
+            wall([-3.0, 1.0], [3.0, 1.2]),
+            wall([-3.0, -1.2], [3.0, -1.0]),
+            wall([1.0, -3.0], [1.2, 3.0]),
+            wall([-1.2, -3.0], [-1.0, 3.0]),
+        ];
+        w.me.position = [0.0, 0.0];
+        w.obstacles = &walls;
+        assert_eq!(steer(&w, [-1.0, 0.0], None), [0.0, 0.0]);
+        assert!(Tactics::new(0).decide(&w, 0.125).direction[0] < -0.99);
     }
     #[test]
     fn hill_is_held_near_its_middle_not_at_its_edge() {
