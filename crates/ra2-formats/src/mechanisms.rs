@@ -85,6 +85,12 @@ fn device(
     })
 }
 
+/// Whether a body of a component weighs anything in a match. The original counts every body in
+/// the Workshop, but drops the ground sensor of a wheel and a SmartZone in the arena.
+pub fn weighs(class: &str, body: &Body) -> bool {
+    !(body.disabled && matches!(class, "Wheel" | "SmartZone"))
+}
+
 pub fn build(
     robot: &RobotDefinition,
     assembly: &RobotAssembly,
@@ -347,7 +353,7 @@ pub fn build(
                     map.insert(key(name), group);
                 }
             }
-            if i > 0 && !body.disabled {
+            if i > 0 && weighs(&robot.components[i].class, body) {
                 rig.bodies[group].mass += body.mass;
             }
         }

@@ -390,17 +390,6 @@ impl Surface {
         &mut self,
         hardware: impl IntoIterator<Item = KeyCode>,
     ) -> Vec<(KeyCode, bool)> {
-        let reverse = match &self.stick.map {
-            Some(map) if self.visible && !self.edit => map.reversed_arrows,
-            _ => default(),
-        };
-        let hardware = hardware.into_iter().map(|key| match key {
-            KeyCode::ArrowUp if reverse.drive => KeyCode::ArrowDown,
-            KeyCode::ArrowDown if reverse.drive => KeyCode::ArrowUp,
-            KeyCode::ArrowLeft if reverse.turn => KeyCode::ArrowRight,
-            KeyCode::ArrowRight if reverse.turn => KeyCode::ArrowLeft,
-            _ => key,
-        });
         let wanted: BTreeSet<KeyCode> = self
             .specs
             .iter()
@@ -1036,78 +1025,14 @@ fn left_thumb_drives_while_right_thumb_fires() {
     assert_eq!(surface.begin(3, [1090., 650.]), Owner::Mouse);
 }
 
-#[cfg(all(test, not(target_os = "android")))]
-#[test]
-#[ignore = "requires RA2_COMMUNITY_BOT with reversed forward/back arrow bindings"]
-fn hardware_arrows_follow_drive_direction() {
-    use crate::garage::{Garage, tests::native_garage};
-    let path = std::env::var("RA2_COMMUNITY_BOT").expect("path to reversed-arrow robot");
-    let (mut app, robot) = native_garage(&path);
-    app.update();
-    let garage = app.world().resource::<Garage>();
-    let map = super::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
-    let mut rewired = robot.clone();
-    for binding in &mut rewired.bindings {
-        binding.action = match binding.action.as_str() {
-            "Spin Clockwise" => "Spin Counter-clockwise".into(),
-            "Spin Counter-clockwise" => "Spin Clockwise".into(),
-            _ => continue,
+#[cfg(test)]
+impl Surface {
+    pub(crate) fn driving(map: super::DriveMap) -> Self {
+        let mut surface = Self {
+            visible: true,
+            ..default()
         };
+        surface.stick.map = Some(map);
+        surface
     }
-    assert_ne!(signature(&robot), signature(&rewired));
-    let updated = super::DriveMap::new(&rewired, garage.rig.as_ref().unwrap()).unwrap();
-    assert_eq!(updated.reversed_arrows, default());
-    let mut surface = Surface {
-        visible: true,
-        ..default()
-    };
-    surface.stick.map = Some(map);
-    use KeyCode::*;
-    assert_eq!(surface.key_changes([ArrowUp]), [(ArrowDown, true)]);
-    assert_eq!(
-        surface.key_changes([ArrowDown]),
-        [(ArrowDown, false), (ArrowUp, true)]
-    );
-    assert_eq!(surface.key_changes([]), [(ArrowUp, false)]);
-    assert_eq!(surface.key_changes([ArrowLeft]), [(ArrowRight, true)]);
-    assert_eq!(
-        surface.key_changes([ArrowRight]),
-        [(ArrowRight, false), (ArrowLeft, true)]
-    );
-    assert_eq!(surface.key_changes([]), [(ArrowLeft, false)]);
-    for key in [Space, KeyM] {
-        assert_eq!(surface.key_changes([key]), [(key, true)]);
-        assert_eq!(surface.key_changes([]), [(key, false)]);
-    }
-    drop(app);
-    for (key, sign) in [(ArrowUp, 1.), (ArrowDown, -1.)] {
-        // Measure each direction from rest so momentum cannot mask reversal.
-        let (mut app, robot) = native_garage(&path);
-        for _ in 0..240 {
-            app.update();
-        }
-        let body = app.world().resource::<Garage>().bodies[0];
-        let start = *app.world().get::<Transform>(body).unwrap();
-        let mut keys = ButtonInput::default();
-        for (code, down) in surface.key_changes([key]) {
-            assert!(down);
-            keys.press(code);
-        }
-        let samples = crate::editor::controls::samples(&robot, &keys, None, true);
-        for _ in 0..120 {
-            {
-                let mut garage = app.world_mut().resource_mut::<Garage>();
-                garage.commands = garage.controls.evaluate(&robot, &samples);
-            }
-            app.update();
-        }
-        let delta = app.world().get::<Transform>(body).unwrap().translation - start.translation;
-        let distance =
-            delta.dot(start.rotation * Quat::from_rotation_y(robot.front()) * Vec3::NEG_Z);
-        println!("{key:?} forward displacement {distance:.2} m");
-        assert!(distance * sign > 0.2);
-        surface.key_changes([]);
-    }
-    surface.stick.map = None;
-    assert_eq!(surface.key_changes([ArrowUp]), [(ArrowUp, true)]);
 }
