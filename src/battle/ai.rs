@@ -311,7 +311,7 @@ pub(crate) fn update(
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
         let intent = ai_controls::Intent {
-            forward: if direction == Vec2::ZERO {
+            forward: if direction == Vec2::ZERO || decision.tactic == ai_tactics::Tactic::Face {
                 0.0
             } else if dot < -0.5 && reverse_allowed {
                 -0.5

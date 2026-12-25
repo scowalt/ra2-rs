@@ -60,6 +60,8 @@ pub enum Tactic {
     Flee,
     Avoid,
     Recover,
+    /// Turn towards `direction` on the spot.
+    Face,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -327,9 +329,21 @@ impl Tactics {
                     desired = unit(to_center);
                     tactic = Tactic::Attack;
                 } else {
-                    // Stay put rather than chasing opponents beyond the hill.
-                    desired = [0.0, 0.0];
-                    tactic = Tactic::Idle;
+                    // Stay put rather than chasing opponents beyond the hill. Like Reign,
+                    // keep the nearest one within 0.3 rad of the front.
+                    let nearest = world
+                        .robots
+                        .iter()
+                        .filter(|r| r.side != me.side && r.alive && finite(r.position))
+                        .map(|r| sub(r.position, me.position))
+                        .min_by(|a, b| length(*a).total_cmp(&length(*b)));
+                    let enemy = unit(nearest.unwrap_or_default());
+                    (tactic, desired) =
+                        if length(enemy) > 0.0 && dot(unit(me.forward), enemy) < 0.3_f32.cos() {
+                            (Tactic::Face, enemy)
+                        } else {
+                            (Tactic::Idle, [0.0, 0.0])
+                        };
                 }
             }
         }
@@ -349,15 +363,19 @@ impl Tactics {
             }
             tactic = Tactic::Avoid;
         }
-        let direction = steer(
-            world,
-            desired,
-            if hold && !danger_here {
-                objective
-            } else {
-                None
-            },
-        );
+        let direction = if tactic == Tactic::Face {
+            desired
+        } else {
+            steer(
+                world,
+                desired,
+                if hold && !danger_here {
+                    objective
+                } else {
+                    None
+                },
+            )
+        };
         if length(desired) > 0.0
             && dot(direction, desired) < 0.98
             && tactic != Tactic::Recover
@@ -365,7 +383,12 @@ impl Tactics {
         {
             tactic = Tactic::Avoid;
         }
-        self.last_direction = direction;
+        // A robot that turns on the spot is not stuck.
+        self.last_direction = if tactic == Tactic::Face {
+            [0.0, 0.0]
+        } else {
+            direction
+        };
         Decision {
             target: target_id,
             tactic,
@@ -834,6 +857,32 @@ mod tests {
         assert!(Tactics::new(0).decide(&w, 0.1).direction[0] < -0.99);
         w.me.position[0] = 1.9;
         assert_eq!(Tactics::new(0).decide(&w, 0.1).direction, [0.0, 0.0]);
+    }
+    #[test]
+    fn hill_holder_turns_to_the_nearest_enemy_and_gives_way_to_the_countdown() {
+        let mut me = robot(0, 0, 0.0, 0.0);
+        let mut away = robot(1, 1, 0.0, -12.0);
+        let ally = robot(2, 0, 5.0, 0.0);
+        away.health = 0.1;
+        let enemies = [robot(3, 2, 0.0, 9.0), away, ally];
+        let mut w = world(me, &enemies, &[], &[]);
+        w.objective = Some(Rect {
+            min: [-2.0, -2.0],
+            max: [2.0, 2.0],
+        });
+        let mut ai = Tactics::new(0);
+        for _ in 0..40 {
+            let d = ai.decide(&w, 0.1);
+            assert_eq!((d.tactic, d.direction), (Tactic::Face, [0.0, 1.0]));
+        }
+        me.forward = [0.25, 1.0];
+        w.me = me;
+        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Idle);
+        me.forward = [0.4, 1.0];
+        w.me = me;
+        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Face);
+        w.counting_out = true;
+        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Recover);
     }
     #[test]
     fn hill_does_not_prevent_hazard_escape() {
