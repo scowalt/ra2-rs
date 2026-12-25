@@ -7,12 +7,11 @@ mod auto_gamepad;
 mod check;
 mod commentary;
 mod cut_fades;
+mod enhanced_menus;
 #[cfg(any(target_os = "ios", test))]
 mod keyboard_arrows;
 mod league_promotion;
 mod player_zones;
-mod quick_import;
-mod repair_all;
 mod round_calls;
 mod turning_prize;
 
@@ -68,11 +67,11 @@ const REGISTRY: &[Registered] = &[
     },
     Registered {
         item: PluginItem {
-            id: repair_all::ID,
-            name: "Repair All",
-            description: "One button repairs every part there is time for",
+            id: enhanced_menus::ID,
+            name: "Enhanced Menus",
+            description: "Quick Import in Team HQ and Repair All at the bench",
         },
-        add: repair_all::add,
+        add: enhanced_menus::add,
     },
     Registered {
         item: PluginItem {
@@ -98,14 +97,6 @@ const REGISTRY: &[Registered] = &[
             description: "Swap reversed arrow keys on an iPad keyboard",
         },
         add: keyboard_arrows::add,
-    },
-    Registered {
-        item: PluginItem {
-            id: quick_import::ID,
-            name: "Quick Import",
-            description: "Import Bot fills an empty slot without selecting it",
-        },
-        add: quick_import::add,
     },
     Registered {
         item: PluginItem {
@@ -249,13 +240,22 @@ mod tests {
     fn every_plugin_adds_its_systems_through_while_on() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins");
         for Registered { item, .. } in REGISTRY {
-            let file = folder.join(format!("{}.rs", item.id.replace('-', "_")));
-            let code = std::fs::read_to_string(&file).unwrap();
-            assert!(
-                code.contains("while_on(") && !code.contains("run_if(on("),
-                "{} does not notice a switch in the middle of a frame",
-                item.id
-            );
+            let path = folder.join(item.id.replace('-', "_"));
+            let mut files = vec![];
+            if item.id == enhanced_menus::ID {
+                crate::content::scan(&path, &mut files).unwrap();
+                assert!(!files.is_empty());
+            } else {
+                files.push(path.with_extension("rs"));
+            }
+            for file in files {
+                let code = std::fs::read_to_string(&file).unwrap();
+                assert!(
+                    code.contains("while_on(") && !code.contains("run_if(on("),
+                    "{} does not notice a switch in the middle of a frame",
+                    file.display()
+                );
+            }
         }
     }
 

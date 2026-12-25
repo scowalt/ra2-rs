@@ -75,7 +75,7 @@ time. **Finished** closes the bench until the next win, and unspent time is lost
 The first row is selected when the bench opens. After a repair the row at the same place is selected,
 or the last one, so repairs can be clicked one after another.
 
-The [plugin](PLUGINS.md) `repair-all` adds a **Repair All** button. It goes down the list, where the
+The [Enhanced Menus plugin](PLUGINS.md) (`enhanced-menus`) adds a **Repair All** button. It goes down the list, where the
 parts that broke off come first, and passes over a part that takes more time than is left. It is
 greyed out when none fits.
 

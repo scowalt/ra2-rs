@@ -1,8 +1,7 @@
 //! Runs beside `--event-check` and proves on the real game that each plugin's behaviour is there
 //! when the plugin is on and nowhere when it is off.
 use super::{
-    commentary, cut_fades, is_on, league_promotion, quick_import, repair_all, round_calls,
-    turning_prize,
+    commentary, cut_fades, enhanced_menus, is_on, league_promotion, round_calls, turning_prize,
 };
 use crate::{
     Options,
@@ -28,12 +27,10 @@ impl Plugin for CheckPlugin {
 }
 
 /// Everything the event check passes through. SmartZones need a robot that has one.
-const WATCHED: [&str; 7] = [
+const WATCHED: [&str; 5] = [
     commentary::ID,
     cut_fades::ID,
     league_promotion::ID,
-    quick_import::ID,
-    repair_all::ID,
     round_calls::ID,
     turning_prize::ID,
 ];
@@ -66,10 +63,10 @@ fn watch(
                 || value(league_promotion::MESSAGE, "you move up"),
         ),
         (
-            quick_import::ID,
+            "Quick Import",
             nav.page == Page::TeamHQ && !hq.slot_selected && hit("import button"),
         ),
-        (repair_all::ID, hit(repair_all::BUTTON)),
+        ("Repair All", hit(enhanced_menus::REPAIR_BUTTON)),
         (round_calls::ID, nav.page == Page::Event && line("/Event_")),
         (
             turning_prize::ID,
@@ -91,11 +88,12 @@ fn judge(
     if !exits.read().any(AppExit::is_success) {
         return;
     }
-    for id in WATCHED {
-        let (on, shown) = (is_on(id, &settings, &options), seen.0.contains(id));
+    let shortcuts = ["Quick Import", "Repair All"].map(|name| (name, enhanced_menus::ID));
+    for (name, id) in WATCHED.map(|id| (id, id)).into_iter().chain(shortcuts) {
+        let (on, shown) = (is_on(id, &settings, &options), seen.0.contains(name));
         assert_eq!(
             shown, on,
-            "{id}: switched on {on}, seen in the game {shown}"
+            "{name}: switched on {on}, seen in the game {shown}"
         );
     }
     info!("PASS: plugins seen in the game: {:?}, no others", seen.0);
