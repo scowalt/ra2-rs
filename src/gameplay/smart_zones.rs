@@ -166,7 +166,7 @@ pub(crate) fn hold(robot: &mut RobotInstance, occupied: &[bool]) {
 pub(crate) fn update(
     mut garage: ResMut<crate::garage::Garage>,
     mut battle: Option<ResMut<crate::battle::Session>>,
-    net: Res<crate::multiplayer::Multiplayer>,
+    net: Option<Res<crate::multiplayer::Multiplayer>>,
     poses: Query<&Transform, With<RobotBody>>,
 ) {
     // A client shows what the host replicates; only the host decides.
@@ -180,11 +180,12 @@ pub(crate) fn update(
     let Some(battle) = &mut battle else {
         return;
     };
+    let net = net.as_deref().filter(|_| battle.network);
     let seen: Vec<_> = battle
         .robots
         .iter()
         .map(|robot| {
-            if crate::battle::computer_drives(battle.network, &net, robot.id) {
+            if crate::battle::computer_drives(net, robot.id) {
                 occupied(robot, &poses, |probe| {
                     opponent_inside(battle, robot, probe, &poses)
                 })
