@@ -1,7 +1,6 @@
 //! Event bracket and results screens, bound onto the original event_bracket and event_winner windows.
 use super::{
-    bench,
-    bracket::{self, Tone},
+    bench, bracket,
     flow::{self, Event},
     run::Entrant,
     season_end,
@@ -13,7 +12,7 @@ use crate::{
     legacy_ui::{
         self, State, UiEvent,
         assets::LegacyAssets,
-        controls::{Controls, node, set},
+        controls::{node, set},
         widgets::{image, text, visible, widget},
     },
     team_hq::{Headquarters, data::NativeData},
@@ -21,8 +20,6 @@ use crate::{
 use bevy::prelude::*;
 use ra2_formats::gib::Widget;
 use std::sync::Arc;
-
-const BUTTON_ROW: f32 = 56.;
 
 #[allow(clippy::too_many_arguments)]
 pub fn capture(
@@ -204,100 +201,29 @@ fn return_to_hq(hq: &mut Headquarters, event: &mut Event, nav: &mut Navigation) 
     nav.page = Page::TeamHQ;
 }
 
-fn entrant_name(entrant: Entrant, data: &NativeData, hq: &Headquarters, event: &Event) -> String {
-    match entrant {
-        Entrant::Player => hq
-            .teams
-            .records
-            .get(event.team)
-            .map(|team| team.name())
-            .unwrap_or_default(),
-        Entrant::Ai { team, .. } => data
-            .opponent(team)
-            .map(|team| team.name())
-            .unwrap_or_else(|| format!("Team {team}")),
-    }
-}
-
-fn fit(assets: &LegacyAssets, font: &str, text: &str, width: f32) -> String {
-    let Some(font) = assets.font(font) else {
-        return text.into();
+fn bracket_widget(layout: &bracket::Layout, logo: impl Fn(Entrant) -> String) -> Widget {
+    let at = |rect: Rect| {
+        let size = rect.size();
+        [rect.min.x, rect.min.y, size.x, size.y]
     };
-    if font.measure(text) <= width {
-        return text.into();
-    }
-    let mut cut: String = text.into();
-    while !cut.is_empty() && font.measure(&format!("{cut}...")) > width {
-        cut.pop();
-    }
-    format!("{}...", cut.trim_end())
-}
-
-fn rule(index: usize, rect: [f32; 4], color: &str) -> Widget {
-    let [x, y, width, height] = rect;
-    let mut line = node(
-        "Rectangle",
-        &format!("bracket line {index}"),
-        [
-            x.round(),
-            y.round(),
-            width.round().max(1.),
-            height.round().max(1.),
-        ],
-        vec![],
-    );
-    set(&mut line, "Filled", "true");
-    set(&mut line, "FillColor", color);
-    set(&mut line, "BorderWidth", "0");
-    line
-}
-
-fn bracket_widget(
-    layout: &bracket::Layout,
-    assets: &LegacyAssets,
-    name: impl Fn(Entrant) -> String,
-) -> Widget {
-    let controls = Controls(assets);
     let mut children = vec![];
-    for (index, line) in layout.lines.iter().enumerate() {
-        children.push(rule(
-            index,
-            line.rect,
-            if line.player {
-                "1 0.85 0.2 1"
-            } else {
-                "0.8 0.8 0.86 1"
-            },
-        ));
+    for line in &layout.lines {
+        let mut line = node("Rectangle", "bracket line", at(*line), vec![]);
+        set(&mut line, "Filled", "true");
+        set(&mut line, "FillColor", "0 0 0 1");
+        children.push(line);
     }
-    let font = "fg_mcn14";
-    for (index, label) in layout.labels.iter().enumerate() {
-        let (ink, rule_color) = match label.tone {
-            Tone::Player => ("1 0.85 0.2 1", "1 0.85 0.2 1"),
-            Tone::Eliminated => ("0.55 0.55 0.6 1", "0.45 0.45 0.5 1"),
-            Tone::Open => ("0.96 0.96 0.96 1", "0.8 0.8 0.86 1"),
-            Tone::Pending => ("0.6 0.6 0.65 1", "0.5 0.5 0.56 1"),
-        };
-        children.push(rule(
-            1000 + index,
-            [label.x, label.center, label.width, 1.],
-            rule_color,
-        ));
-        let Some(entrant) = label.entrant else {
-            continue;
-        };
-        let caption = fit(assets, font, &name(entrant), label.width - 4.);
-        let mut text = controls.label(
-            &format!("bracket entrant {index}"),
-            &caption,
-            label.x + 2.,
-            (label.center - 3.).round(),
-        );
-        set(&mut text, "_Font", font);
-        set(&mut text, "_ForeColor", ink);
-        children.push(text);
+    let mut frame = node("Rectangle", "bracket frame", at(layout.frame), vec![]);
+    set(&mut frame, "BorderWidth", "2");
+    set(&mut frame, "BorderColor", "0 0 1 1");
+    children.push(frame);
+    for slot in &layout.slots {
+        let mut picture = node("Image", "bracket slot", at(slot.rect), vec![]);
+        let file = slot.entrant.map_or("teamhq/questionmark.bmp".into(), &logo);
+        set(&mut picture, "_Filename", file);
+        children.push(picture);
     }
-    let mut group = node("Group", "bracket content", [0., 0., 0., 0.], children);
+    let mut group = node("Group", "bracket content", [0.; 4], children);
     set(&mut group, "Size", "1 1 1 1");
     group
 }
@@ -358,7 +284,13 @@ pub fn bind(
     let Some(data) = data else {
         return;
     };
-    let name = |entrant| entrant_name(entrant, &data, &hq, &event);
+    let logo = |entrant| {
+        let team = match entrant {
+            Entrant::Player => hq.teams.records.get(event.team),
+            Entrant::Ai { team, .. } => data.opponent(team),
+        };
+        team.map(|team| team.logo()).unwrap_or_default()
+    };
     if let Some(ceremony) = event.ceremony {
         season_end::bind(ceremony, &hq, &data, event.team, &assets, &mut state);
     } else if let Some(done) = &event.finished {
@@ -409,10 +341,10 @@ pub fn bind(
         state.root = Some(Arc::new(window));
         let frame = legacy_ui::layout::compose(&assets, &state, 800, 600);
         if let Some(region) = frame.regions.get("bracket group") {
-            let layout = bracket::layout(run, region.width(), region.height() - BUTTON_ROW);
+            let layout = bracket::layout(run, region.width(), region.height());
             state.attachments.push((
                 "bracket group".into(),
-                Arc::new(bracket_widget(&layout, &assets, name)),
+                Arc::new(bracket_widget(&layout, logo)),
             ));
         }
     }

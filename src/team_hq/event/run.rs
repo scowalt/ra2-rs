@@ -97,7 +97,8 @@ pub struct EventRun {
 }
 
 impl EventRun {
-    /// `ai_bots[team]` is the robot slot each AI team sends, and every AI team enters.
+    /// `ai_bots[team]` is the robot slot each AI team sends, and every AI team enters. The player
+    /// always has the first place of the bracket (original 0x4696bf).
     pub fn start(
         event: usize,
         slot: usize,
@@ -112,8 +113,8 @@ impl EventRun {
         let mut field: Vec<_> = std::iter::once(Entrant::Player)
             .chain(ai_bots.iter().map(|&(team, bot)| Entrant::Ai { team, bot }))
             .collect();
-        for i in (1..field.len()).rev() {
-            field.swap(i, mix(seed ^ mix(i as u64)) as usize % (i + 1));
+        for i in (2..field.len()).rev() {
+            field.swap(i, 1 + mix(seed ^ mix(i as u64)) as usize % i);
         }
         Ok(Self {
             event,
@@ -156,11 +157,11 @@ impl EventRun {
             .unwrap_or_default()
     }
     pub fn heading(&self) -> String {
-        match self.stage {
-            Stage::Round { round } if round + 1 == self.total_rounds => "FINAL MATCH".into(),
-            Stage::Round { round } => format!("ROUND {}", round + 1),
-            Stage::Eliminated { round } => format!("ELIMINATED IN ROUND {}", round + 1),
-            Stage::Won => "EVENT WON".into(),
+        let round = self.rounds_won().min(self.total_rounds - 1) + 1;
+        if round == self.total_rounds {
+            "Final Match".into()
+        } else {
+            format!("Round {round}")
         }
     }
     pub fn begin_match(&mut self) -> Result<(), String> {
@@ -369,6 +370,10 @@ mod tests {
         assert_eq!(run.opponents().len(), 1);
         assert_ne!(run.rounds[0], self::run(2, 4, 100).rounds[0]);
         assert_eq!(run.rounds[0], self::run(2, 4, 99).rounds[0]);
+        for seed in 0..50 {
+            let field = self::run(4, 2, seed).rounds[0].groups.concat();
+            assert_eq!(field[0], Entrant::Player);
+        }
     }
 
     #[test]
@@ -389,9 +394,9 @@ mod tests {
             assert_eq!(
                 run.heading(),
                 if round == 3 {
-                    "FINAL MATCH".into()
+                    "Final Match".into()
                 } else {
-                    format!("ROUND {}", round + 1)
+                    format!("Round {}", round + 1)
                 }
             );
             run.begin_match().unwrap();
@@ -432,7 +437,7 @@ mod tests {
         run.finish_match(win());
         assert_eq!(run.stage, Stage::Round { round: 1 });
         assert_eq!(run.round().unwrap().groups.len(), 1);
-        assert_eq!(run.heading(), "FINAL MATCH");
+        assert_eq!(run.heading(), "Final Match");
         assert!(run.round().unwrap().groups[0].contains(&Entrant::Player));
         run.begin_match().unwrap();
         run.finish_match(win());
@@ -469,7 +474,7 @@ mod tests {
         let beaten_by = round.winners[round.player_group().unwrap()].unwrap();
         assert!(matches!(beaten_by, Entrant::Ai { .. }));
         assert!(round.groups[round.player_group().unwrap()].contains(&beaten_by));
-        assert_eq!(run.heading(), "ELIMINATED IN ROUND 2");
+        assert_eq!(run.heading(), "Round 2");
         run.finish_match(win());
         assert_eq!(run.stage, Stage::Eliminated { round: 1 });
     }
