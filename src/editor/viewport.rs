@@ -294,6 +294,7 @@ pub fn update(
     nav: Res<Navigation>,
     ui: Res<legacy_ui::State>,
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Option<Res<crate::gamepad::Pads>>,
     time: Res<Time<Real>>,
     mut output: ResMut<legacy_ui::Output>,
     mut cameras: Query<(&mut Camera, &mut Transform)>,
@@ -825,6 +826,7 @@ pub fn update(
             &mut commands,
             &editor.document.robot,
             &keys,
+            pads.as_deref(),
             nav.page == Page::Workshop && editor.dialog.is_none() && editor.capture_key.is_none(),
             time.delta_secs(),
         );
