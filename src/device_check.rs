@@ -546,16 +546,15 @@ fn workshop(world: &mut World, check: &mut Check) {
             world.write_message(press(
                 KeyCode::KeyC,
                 Key::Character("c".into()),
-                Some("CheatBot2"),
+                Some("cheatbot2"),
             ));
+            world.write_message(press(KeyCode::Enter, Key::Enter, None));
             check.wait = 10;
         }
         10 => {
-            assert_eq!(
-                world.resource::<Editor>().document.robot.name,
-                "CheatBot2",
-                "the name box did not take the text"
-            );
+            let editor = world.resource::<Editor>();
+            assert!(editor.experimental, "the name box did not take the text");
+            assert_ne!(editor.document.robot.name, "cheatbot2");
             show(world, Mode::Components);
             check.wait = 30;
         }
