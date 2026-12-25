@@ -1,0 +1,92 @@
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_NET_RETRY: '5'
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+
+jobs:
+  test:
+    name: Run the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+          bash tools/ci/install-toolchain.sh
+      - run: cargo test --workspace --locked
+
+  build:
+    name: Build for Apple Silicon
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: bash tools/ci/install-toolchain.sh
+      - run: cargo build --locked --release --bin ra2-rs
+      - name: Check and archive the executable
+        run: |
+          target/release/ra2-rs --version
+          tar -cf macos.tar -C target/release ra2-rs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: macos.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  testflight:
+    name: Upload to TestFlight
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [test, build]
+    runs-on: macos-26
+    timeout-minutes: 30
+    environment: testflight
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64
+          path: ${{ runner.temp }}/artifact
+      - name: Sign and package for the Mac App Store
+        env:
+          SIGNING_P12: ${{ secrets.SIGNING_P12 }}
+          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+          MAC_INSTALLER_P12: ${{ secrets.MAC_INSTALLER_P12 }}
+          MAC_INSTALLER_P12_PASSWORD: ${{ secrets.MAC_INSTALLER_P12_PASSWORD }}
+          MAC_PROFILE: ${{ secrets.MAC_PROFILE }}
+        run: bash tools/ci/macos-testflight.sh
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          printf %s "$ASC_KEY_P8" > "$key"
+          xcrun altool --upload-app -f "$RUNNER_TEMP/BobotArena2.pkg" -t macos \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --p8-file-path "$key"
