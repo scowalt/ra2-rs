@@ -47,6 +47,8 @@ pub struct World<'a> {
     pub objective: Option<Rect>,
     pub obstacles: &'a [Rect],
     pub hazards: &'a [Hazard],
+    /// The immobility countdown is showing above this robot.
+    pub counting_out: bool,
     /// Approximate robot radius, in world units.
     pub radius: f32,
 }
@@ -58,6 +60,8 @@ pub enum Tactic {
     Flank,
     Flee,
     Recover,
+    /// Turn towards `direction` on the spot.
+    Face,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +87,8 @@ pub struct Tactics {
     health_sample: Option<(u32, f32, f32)>,
     own_damage: f32,
     enemy_damage: f32,
+    /// Seconds spent moving to stop the immobility countdown on the hill.
+    unstuck_time: f32,
 }
 
 impl Tactics {
@@ -98,6 +104,7 @@ impl Tactics {
             health_sample: None,
             own_damage: 0.0,
             enemy_damage: 0.0,
+            unstuck_time: 0.0,
         }
     }
 
@@ -296,27 +303,68 @@ impl Tactics {
             (Tactic::Idle, [0.0, 0.0])
         };
 
+        let mut unstuck = false;
         if let Some(hill) = objective {
+            let center = scale(add(hill.min, hill.max), 0.5);
+            let to_center = sub(center, me.position);
             if !on_hill && self.recovery_time <= 0.0 {
-                let center = scale(add(hill.min, hill.max), 0.5);
                 destination = Some(center);
-                desired = unit(sub(center, me.position));
+                desired = unit(to_center);
                 tactic = Tactic::Attack;
-            } else if on_hill && target.is_none() && self.recovery_time <= 0.0 {
-                // Stay put rather than chasing opponents beyond the hill.
-                desired = [0.0, 0.0];
-                tactic = Tactic::Idle;
+            } else if world.counting_out && self.recovery_time <= 0.0 {
+                // Like the original's Unstuck tactic, which comes before any fight: back up
+                // for 2 s, then go forward for 2 s, and carry on from there next time.
+                let back = self.unstuck_time % 4.0 < 2.0;
+                self.unstuck_time += dt;
+                destination = None;
+                desired = scale(unit(me.forward), if back { -1.0 } else { 1.0 });
+                tactic = Tactic::Recover;
+                unstuck = true;
+            } else if target.is_none() && self.recovery_time <= 0.0 {
+                if length(to_center) > 2.0 {
+                    // Like the original's Reign tactic: the edge is not far enough in.
+                    desired = unit(to_center);
+                    tactic = Tactic::Attack;
+                } else {
+                    // Stay put rather than chasing opponents beyond the hill. Like Reign,
+                    // keep the nearest one within 0.3 rad of the front.
+                    let nearest = world
+                        .robots
+                        .iter()
+                        .filter(|r| r.side != me.side && r.alive && finite(r.position))
+                        .map(|r| sub(r.position, me.position))
+                        .min_by(|a, b| length(*a).total_cmp(&length(*b)));
+                    let enemy = unit(nearest.unwrap_or_default());
+                    (tactic, desired) =
+                        if length(enemy) > 0.0 && dot(unit(me.forward), enemy) < 0.3_f32.cos() {
+                            (Tactic::Face, enemy)
+                        } else {
+                            (Tactic::Idle, [0.0, 0.0])
+                        };
+                }
             } else if on_hill {
                 // Fight without leaving the hill.
                 destination = None;
             }
         }
-        let direction = if destination.is_some() {
+        let direction = if destination.is_some() || tactic == Tactic::Face {
             desired
         } else {
-            steer(world, desired, objective.filter(|_| on_hill))
+            let hold = objective.filter(|_| on_hill && !unstuck);
+            let way = steer(world, desired, hold);
+            // Where walls leave no way, trying still beats being counted out.
+            if unstuck && length(way) == 0.0 {
+                desired
+            } else {
+                way
+            }
         };
-        self.last_direction = direction;
+        // A robot that turns on the spot is not stuck.
+        self.last_direction = if tactic == Tactic::Face {
+            [0.0, 0.0]
+        } else {
+            direction
+        };
         Decision {
             target: target_id,
             tactic,
@@ -521,6 +569,7 @@ mod tests {
             objective: None,
             obstacles,
             hazards,
+            counting_out: false,
             radius: 0.25,
         }
     }
@@ -763,5 +812,86 @@ mod tests {
         let d = Tactics::new(0).decide(&w, 0.1);
         assert_eq!((d.target, d.destination), (Some(1), None));
         assert!(contains(hill, add(me.position, scale(d.direction, 0.1))));
+    }
+    #[test]
+    fn countdown_on_the_hill_backs_up_then_goes_forward_and_resumes() {
+        let mut w = world(robot(0, 0, 0.0, 0.0), &[], &[], &[]);
+        w.objective = Some(Rect {
+            min: [-2.0, -2.0],
+            max: [2.0, 2.0],
+        });
+        let mut ai = Tactics::new(0);
+        assert_eq!(ai.decide(&w, 0.1).direction, [0.0, 0.0]);
+        // Moving, so that the separate recovery from a stall stays out of it.
+        let mut drive = |counting_out: bool, seconds: f32| {
+            w.counting_out = counting_out;
+            let mut last = [0.0, 0.0];
+            for _ in 0..(seconds / 0.125) as usize {
+                w.me.position[0] = 0.5 - w.me.position[0];
+                last = ai.decide(&w, 0.125).direction;
+            }
+            last[0]
+        };
+        assert!(drive(true, 1.0) < -0.99);
+        assert_eq!(drive(false, 1.0), 0.0);
+        assert!(drive(true, 1.0) < -0.99);
+        assert!(drive(true, 0.125) > 0.99);
+        assert!(drive(true, 1.875) > 0.99);
+        assert!(drive(true, 0.125) < -0.99);
+        // An enemy close by does not keep it from moving.
+        let close = [robot(1, 1, 3.0, 0.0)];
+        w.robots = &close;
+        let d = Tactics::new(0).decide(&w, 0.125);
+        assert_eq!((d.target, d.destination), (Some(1), None));
+        assert!(d.direction[0] < -0.99);
+        // Neither do walls all around it.
+        let wall = |min, max| Rect { min, max };
+        let walls = [
+            wall([-3.0, 1.0], [3.0, 1.2]),
+            wall([-3.0, -1.2], [3.0, -1.0]),
+            wall([1.0, -3.0], [1.2, 3.0]),
+            wall([-1.2, -3.0], [-1.0, 3.0]),
+        ];
+        w.me.position = [0.0, 0.0];
+        w.obstacles = &walls;
+        assert_eq!(steer(&w, [-1.0, 0.0], None), [0.0, 0.0]);
+        assert!(Tactics::new(0).decide(&w, 0.125).direction[0] < -0.99);
+    }
+    #[test]
+    fn hill_is_held_near_its_middle_not_at_its_edge() {
+        let mut w = world(robot(0, 0, 2.3, 0.0), &[], &[], &[]);
+        w.objective = Some(Rect {
+            min: [-2.5, -2.5],
+            max: [2.5, 2.5],
+        });
+        assert!(Tactics::new(0).decide(&w, 0.1).direction[0] < -0.99);
+        w.me.position[0] = 1.9;
+        assert_eq!(Tactics::new(0).decide(&w, 0.1).direction, [0.0, 0.0]);
+    }
+    #[test]
+    fn hill_holder_turns_to_the_nearest_enemy_and_gives_way_to_the_countdown() {
+        let mut me = robot(0, 0, 0.0, 0.0);
+        let mut away = robot(1, 1, 0.0, -12.0);
+        let ally = robot(2, 0, 5.0, 0.0);
+        away.health = 0.1;
+        let enemies = [robot(3, 2, 0.0, 9.0), away, ally];
+        let mut w = world(me, &enemies, &[], &[]);
+        w.objective = Some(Rect {
+            min: [-2.0, -2.0],
+            max: [2.0, 2.0],
+        });
+        let mut ai = Tactics::new(0);
+        for _ in 0..40 {
+            let d = ai.decide(&w, 0.1);
+            assert_eq!((d.tactic, d.direction), (Tactic::Face, [0.0, 1.0]));
+        }
+        me.forward = [0.25, 1.0];
+        w.me = me;
+        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Idle);
+        me.forward = [0.4, 1.0];
+        w.me = me;
+        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Face);
+        w.counting_out = true;
+        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Recover);
     }
 }

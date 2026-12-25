@@ -31,6 +31,8 @@ pub(crate) struct Zone {
     hull: Collider,
 }
 impl Zone {
+    /// How far outside the box a robot still counts as in it.
+    const MARGIN: Vec3 = Vec3::new(0.25, 0.5, 0.25);
     pub fn from_object(model: &Model, name: &str) -> Result<Self, String> {
         let o = model
             .object(name)
@@ -60,8 +62,16 @@ impl Zone {
     }
     pub fn contains(&self, p: Vec3) -> bool {
         let p = self.inverse.transform_point3(p);
-        let margin = Vec3::new(0.25, 0.5, 0.25);
-        p.cmpge(self.local_min - margin).all() && p.cmple(self.local_max + margin).all()
+        p.cmpge(self.local_min - Self::MARGIN).all() && p.cmple(self.local_max + Self::MARGIN).all()
+    }
+    /// The box around every point that `contains` accepts.
+    pub fn reach(&self) -> (Vec3, Vec3) {
+        let to_arena = self.inverse.inverse();
+        let (min, max) = (self.local_min - Self::MARGIN, self.local_max + Self::MARGIN);
+        let corners = (0..8)
+            .map(|i| BVec3::new(i & 1 > 0, i & 2 > 0, i & 4 > 0))
+            .map(|far| to_arena.transform_point3(Vec3::select(far, max, min)));
+        aabb(corners).unwrap()
     }
 }
 pub(crate) fn aabb(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
@@ -705,6 +715,26 @@ mod tests {
     use super::*;
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 
+    #[test]
+    fn a_zone_reaches_as_far_as_a_robot_counts_as_in_it() {
+        let mut model = Model::default();
+        model.objects.push(arena_core::Object {
+            name: "hill".into(),
+            visible: false,
+            parent: None,
+            transform: Mat4::from_translation(Vec3::new(3., 1., 0.)),
+            vertices: vec![Vec3::new(-2., 0., -1.), Vec3::new(2., 1., 1.), Vec3::X],
+            faces: vec![],
+            material: 0,
+            uv_channels: Default::default(),
+        });
+        let zone = Zone::from_object(&model, "hill").unwrap();
+        let (min, max) = zone.reach();
+        assert!(min.x < zone.min.x && max.z > zone.max.z);
+        let inside = Vec3::splat(0.001);
+        assert!(zone.contains(min + inside) && zone.contains(max - inside));
+        assert!(!zone.contains(min - inside) && !zone.contains(max + inside));
+    }
     #[test]
     fn an_edge_that_hovers_over_the_floor_is_sunk_and_a_plate_is_not() {
         let mut model = Model::default();
