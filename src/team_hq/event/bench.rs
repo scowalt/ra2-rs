@@ -24,7 +24,7 @@ use ra2_formats::{components::normalize, gib::Widget};
 use std::{collections::BTreeMap, sync::Arc};
 
 const VIEW: &str = "repairs 3d placeholder";
-const LIST: &str = "repairs list";
+pub(super) const LIST: &str = "repairs list";
 /// Layer 12 holds the prize of the results window.
 const LAYER: usize = 13;
 /// How solid the original leaves the parts around the picked one (`0x4d5e62`).

@@ -270,6 +270,9 @@ pub fn bind(
     if *last == Some(stamp) && !settings.is_changed() {
         return;
     }
+    if last.is_none() {
+        state.scroll.remove(bench::LIST);
+    }
     *last = Some(stamp);
     state.rebuild();
     let Some(data) = data else {
@@ -439,6 +442,10 @@ mod tests {
             .scroll
             .insert("repairs list".into(), 1);
         press(&mut app, "repair:1");
+        assert_eq!(visible_repair(&app), "repair:1");
+        assert_eq!(press(&mut app, "Options button"), Page::Settings);
+        app.world_mut().resource_mut::<Navigation>().page = Page::Event;
+        app.update();
         assert_eq!(visible_repair(&app), "repair:1");
         assert_eq!(press(&mut app, "MainMenu button"), Page::Main);
 
