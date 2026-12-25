@@ -420,10 +420,10 @@ fn sync(
         let mut panel = (*panel).clone();
         if editor.mode == Mode::Components {
             panels::placement_buttons(&mut panel);
-        } else if editor.mode == Mode::Wiring && editor.control_columns() == 3 {
-            panels::patch(&mut panel, "control grid", "Columns", "3");
-            // The same 264 px as the four 66 px cells in wiring.gib.
-            panels::patch(&mut panel, "control grid", "ColWidths", "88 17 88 17 88 17");
+        } else if editor.mode == Mode::Wiring {
+            let columns = editor.control_columns().to_string();
+            panels::patch(&mut panel, "control grid", "Columns", &columns);
+            panels::patch(&mut panel, "control grid", "FitCells", "true");
         }
         ui.slots
             .insert("content slot".into(), std::sync::Arc::new(panel));

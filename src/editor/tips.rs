@@ -72,11 +72,11 @@ impl Tips {
             + assets
                 .font("fg_mcn14")
                 .map_or(0., |font| font.measure(caption));
-        // botlabwin.gib reserves the bottom 49 pixels for the tip and navigation.
+        // The original centers the icon at y=549 on the 800 × 600 UI canvas.
         let mut group = node(
             "Group",
             "workshop tip",
-            [0., 0., width, 49.],
+            [0., 0., width, 60.],
             vec![icon, text],
         );
         set(&mut group, "Position", "0.5 1 1 1");

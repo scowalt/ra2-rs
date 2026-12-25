@@ -2360,6 +2360,38 @@ mod slot_tests {
     }
 
     #[test]
+    #[ignore = "requires the stock workshop panels, BEAR and Walrus"]
+    fn wiring_fills_the_controller_and_leaves_the_tip_above_navigation() {
+        let root = crate::test_assets::game_dir();
+        let mut app = workshop_with_panels();
+        app.insert_resource(LegacyAssets::load(&root).unwrap());
+        for (path, count) in [("AI/Team2/Bot2.bot", 12), ("Teams/Team0/Bot5.bot", 9)] {
+            load(
+                &mut app.world_mut().resource_mut::<Editor>(),
+                &root.join(path),
+            )
+            .unwrap();
+            app.update();
+            let frame = legacy_ui::layout::compose(
+                app.world().resource::<LegacyAssets>(),
+                app.world().resource::<legacy_ui::State>(),
+                800,
+                600,
+            );
+            let cells: Vec<_> = frame
+                .hits
+                .iter()
+                .filter(|h| h.owner == "control grid" && h.kind == "Cell")
+                .collect();
+            assert_eq!(cells.len(), count);
+            let grid = frame.regions["control grid"];
+            assert!(cells.last().unwrap().rect.max.distance(grid.max) < 1.);
+            let tip = frame.regions["tip icon"];
+            assert!((tip.center().y - 549.).abs() < 2.);
+        }
+    }
+
+    #[test]
     #[ignore = "requires BEAR and Walrus from the original installation"]
     fn bears_right_paw_works_after_saving_and_walrus_goes_back_to_three_columns() {
         let root = crate::test_assets::game_dir();
