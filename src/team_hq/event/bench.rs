@@ -465,7 +465,7 @@ mod tests {
         let context = app
             .world_mut()
             .spawn((
-                RapierContextSimulation::default(),
+                arena_runtime::physics::simulation(),
                 RapierConfiguration::new(1.),
             ))
             .id();
