@@ -11,20 +11,29 @@ use crate::{
 use arena_core::{device::*, smart_zone};
 use bevy::ecs::system::RunSystemOnce;
 
-const SECOND: usize = 120;
+pub(crate) const SECOND: usize = 120;
 fn catalog() -> Catalog {
     Catalog::load(&test_assets::game_dir(), &mut Default::default()).unwrap()
 }
-fn run(app: &mut App, steps: usize) {
+pub(crate) fn run(app: &mut App, steps: usize) {
     for _ in 0..steps {
         app.update();
     }
 }
 /// Two robots facing each other, `gap` metres between their starting points.
 /// The first one is robot 1, at the garage start, looking along -Z.
-fn duel(first: RobotDefinition, second: RobotDefinition, gap: f32) -> App {
+pub(crate) fn duel(first: RobotDefinition, second: RobotDefinition, gap: f32) -> App {
+    duel_as([1, 2], first, second, gap)
+}
+/// The person drives robot 1 and the computer robot 2, whichever of them stands first.
+pub(crate) fn duel_as(
+    ids: [u32; 2],
+    first: RobotDefinition,
+    second: RobotDefinition,
+    gap: f32,
+) -> App {
     let mut app = garage_with(first);
-    app.world_mut().resource_mut::<Garage>().instance.id = 1;
+    app.world_mut().resource_mut::<Garage>().instance.id = ids[0];
     app.update();
     let (context, mut placement) = {
         let g = app.world().resource::<Garage>();
@@ -40,7 +49,7 @@ fn duel(first: RobotDefinition, second: RobotDefinition, gap: f32) -> App {
                   mut meshes: ResMut<Assets<Mesh>>,
                   mut materials: ResMut<Assets<StandardMaterial>>,
                   mut images: ResMut<Assets<Image>>| {
-                let mut robot = RobotInstance::new(2, context, GarageConfig::default());
+                let mut robot = RobotInstance::new(ids[1], context, GarageConfig::default());
                 robot.group = Group::GROUP_3;
                 robot.placement = Some(placement);
                 spawn::robot(
@@ -72,7 +81,7 @@ fn duel(first: RobotDefinition, second: RobotDefinition, gap: f32) -> App {
     run(&mut app, SECOND);
     app
 }
-fn robot(app: &App, index: usize) -> &RobotInstance {
+pub(crate) fn robot(app: &App, index: usize) -> &RobotInstance {
     &app.world().resource::<Session>().robots[index]
 }
 fn root(app: &App, index: usize) -> Transform {
@@ -123,7 +132,7 @@ fn reserves(app: &App) -> [f32; 2] {
     let rig = robot(app, 0).rig.as_ref().unwrap();
     [rig.electrical.remaining, rig.pneumatic.remaining]
 }
-const TARGET: &str = "AI/Team2/Bot0.bot";
+pub(crate) const TARGET: &str = "AI/Team2/Bot0.bot";
 
 #[test]
 #[ignore = "requires original robots and AI scripts (RA2_GAME_DIR)"]
@@ -231,7 +240,7 @@ fn stock_zones_press_the_controls_of_the_original_scripts() {
 }
 
 /// Puts the opponent's hull into the first zone of robot 1, or far away.
-fn enter_zone(app: &mut App, inside: bool) {
+pub(crate) fn enter_zone(app: &mut App, inside: bool) {
     let target = if inside {
         root(app, 0).translation + root(app, 0).rotation * zone_side(app) * 1.5
     } else {
@@ -245,14 +254,15 @@ fn zone_side(app: &App) -> Vec3 {
     let r = robot(app, 0);
     r.zones[0].center().with_y(0.).normalize()
 }
-fn striking(app: &App) -> bool {
+pub(crate) fn striking(app: &App) -> bool {
     robot(app, 0).states.iter().any(|s| s.burst_time > 0.)
 }
 
 #[test]
 #[ignore = "requires original robots and garage (RA2_GAME_DIR)"]
 fn hammer_strikes_only_while_an_opponent_is_in_its_zone() {
-    let mut app = duel(
+    let mut app = duel_as(
+        [2, 1],
         test_assets::robot("AI/Team13/Bot2.bot"),
         test_assets::robot(TARGET),
         5.,
@@ -263,18 +273,21 @@ fn hammer_strikes_only_while_an_opponent_is_in_its_zone() {
     assert!(!striking(&app), "the hammer fired at nobody");
     let before = hp(&app, 1);
     let mut strikes = 0;
+    let mut seen = 0;
     let mut active = false;
     for _ in 0..10 * SECOND {
         enter_zone(&mut app, true);
         app.update();
         strikes += usize::from(striking(&app) && !active);
         active = striking(&app);
+        seen += usize::from(robot(&app, 0).zones[0].occupied);
     }
     println!(
         "ZONE HAMMER: {strikes} strikes in 10 s, {:.0} HP",
         hp(&app, 1) - before
     );
-    assert!(robot(&app, 0).zones[0].occupied);
+    // Each blow makes the robot hop, which lifts the zone off the opponent for a moment.
+    assert!(seen > 5 * SECOND, "in the zone for {seen} of 1200 steps");
     assert!(strikes >= 2, "it must fire again after returning");
     assert!(hp(&app, 1) > before, "the hammer hit nothing");
     enter_zone(&mut app, false);
@@ -288,7 +301,8 @@ fn hammer_strikes_only_while_an_opponent_is_in_its_zone() {
 #[test]
 #[ignore = "requires original robots and garage (RA2_GAME_DIR)"]
 fn zones_ignore_teammates_dead_robots_and_need_a_control_board() {
-    let mut app = duel(
+    let mut app = duel_as(
+        [2, 1],
         test_assets::robot("AI/Team13/Bot2.bot"),
         test_assets::robot(TARGET),
         5.,
@@ -325,43 +339,18 @@ fn zones_ignore_teammates_dead_robots_and_need_a_control_board() {
 
 #[test]
 #[ignore = "requires original robots and garage (RA2_GAME_DIR)"]
-fn test_robot_zone_reacts_to_a_loose_obstacle_but_not_to_walls_or_itself() {
-    let mut app = garage_with(test_assets::robot("AI/Team13/Bot2.bot"));
-    run(&mut app, SECOND);
-    assert!(!app.world().resource::<Garage>().zones[0].occupied);
-    let (context, at) = {
-        let g = app.world().resource::<Garage>();
-        let body = app.world().get::<Transform>(g.bodies[0]).unwrap();
-        (g.context, body.transform_point(g.zones[0].center()))
-    };
-    let mut crate_ = |kind| {
-        app.world_mut()
-            .spawn((
-                kind,
-                Collider::cuboid(0.1, 0.1, 0.1),
-                Transform::from_translation(at),
-                Velocity::zero(),
-                RapierContextEntityLink(context),
-            ))
-            .id()
-    };
-    let (fixed, loose) = (crate_(RigidBody::Fixed), crate_(RigidBody::Dynamic));
-    app.update();
-    app.world_mut().despawn(fixed);
-    let g = app.world().resource::<Garage>();
-    assert!(g.zones[0].occupied);
-    assert!(g.states.iter().any(|s| s.burst_time > 0.));
-    app.world_mut().despawn(loose);
-    app.update();
-    assert!(!app.world().resource::<Garage>().zones[0].occupied);
-    app.world_mut().spawn((
-        RigidBody::Fixed,
-        Collider::cuboid(0.1, 0.1, 0.1),
-        Transform::from_translation(at),
-        RapierContextEntityLink(context),
-    ));
-    app.update();
-    assert!(!app.world().resource::<Garage>().zones[0].occupied);
+fn zones_do_nothing_for_a_robot_that_a_person_drives() {
+    let mut app = duel(
+        test_assets::robot("AI/Team13/Bot2.bot"),
+        test_assets::robot(TARGET),
+        5.,
+    );
+    for _ in 0..3 * SECOND {
+        enter_zone(&mut app, true);
+        app.update();
+        let r = robot(&app, 0);
+        assert!(!r.zones[0].occupied && r.automatic.is_empty() && !striking(&app));
+    }
 }
 
 #[test]
@@ -599,7 +588,6 @@ fn parts_lost_in_an_earlier_event_round_stay_dead() {
     let device = &garage.devices[0];
     assert!(device.ball.is_none() && !device.state.shot && device.shots == 0);
     assert_eq!(device.shown, 0.);
-    assert!(!garage.zones[0].occupied, "a lost zone still reacts");
     assert!(garage_root(&app).0.is_finite());
 }
 
@@ -833,7 +821,7 @@ fn a_zone_fires_the_experimental_part_wired_to_it() {
         controller: fire,
         key: 0,
     });
-    let mut app = duel(robot_, test_assets::robot(TARGET), 5.);
+    let mut app = duel_as([2, 1], robot_, test_assets::robot(TARGET), 5.);
     enter_zone(&mut app, true);
     run(&mut app, 3);
     assert_eq!(robot(&app, 0).devices[0].state.output, 1.);

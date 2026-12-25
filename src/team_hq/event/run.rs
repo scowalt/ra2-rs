@@ -163,21 +163,6 @@ impl EventRun {
             Stage::Won => "EVENT WON".into(),
         }
     }
-    /// What the announcer says when the bracket opens on the current round. The "head to" lines
-    /// are about the match ahead: "The winner of this match will head to round two!"
-    pub fn announcement(&self) -> Vec<String> {
-        let Stage::Round { round } = self.stage else {
-            return vec![];
-        };
-        let number = round + 1;
-        let mut lines = vec![format!("Event_Round{number}")];
-        if number + 1 == self.total_rounds {
-            lines.push("Event_HeadToFinal".into());
-        } else if number < self.total_rounds {
-            lines.push(format!("Event_HeadToRound{}", number + 1));
-        }
-        lines
-    }
     pub fn begin_match(&mut self) -> Result<(), String> {
         if self.round().is_none() {
             return Err("This event is over".into());
@@ -199,17 +184,6 @@ impl EventRun {
             .checked_sub(repair.seconds)
             .ok_or("There is not enough time left for this repair")?;
         self.wear.repair(component);
-        Ok(())
-    }
-    /// Works down the list and passes over what no longer fits the clock.
-    pub fn repair_all(&mut self) -> Result<(), String> {
-        let remaining = self.bench.as_mut().ok_or("The repair bench is closed")?;
-        for repair in self.wear.repairs() {
-            if let Some(left) = remaining.checked_sub(repair.seconds) {
-                *remaining = left;
-                self.wear.repair(repair.component);
-            }
-        }
         Ok(())
     }
     /// A match left unfinished, or interrupted by quitting the game, counts as a loss.
@@ -450,33 +424,6 @@ mod tests {
     }
 
     #[test]
-    fn the_announcer_opens_each_round_and_names_the_one_after_it() {
-        let rounds = |bots, total| {
-            let mut run = run(bots, total, 5);
-            let mut heard = vec![];
-            for _ in 0..total {
-                heard.push(run.announcement().join(" "));
-                run.finish_match(win());
-            }
-            assert!(run.announcement().is_empty());
-            heard
-        };
-        assert_eq!(
-            rounds(2, 4),
-            [
-                "Event_Round1 Event_HeadToRound2",
-                "Event_Round2 Event_HeadToRound3",
-                "Event_Round3 Event_HeadToFinal",
-                "Event_Round4",
-            ]
-        );
-        assert_eq!(
-            rounds(4, 2),
-            ["Event_Round1 Event_HeadToFinal", "Event_Round2"]
-        );
-    }
-
-    #[test]
     fn a_four_bot_event_is_two_rounds_of_groups_of_four() {
         let mut run = run(4, 2, 11);
         assert_eq!(run.round().unwrap().groups.len(), 4);
@@ -594,30 +541,6 @@ mod tests {
         assert_eq!(run.wear.parts, direct([(4, 0.25)]));
         run.forfeit();
         assert_eq!(run.bench, None);
-    }
-
-    #[test]
-    fn repairing_all_fixes_everything_when_the_clock_allows_it() {
-        let mut run = run(2, 4, 5);
-        run.wear.parts = direct([(0, 0.75), (1, 0.), (4, 0.75)]);
-        assert!(run.repair_all().is_err(), "The bench is closed");
-        assert_eq!(run.wear.parts.len(), 3);
-        run.bench = Some(1800);
-        run.repair_all().unwrap();
-        assert_eq!((run.bench, &run.wear), (Some(0), &Wear::default()));
-    }
-
-    #[test]
-    fn repairing_all_goes_down_the_list_and_passes_over_what_does_not_fit() {
-        let mut run = run(2, 4, 5);
-        run.bench = Some(1800);
-        run.wear.parts = direct([(0, 0.8), (1, 0.), (2, 0.), (4, 0.9)]);
-        run.repair_all().unwrap();
-        assert_eq!(run.bench, Some(240));
-        assert_eq!(run.wear.parts, direct([(2, 0.)]));
-        let before = run.clone();
-        run.repair_all().unwrap();
-        assert_eq!(run, before);
     }
 
     #[test]

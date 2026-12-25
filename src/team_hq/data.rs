@@ -115,13 +115,8 @@ pub fn bind(
             "n/a".into()
         }
     };
-    let league = season.league().name().to_uppercase();
     ui.values
         .insert("season".into(), format!("Season {}", stats.seasons));
-    ui.values.insert(
-        "competition level".into(),
-        format!("{league} LEAGUE STANDINGS"),
-    );
     for (key, value) in [
         ("total seasons", stats.seasons.to_string()),
         ("current rank", rank(season.place())),

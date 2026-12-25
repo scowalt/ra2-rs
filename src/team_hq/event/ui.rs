@@ -8,7 +8,7 @@ use super::{
     spec::EventSpec,
 };
 use crate::{
-    battle::{Announcer, Scene, Session},
+    battle::Session,
     frontend::{Navigation, Page},
     legacy_ui::{
         self, State, UiEvent,
@@ -53,7 +53,6 @@ pub fn input(
     mut nav: ResMut<Navigation>,
     mut session: ResMut<Session>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
-    mut announcer: ResMut<Announcer>,
     options: Res<crate::Options>,
     catalog: Res<crate::editor::catalog::Catalog>,
     mut assets: ResMut<LegacyAssets>,
@@ -84,9 +83,6 @@ pub fn input(
         if let Err(error) = flow::arrive(&mut hq, &data, &mut event, session.error.is_some()) {
             event.message = Some(error);
             event.touch();
-        }
-        for line in event.announce() {
-            announcer.say(Scene::Bracket, format!("Sounds/announcers/{line}.wav"));
         }
     }
     for ui_event in std::mem::take(&mut events.0) {
@@ -159,7 +155,6 @@ pub fn input(
                 Ok(())
             }
             "repair button" => flow::repair(&mut hq, &data, &mut event),
-            "repair all button" => flow::repair_all(&mut hq, &data, &mut event),
             "finished button" => flow::finish_repairs(&mut hq, &data, &mut event),
             "later button" => {
                 let left = flow::leave(&mut hq, &data, &mut event);
@@ -340,6 +335,7 @@ pub fn bind(
     data: Option<Res<NativeData>>,
     catalog: Res<crate::editor::catalog::Catalog>,
     assets: Res<LegacyAssets>,
+    settings: Res<crate::settings::EngineSettings>,
     mut state: ResMut<State>,
     mut last: Local<Option<(Page, u64, u64)>>,
 ) {
@@ -353,7 +349,8 @@ pub fn bind(
         return;
     }
     let stamp = (page, event.revision, session.revision);
-    if *last == Some(stamp) {
+    // An option can change what a page offers.
+    if *last == Some(stamp) && !settings.is_changed() {
         return;
     }
     *last = Some(stamp);

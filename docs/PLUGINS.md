@@ -1,0 +1,68 @@
+# Plugins
+
+The default game is meant to be the original Robot Arena 2. Anything that goes beyond it is a plugin
+in `src/plugins/`, one file each, and every plugin is off until the player switches it on. The core
+still differs from the original in places. Those are faults to correct there, not plugins.
+
+## Switching them on
+
+- **Options > Plugins** lists every plugin. **OK** applies the switches at once, without a restart.
+- `--plugins commentary,repair-all` switches plugins on for one run and saves nothing. The
+  off-screen `--*-check` runs start from default settings, so they need it.
+
+The settings file stores the ids in `plugins`. An id that a build does not know is kept and ignored.
+
+## What there is
+
+| Plugin id | What it adds | The original |
+| --- | --- | --- |
+| `commentary` | The announcer remarks on hits, traps, flips, stalls and knockouts. | The announcer is silent between "Begin" and "End". |
+| `round-calls` | The announcer opens each round when the bracket appears. | The bracket is silent. |
+| `cut-fades` | Introductions dip to black at camera cuts and where the match camera takes over. | Hard cuts. Only the opening fades from black. |
+| `repair-all` | A Repair All button on the repair bench. | Repair Item and Finished. |
+| `turning-prize` | The prize turns in the event results window. | It stands still. |
+| `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
+| `quick-import` | Import Bot works with no slot selected and fills the first empty one. | The button is greyed out until a slot is selected. |
+| `player-zones` | SmartZones also fire for robots that a person drives, in matches and in Test Robot. | They fire only for robots that the computer drives. |
+
+In a multiplayer match the host's settings decide about `commentary` and `player-zones`, because the
+host's game runs the match and sends its sounds to the guests.
+
+## How the layer works
+
+`src/lib.rs` adds `plugins::PluginLayer` after the core, and is the only file outside `src/plugins/`
+that names the layer. A test (`the_core_never_names_the_plugin_layer`) fails when another one does.
+Only the settings, the launch options and the Options window handle the switches.
+The layer may use anything in the core.
+
+`src/plugins/mod.rs` holds the registry: id, name, description and the function that adds the
+plugin's systems. The Options window and `--plugins` need nothing else.
+
+Most plugins only add systems that read the core's state, or that add to a page after the core has
+drawn it. Where that was not enough, the core has a small extension point that does nothing by
+default:
+
+| In the core | Default | Used by |
+| --- | --- | --- |
+| `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
+| `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
+| `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
+
+## Adding one
+
+1. Write `src/plugins/<name>.rs` with an `ID` and an `add` function. Add every system through
+   `while_on(ID, ...)`, so that the switch works at once and without a restart.
+2. Add it to `REGISTRY` in `src/plugins/mod.rs`. Keep the description to one line of the Options
+   window.
+3. If it needs something the core does not offer, add a small extension point to the core. Its
+   default must be what the original does, and it must not mention plugins.
+4. Test both ways with `tests::install`: off gives the original's behaviour, on gives yours.
+5. Add it to the table above, with what the original does.
+
+`tools/event-check.sh` plays competition events in the real game and also checks that the behaviour
+of each plugin except `player-zones` shows up exactly when the plugin is on. Name the plugins in `RA2_PLUGINS`:
+
+```sh
+tools/event-check.sh logs/event
+RA2_PLUGINS=round-calls,repair-all,turning-prize,league-promotion tools/event-check.sh logs/event-plugins
+```

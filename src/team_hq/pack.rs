@@ -155,7 +155,7 @@ fn file_name(name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn game() -> (tempfile_dir::Dir, PathBuf) {

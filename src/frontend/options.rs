@@ -2,15 +2,16 @@
 use super::{Draft, Navigation, Page};
 use crate::{
     legacy_ui::{
-        self, State, UiEvent,
+        self, Cell, State, UiEvent,
         assets::LegacyAssets,
-        controls::{Controls, node},
+        controls::{Controls, decorated, node, set},
         widgets::patch,
     },
     settings::EngineSettings,
 };
 use bevy::prelude::*;
-use std::sync::Arc;
+use ra2_formats::gib::Widget;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Resource, Default)]
 pub(crate) struct OptionsUi(pub State);
@@ -19,7 +20,20 @@ pub(super) enum Tab {
     #[default]
     Video,
     Audio,
+    Plugins,
 }
+/// Optional additions to the game, listed on a tab of their own. The original has none, and then
+/// there is no such tab.
+#[derive(Resource, Default)]
+pub(crate) struct PluginList(pub Vec<PluginItem>);
+#[derive(Clone, Copy)]
+pub(crate) struct PluginItem {
+    /// Saved in `EngineSettings::plugins` while the plugin is on.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+}
+const PLUGIN_LIST: &str = "settings/plugins";
 const RESOLUTIONS: &[[u32; 2]] = &[
     [800, 600],
     [1024, 768],
@@ -70,6 +84,10 @@ pub(super) fn input(
                         *tab = Tab::Audio;
                         overlay.0.popup = None;
                     }
+                    "plugins tab" => {
+                        *tab = Tab::Plugins;
+                        overlay.0.popup = None;
+                    }
                     "ok button" => {
                         super::ui::dispatch(
                             super::ui::Action::Apply,
@@ -106,6 +124,20 @@ pub(super) fn input(
                     "settings/damage_messages/on" => draft.0.damage_messages = true,
                     "settings/event_size/2" => draft.0.event_size = 2,
                     "settings/event_size/4" => draft.0.event_size = 4,
+                    _ if name.starts_with("plugin:") => {
+                        let id = &name["plugin:".len()..];
+                        if !draft.0.plugins.remove(id) {
+                            draft.0.plugins.insert(id.into());
+                        }
+                    }
+                    _ if owner == PLUGIN_LIST => {
+                        let row = overlay.0.scroll.entry(owner).or_default();
+                        if name.ends_with("Less") {
+                            *row = row.saturating_sub(1);
+                        } else if name.ends_with("Down") {
+                            *row += 1;
+                        }
+                    }
                     _ => {
                         if let Some(choice) = name
                             .strip_prefix("choice:")
@@ -174,11 +206,17 @@ pub(super) fn input(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Preference controls bind application resources"
+)]
 pub(super) fn sync(
     nav: Res<Navigation>,
     draft: Res<Draft>,
     applied: Res<EngineSettings>,
     tab: Res<Tab>,
+    plugins: Res<PluginList>,
+    options: Res<crate::Options>,
     mut assets: ResMut<LegacyAssets>,
     mut overlay: ResMut<OptionsUi>,
 ) {
@@ -197,14 +235,25 @@ pub(super) fn sync(
         overlay.0.revision += 1;
         return;
     }
-    if let Err(e) = build(&assets, &draft.0, *tab, &mut overlay.0) {
+    let plugins = Plugins {
+        list: &plugins.0,
+        this_run: &options.plugins,
+    };
+    if let Err(e) = build(&assets, &draft.0, *tab, plugins, &mut overlay.0) {
         warn!("Options UI: {e}");
     }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Plugins<'a> {
+    list: &'a [PluginItem],
+    /// Switched on by `--plugins` until the game closes, whatever the settings say.
+    this_run: &'a BTreeSet<String>,
 }
 pub(super) fn build(
     assets: &LegacyAssets,
     settings: &EngineSettings,
     tab: Tab,
+    plugins: Plugins,
     ui: &mut State,
 ) -> Result<(), String> {
     let controls = Controls(assets);
@@ -217,8 +266,13 @@ pub(super) fn build(
     ui.rebuild();
     ui.checked.insert("video tab".into(), tab == Tab::Video);
     ui.checked.insert("audio tab".into(), tab == Tab::Audio);
+    if !plugins.list.is_empty() {
+        plugins_tab(&mut frame, assets, tab == Tab::Plugins, ui);
+    }
     let mut children = vec![];
-    if tab == Tab::Video {
+    if tab == Tab::Plugins {
+        children.push(plugin_list(&controls, settings, plugins, ui)?);
+    } else if tab == Tab::Video {
         children.push(controls.label("", "Screen Resolution", 4., 17.));
         children.push(controls.dropdown("settings/resolution", [157., 4., 147., 18.])?);
         ui.values.insert(
@@ -325,6 +379,107 @@ pub(super) fn build(
         .push(controls.button("cancel button", "Cancel", [312., 268., 75., 22.])?);
     ui.dialogs.push(Arc::new(frame));
     Ok(())
+}
+
+/// A third tab in the style of the two bitmaps of the original, which move left to make room.
+fn plugins_tab(frame: &mut Widget, assets: &LegacyAssets, selected: bool, ui: &mut State) {
+    let Some(mut tab) = decorated(frame, "audio tab").cloned() else {
+        return;
+    };
+    for (name, x) in [("video tab", 4), ("audio tab", 89)] {
+        patch(frame, name, "Position", &format!("{x} 0 8 0"));
+    }
+    set(&mut tab, "Name", "plugins tab");
+    set(&mut tab, "Position", "174 0 8 0");
+    for picture in &mut tab.children {
+        // The original draws its four states with two bitmaps in different strengths.
+        let ink = picture.value("_ForeColor").to_string();
+        let lit = picture.value("_Filename").ends_with("bc.bmp");
+        let mut face = node("Rectangle", "", [0., 0., 80., 32.], vec![]);
+        set(&mut face, "Filled", "true");
+        let strength = ink.rsplit(' ').next().unwrap_or("1");
+        let shade = if lit {
+            "0.38 0.33 0.56"
+        } else {
+            "0.36 0.36 0.36"
+        };
+        set(&mut face, "FillColor", format!("{shade} {strength}"));
+        set(&mut face, "BorderWidth", 1);
+        set(&mut face, "BorderColor", format!("0.2 0.2 0.2 {strength}"));
+        let mut gear = node("Image", "", [4., 4., 24., 24.], vec![]);
+        set(&mut gear, "_Filename", "common/little_gear.tga");
+        set(&mut gear, "_Alpha", "true");
+        set(&mut gear, "_ForeColor", &ink);
+        let mut caption = Controls(assets).label("", "Plugins", 30., 21.);
+        set(&mut caption, "_Font", "fg_dcn16");
+        set(&mut caption, "_ForeColor", &ink);
+        *picture = node("Group", "", [0., 0., 80., 32.], vec![face, gear, caption]);
+    }
+    ui.checked.insert("plugins tab".into(), selected);
+    fn add(w: &mut Widget, group: &str, tab: &mut Option<Widget>) {
+        if w.name() == group {
+            w.children.extend(tab.take());
+        }
+        for inner in w.wrapped.as_deref_mut().into_iter().chain(&mut w.children) {
+            add(inner, group, tab);
+        }
+    }
+    add(frame, "option category", &mut Some(tab));
+}
+/// One row for each plugin. The whole row is its switch.
+fn plugin_list(
+    controls: &Controls,
+    settings: &EngineSettings,
+    plugins: Plugins,
+    ui: &mut State,
+) -> Result<Widget, String> {
+    const SIZE: [f32; 2] = [312., 198.];
+    let mut list = controls.prototype(
+        "botlab/importbot.gib",
+        "file list",
+        PLUGIN_LIST,
+        [0., 0., SIZE[0], SIZE[1]],
+    )?;
+    patch(&mut list, PLUGIN_LIST, "RowHeight", "33");
+    patch(&mut list, PLUGIN_LIST, "BorderWidth", "0");
+    // The scroll frame around the list has a size of its own.
+    let mut layer = Some(&mut list);
+    while let Some(widget) = layer {
+        set(widget, "Position", "0 0 0 0");
+        set(widget, "Size", format!("{} 0 {} 0", SIZE[0], SIZE[1]));
+        layer = widget.wrapped.as_deref_mut();
+    }
+    let mut rows = vec![];
+    for item in plugins.list {
+        let fixed = plugins.this_run.contains(item.id);
+        let switch = format!("{PLUGIN_LIST}/{}", item.id);
+        ui.checked
+            .insert(switch.clone(), fixed || settings.plugins.contains(item.id));
+        let description = if fixed {
+            "On until the game closes (--plugins)"
+        } else {
+            item.description
+        };
+        let mut small = controls.label("", description, 26., 28.);
+        set(&mut small, "_Font", "fg_mcn14");
+        set(&mut small, "_ForeColor", "0.75 0.75 0.75 1");
+        let row = vec![
+            controls.checkbox(&switch, [4., 8., 16., 16.])?,
+            controls.label("", item.name, 26., 14.),
+            small,
+        ];
+        rows.push(Cell {
+            key: if fixed {
+                String::new()
+            } else {
+                format!("plugin:{}", item.id)
+            },
+            template: Some(Arc::new(node("Group", "", [0., 0., 0., 0.], row))),
+            ..default()
+        });
+    }
+    ui.cells.insert(PLUGIN_LIST.into(), rows);
+    Ok(list)
 }
 
 #[cfg(test)]
@@ -453,6 +608,112 @@ mod tests {
         ));
     }
     #[test]
+    fn plugins_switch_in_the_draft_and_apply_on_ok_only() {
+        let mut app = App::new();
+        let saved = EngineSettings {
+            plugins: ["b".into(), "from-another-build".into()].into(),
+            ..default()
+        };
+        app.insert_resource(Navigation {
+            page: Page::Settings,
+            back: Page::Pause,
+        })
+        .insert_resource(saved.clone())
+        .insert_resource(Draft(saved.clone()))
+        .init_resource::<legacy_ui::Events>()
+        .init_resource::<OptionsUi>()
+        .init_resource::<Tab>()
+        .init_resource::<LegacyAssets>()
+        .init_resource::<crate::ui_sound::Sounds>()
+        .init_resource::<super::super::ui::Status>()
+        .add_systems(Update, input);
+        let click = |app: &mut App, name: &str, owner: &str| {
+            app.world_mut()
+                .resource_mut::<legacy_ui::Events>()
+                .0
+                .push(UiEvent::Activate {
+                    name: name.into(),
+                    owner: owner.into(),
+                    point: Vec2::ZERO,
+                    double: false,
+                });
+            app.update();
+        };
+        let applied = |app: &App| app.world().resource::<EngineSettings>().plugins.clone();
+        click(&mut app, "plugins tab", "");
+        assert!(*app.world().resource::<Tab>() == Tab::Plugins);
+        click(&mut app, "plugin:a", PLUGIN_LIST);
+        click(&mut app, "plugin:b", PLUGIN_LIST);
+        assert_eq!(applied(&app), saved.plugins);
+        click(&mut app, "cancel button", "");
+        assert_eq!(applied(&app), saved.plugins);
+
+        app.world_mut().resource_mut::<Navigation>().page = Page::Settings;
+        app.world_mut().resource_mut::<Draft>().0 = saved;
+        click(&mut app, "plugin:a", PLUGIN_LIST);
+        click(&mut app, "plugin:b", PLUGIN_LIST);
+        click(&mut app, "ok button", "");
+        assert!(applied(&app).iter().eq(["a", "from-another-build"]));
+
+        let scroll = |app: &App| app.world().resource::<OptionsUi>().0.scroll[PLUGIN_LIST];
+        app.world_mut().resource_mut::<Navigation>().page = Page::Settings;
+        click(&mut app, "settings/plugins/Down", PLUGIN_LIST);
+        assert_eq!(scroll(&app), 1);
+        click(&mut app, "settings/plugins/Less", PLUGIN_LIST);
+        assert_eq!(scroll(&app), 0);
+    }
+    #[test]
+    fn the_plugins_tab_lists_what_is_installed_beside_the_original_tabs() {
+        let Some(root) = std::env::var_os("RA2_GAME_DIR") else {
+            return;
+        };
+        let assets = LegacyAssets::load(std::path::Path::new(&root)).unwrap();
+        let list = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| PluginItem {
+            id,
+            name: "Battle Commentary",
+            description: "The announcer remarks on hits, flips and knockouts",
+        });
+        let plugins = Plugins {
+            list: &list,
+            this_run: &["c".to_string()].into(),
+        };
+        let settings = EngineSettings {
+            plugins: ["b".into()].into(),
+            ..default()
+        };
+        let mut ui = State::default();
+        let show = |ui: &mut State, tab, file| {
+            build(&assets, &settings, tab, plugins, ui).unwrap();
+            let frame = legacy_ui::layout::compose(&assets, ui, 800, 600);
+            let hits = ["video tab", "audio tab", "plugins tab"]
+                .map(|name| frame.hits.iter().find(|h| h.name == name).unwrap().rect);
+            assert!(hits[0].max.x < hits[1].min.x && hits[1].max.x < hits[2].min.x);
+            for hit in &frame.hits {
+                let shown = hit.rect.intersect(hit.clip);
+                assert_eq!(shown, hit.rect, "Clipped control {}", hit.name);
+            }
+            save_bmp(&frame.pixels, file);
+            frame
+        };
+        show(&mut ui, Tab::Video, "options-video-with-plugins.bmp");
+        let frame = show(&mut ui, Tab::Plugins, "options-plugins.bmp");
+        let rows = |frame: &legacy_ui::layout::Frame| -> Vec<String> {
+            let rows = frame.hits.iter().filter(|h| h.kind == "Cell");
+            rows.map(|h| h.name.clone()).collect()
+        };
+        // The one from the command line stays as it is.
+        assert_eq!(
+            rows(&frame),
+            ["plugin:a", "plugin:b", "plugin:d", "plugin:e", "plugin:f"]
+        );
+        let on = |id: &str| ui.checked[&format!("{PLUGIN_LIST}/{id}")];
+        assert_eq!(["a", "b", "c"].map(on), [false, true, true]);
+        assert_eq!(frame.scroll_limits[PLUGIN_LIST], 2);
+        ui.scroll.insert(PLUGIN_LIST.into(), 2);
+        let frame = show(&mut ui, Tab::Plugins, "options-plugins-scrolled.bmp");
+        assert!(rows(&frame).contains(&"plugin:h".into()));
+    }
+    #[test]
     fn native_options_geometry_fonts_and_resource_swap() {
         let Some(root) = std::env::var_os("RA2_GAME_DIR") else {
             return;
@@ -460,6 +721,10 @@ mod tests {
         let mut assets = LegacyAssets::load(std::path::Path::new(&root)).unwrap();
         let mut ui = State::default();
         let settings = EngineSettings::default();
+        let no_plugins = Plugins {
+            list: &[],
+            this_run: &BTreeSet::new(),
+        };
         let main = assets.widget("mainmenu/mainmenu.gib").unwrap();
         ui.root = Some(main);
         let main = legacy_ui::layout::compose(&assets, &ui, 800, 600);
@@ -468,9 +733,10 @@ mod tests {
             (Tab::Video, "options-video.bmp"),
             (Tab::Audio, "options-audio.bmp"),
         ] {
-            build(&assets, &settings, tab, &mut ui).unwrap();
+            build(&assets, &settings, tab, no_plugins, &mut ui).unwrap();
             let frame = legacy_ui::layout::compose(&assets, &ui, 800, 600);
             assert!(frame.hits.iter().any(|h| h.name == "ok button"));
+            assert!(!frame.hits.iter().any(|h| h.name == "plugins tab"));
             for h in &frame.hits {
                 assert!(
                     !h.rect.intersect(h.clip).is_empty(),
@@ -503,7 +769,7 @@ mod tests {
                 damage_messages: enabled,
                 ..default()
             };
-            build(&assets, &settings, Tab::Video, &mut ui).unwrap();
+            build(&assets, &settings, Tab::Video, no_plugins, &mut ui).unwrap();
             let frame = legacy_ui::layout::compose(&assets, &ui, 800, 600);
             for (name, checked) in [
                 ("settings/damage_messages/on", enabled),
@@ -513,7 +779,7 @@ mod tests {
                 assert_eq!(ui.checked.get(name), Some(&checked));
             }
         }
-        build(&assets, &settings, Tab::Video, &mut ui).unwrap();
+        build(&assets, &settings, Tab::Video, no_plugins, &mut ui).unwrap();
         ui.popup = Some("settings/msaa".into());
         ui.focused = "preserved".into();
         let old = legacy_ui::layout::compose(&assets, &ui, 800, 600);

@@ -16,6 +16,7 @@ mod garage;
 mod launch;
 mod legacy_ui;
 mod multiplayer;
+mod plugins;
 mod settings;
 mod shutdown;
 mod team_hq;
@@ -43,7 +44,7 @@ use bevy_rapier3d::prelude::*;
 
 const STEP: f64 = 1.0 / 120.0;
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, Default)]
 pub struct Options {
     pub smoke_test: bool,
     pub config: std::path::PathBuf,
@@ -61,6 +62,8 @@ pub struct Options {
     pub destruction_check: bool,
     pub damage_demo: bool,
     pub damage_check: bool,
+    /// Ids of plugins that are on for this run only, on top of the saved settings.
+    pub plugins: std::collections::BTreeSet<String>,
 }
 
 /// Command-line entry point shared by every desktop platform.
@@ -144,14 +147,14 @@ pub fn run(options: Options) {
         .insert_resource(preferences)
         .insert_resource(store)
         .insert_resource(ClearColor(Color::srgb(0.045, 0.065, 0.10)));
-    let plugins = desktop::plugins(window);
+    let engine = desktop::plugins(window);
     if offscreen_check {
-        app.add_plugins(plugins.disable::<bevy::winit::WinitPlugin>())
+        app.add_plugins(engine.disable::<bevy::winit::WinitPlugin>())
             .add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(
                 std::time::Duration::from_secs_f64(1. / 60.),
             ));
     } else {
-        app.add_plugins(plugins);
+        app.add_plugins(engine);
     }
     app.add_plugins((
         shutdown::ShutdownPlugin,
@@ -171,6 +174,7 @@ pub fn run(options: Options) {
         gamepad::GamepadPlugin,
     ));
     app.add_plugins(effects::EffectsPlugin);
+    app.add_plugins(plugins::PluginLayer);
     #[cfg(mobile)]
     app.add_plugins(touch::TouchPlugin);
     #[cfg(target_os = "ios")]

@@ -41,10 +41,10 @@ King of the Hill and Tabletop keep their rules. Matches between AI teams have no
 draw picks each winner. A match that ends with no winner is replayed. Leaving a started match,
 choosing End Match in the pause menu, or closing the game during a match counts as a loss.
 
-When the bracket opens on a round, the announcer says "We begin round one of the event. The winner
-of this match will head to round two!" (`EventRun::announcement`). A round is announced once per
-visit; the last round has no second line. The `Event_*` recordings ship with the original, but its
-executable never plays them.
+The bracket is silent, as in the original. The `Event_*` recordings ship with it, but its executable
+never plays them. The [plugin](PLUGINS.md) `round-calls` does: "We begin round one of the event. The
+winner of this match will head to round two!" A round is announced once per visit, and the last round
+has no second line.
 
 Rounds won pick the prize: the event lists `rounds + 1` prizes, the last for winning the event.
 
@@ -54,8 +54,11 @@ The player's robot keeps its damage for the whole event. Winning any round but t
 original repair bench (`repairs.gib`, `team_hq/event/bench.rs`) before the bracket. The bench
 shows the damaged robot, a clock and the damaged parts with the time each repair takes. Drag to
 turn the robot, and use the wheel to zoom. **Repair Item** fixes the selected part and spends its
-time. **Repair All** goes down the list and fixes every part there is time for. **Finished** closes
-the bench until the next win, and unspent time is lost.
+time. **Finished** closes the bench until the next win, and unspent time is lost.
+
+The [plugin](PLUGINS.md) `repair-all` adds a **Repair All** button. It goes down the list, where the
+parts that broke off come first, and passes over a part that takes more time than is left. It is
+greyed out when none fits.
 
 The original's executable gives these rules:
 
@@ -76,8 +79,6 @@ These rules are ours:
 
 * The bench shows the robot with its parts missing until you select one. The original shows it
   whole and transparent from the start.
-* **Repair All** is not in the original. The parts that broke off come first, as in the list. A part
-  that takes more time than is left is passed over, and the button is disabled when none fits.
 * A draw is replayed with the damage the robot started that round with.
 * Batteries and air tanks are full again for every match, and AI robots start every match undamaged.
 * The robot cannot be edited in the workshop during its event, also not from a multiplayer room,
@@ -105,13 +106,13 @@ Event page. It stays while Options is open over the window.
 | light on the walls and floor | painted into their texture, so they are drawn unlit |
 | banner | the player's team logo, as in the original; the arena's sample logo if that file is missing |
 
-Two choices are ours:
+The prize stands still. In the original EXE the results window adds the prize to the arena, and we
+found no code there that turns it. The [plugin](PLUGINS.md) `turning-prize` turns it once every 16
+seconds on its pedestal.
 
-* The prize turns once every 16 seconds, and its pedestal stands still. In the original EXE the
-  results window adds the prize to the arena, and we found no code there that turns it.
-* The brightness of the two lights is set by eye. The original does not fade its lights with
-  distance and Bevy does, so each light is scaled to reach the prize at its full strength.
-  `UI/teamhq/winner_temp.bmp`, the game's own picture of this scene, is the reference.
+One choice is ours: the brightness of the two lights is set by eye. The original does not fade its
+lights with distance and Bevy does, so each light is scaled to reach the prize at its full strength.
+`UI/teamhq/winner_temp.bmp`, the game's own picture of this scene, is the reference.
 
 The second prize of Robo-Depot is an autographed photo of an astronaut, but the event lists name only
 the folder `Arenas\event_results\prizes\` for it. The game ships that photo, so `Prize::new` in
@@ -250,12 +251,14 @@ the best rank, the cleared points and the new schedule to Teams.txt in one step
 (`team_hq/event/season_end.rs`). Nothing is written before that, so a game closed on these windows
 shows them again when Team HQ opens.
 
+No team changes league. The original has names for an Amateur, a Semi-Professional and a
+Professional League (`0x4fa7e0`), but no code ever moves a team out of Amateur, Teams.txt has no
+place for a league, and the League tab only says "LEAGUE STANDINGS". With the [plugin](PLUGINS.md) `league-promotion` each Golden Sawblade moves the
+team up one league, and no team is relegated. The league is counted from the prize list, so Teams.txt
+needs no extra field.
+
 These parts differ from the original:
 
-* **League tiers.** The original names the tiers Amateur, Semi-Professional and Professional
-  (`0x4fa7e0`), but no code ever moves a team out of Amateur, and Teams.txt has no place for a
-  tier. Here each Golden Sawblade promotes the team one tier, up to Professional, and no team is
-  relegated. The tier is counted from the prize list, so Teams.txt needs no extra field.
 * **First place sees the standings too.** The original opens only the Golden Sawblade window.
 * **The messages** in `season_results.gib` are this port's own words, because the original texts
   exist only inside the executable. The Golden Sawblade text comes from the original file.
