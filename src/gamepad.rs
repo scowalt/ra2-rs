@@ -1,13 +1,5 @@
-//! Gamepad adapter: reads pads for the joystick slots of a robot's wiring, and turns the rest of
-//! the pad into levels of the robot's own keys.
-//!
-//! A slot bound to a pad input in the Workshop reads exactly that input ([`joystick`]). Keyboard
-//! slots get an automatic mapping instead: the left stick drives the chassis through the same
-//! wiring analysis as the touch stick, and the remaining keys are assigned to pad inputs by
-//! [`arena_input::pad::bindings`]. Inputs that a joystick slot uses are never mapped again. Both
-//! are read where keyboard keys are sampled, so the simulation, network and replay see key levels.
-use arena_core::{mechanism::Rig, robot::RobotDefinition};
-use arena_input::pad::{self, Axis, Binding, Source};
+//! Read the joystick inputs saved in Wiring and capture new bindings.
+use arena_input::pad;
 use bevy::{
     input::{
         InputSystems,
@@ -15,11 +7,7 @@ use bevy::{
     },
     prelude::*,
 };
-use ra2_formats::bot_input::{BotInput, JOYSTICK_INPUTS, JoystickInput};
-use std::{
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use ra2_formats::bot_input::{JOYSTICK_INPUTS, JoystickInput};
 
 /// How a pad produces the level of one native joystick input.
 enum Reading {
@@ -77,36 +65,8 @@ const INPUTS: [(usize, &str, Reading); 24] = [
     ),
 ];
 
-/// Native joystick code of a pad input used by the automatic mapping.
-fn code(source: Source) -> usize {
-    match source {
-        Source::Button(b) => match b {
-            pad::Button::LeftTrigger => 4,
-            pad::Button::RightTrigger => 5,
-            pad::Button::South => 16,
-            pad::Button::East => 17,
-            pad::Button::West => 18,
-            pad::Button::North => 19,
-            pad::Button::LeftBumper => 20,
-            pad::Button::RightBumper => 21,
-        },
-        Source::Positive(a) => match a {
-            Axis::RightX => 6,
-            Axis::RightY => 9,
-            Axis::DPadX => 49,
-            Axis::DPadY => 48,
-        },
-        Source::Negative(a) => match a {
-            Axis::RightX => 7,
-            Axis::RightY => 8,
-            Axis::DPadX => 51,
-            Axis::DPadY => 50,
-        },
-    }
-}
-
 /// Level 0..=1 of every native joystick input of one pad.
-type Levels = [f32; JOYSTICK_INPUTS];
+pub(crate) type Levels = [f32; JOYSTICK_INPUTS];
 
 fn read(pad: &Gamepad) -> Levels {
     let mut levels = [0.0; JOYSTICK_INPUTS];
@@ -122,115 +82,37 @@ fn read(pad: &Gamepad) -> Levels {
     levels
 }
 
-struct State {
-    hash: u64,
-    name: String,
-    drive: Option<crate::touch::DriveMap>,
-    bindings: Vec<Binding>,
-    /// Native joystick codes used by the robot's own wiring.
-    claimed: Vec<usize>,
-    seen: bool,
-    /// When a frame last found the robot driven.
-    driven: Option<Instant>,
-    levels: Vec<(i32, f32)>,
-    /// Pads by native joystick index. A pad keeps its place while it is disconnected, unless
-    /// another one connects in the meantime.
-    pads: Vec<(Entity, Option<Levels>)>,
-    pressed: Option<JoystickInput>,
+#[derive(Resource, Default)]
+pub(crate) struct Pads {
+    devices: Vec<(Entity, Option<Levels>)>,
+    pub pressed: Option<JoystickInput>,
+    /// Extra levels last for one frame. They never count as new presses in Wiring.
+    pub keys: Vec<(i32, f32)>,
+    pub missing: Option<Levels>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State {
-    hash: 0,
-    name: String::new(),
-    drive: None,
-    bindings: Vec::new(),
-    claimed: Vec::new(),
-    seen: false,
-    driven: None,
-    levels: Vec::new(),
-    pads: Vec::new(),
-    pressed: None,
-});
-
-/// Native joystick codes the robot's wiring listens to.
-fn claimed(robot: &RobotDefinition) -> Vec<usize> {
-    robot
-        .controllers
-        .iter()
-        .flat_map(|c| &c.keys)
-        .filter_map(|record| match BotInput::parse(record)? {
-            BotInput::Joystick(input) => Some(input.code()),
-            BotInput::Key(_) => None,
-        })
-        .collect()
-}
-
-/// The network samples controls in fixed steps, and a fast display draws several frames between
-/// two of them. The automatic mapping stays alive that long after the last [`demand`].
-const DEMAND_LASTS: Duration = Duration::from_millis(100);
-
-/// Called by code that feeds the robot's controls from keys, whenever it does.
-pub fn demand(robot: &RobotDefinition, rig: Option<&Rig>) {
-    let hash = crate::touch::signature(robot) ^ u64::from(rig.is_some());
-    let Ok(mut s) = STATE.lock() else { return };
-    if s.hash != hash || s.name != robot.name {
-        s.hash = hash;
-        s.name = robot.name.clone();
-        s.drive = rig.and_then(|rig| crate::touch::DriveMap::new(robot, rig));
-        s.claimed = claimed(robot);
-        let driven = s.drive.as_ref().map(|d| d.codes()).unwrap_or_default();
-        let specs: Vec<_> = crate::touch::specs(robot)
-            .into_iter()
-            .filter(|spec| !driven.contains(&spec.code))
-            .collect();
-        s.bindings = pad::bindings(&specs, |source| s.claimed.contains(&code(source)));
-        info!(
-            "Gamepad mapping for {}: {}",
-            robot.name,
-            s.bindings
-                .iter()
-                .map(|b| format!("{:?} -> {}", b.source, b.name))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+impl Pads {
+    pub fn connected(&self) -> impl Iterator<Item = &Levels> {
+        self.devices
+            .iter()
+            .filter_map(|(_, levels)| levels.as_ref())
     }
-    s.seen = true;
-}
 
-/// Level 0..=1 the automatic mapping gives to a native key code.
-pub fn analog(code: i32) -> f32 {
-    STATE
-        .lock()
-        .map(|s| {
-            s.levels
-                .iter()
-                .filter(|(c, _)| *c == code)
-                .map(|(_, l)| *l)
-                .fold(0.0, f32::max)
-        })
-        .unwrap_or(0.0)
-}
-
-/// Level 0..=1 of a joystick slot. A robot wired for a second or third pad reads any connected
-/// pad when that one is missing, so it stays playable on a machine with fewer pads.
-pub fn joystick(input: JoystickInput) -> f32 {
-    let Ok(s) = STATE.lock() else { return 0.0 };
-    match s.pads.get(input.device) {
-        Some((_, Some(levels))) => levels[input.code()],
-        _ => connected(&s.pads)
-            .map(|levels| levels[input.code()])
-            .fold(0.0, f32::max),
+    pub fn key(&self, code: i32) -> f32 {
+        self.keys
+            .iter()
+            .filter(|(c, _)| *c == code)
+            .map(|(_, l)| *l)
+            .fold(0., f32::max)
     }
-}
 
-fn connected(pads: &[(Entity, Option<Levels>)]) -> impl Iterator<Item = &Levels> {
-    pads.iter().filter_map(|(_, levels)| levels.as_ref())
-}
-
-/// The pad input that went down this frame. One held since before does not count, so a stick
-/// still deflected from the previous binding is not captured twice.
-pub fn just_pressed() -> Option<JoystickInput> {
-    STATE.lock().ok()?.pressed
+    pub fn joystick(&self, input: JoystickInput) -> f32 {
+        self.devices
+            .get(input.device)
+            .and_then(|(_, levels)| levels.as_ref())
+            .or(self.missing.as_ref())
+            .map_or(0., |levels| levels[input.code()])
+    }
 }
 
 /// Name of a joystick slot for the Workshop, e.g. `L Stick Up`, `Pad A` or `P2 D-Pad Left`.
@@ -249,15 +131,16 @@ pub struct GamepadPlugin;
 
 impl Plugin for GamepadPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, update.after(InputSystems));
+        app.init_resource::<Pads>()
+            .add_systems(PreUpdate, update.after(InputSystems));
     }
 }
 
-fn update(pads: Query<(Entity, &Gamepad)>) {
-    let Ok(mut guard) = STATE.lock() else { return };
-    let s = &mut *guard;
-    let before = s.pads.clone();
-    for (_, levels) in &mut s.pads {
+pub(crate) fn update(pads: Query<(Entity, &Gamepad)>, mut s: ResMut<Pads>) {
+    s.keys.clear();
+    s.missing = None;
+    let before = s.devices.clone();
+    for (_, levels) in &mut s.devices {
         *levels = None;
     }
     // Bevy keeps the entity of a pad that reconnects. Known pads go first, so that a new one
@@ -267,18 +150,18 @@ fn update(pads: Query<(Entity, &Gamepad)>) {
         .partition(|(entity, _)| before.iter().any(|(e, _)| e == entity));
     for (entity, pad) in known.into_iter().chain(new) {
         let place = s
-            .pads
+            .devices
             .iter()
             .position(|(e, _)| *e == entity)
-            .or_else(|| s.pads.iter().position(|(_, levels)| levels.is_none()));
+            .or_else(|| s.devices.iter().position(|(_, levels)| levels.is_none()));
         let slot = (entity, Some(read(pad)));
         match place {
-            Some(place) => s.pads[place] = slot,
-            None => s.pads.push(slot),
+            Some(place) => s.devices[place] = slot,
+            None => s.devices.push(slot),
         }
     }
     s.pressed = s
-        .pads
+        .devices
         .iter()
         .zip(&before)
         .enumerate()
@@ -292,53 +175,22 @@ fn update(pads: Query<(Entity, &Gamepad)>) {
         .flatten()
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, input)| input);
-
-    s.levels.clear();
-    let now = Instant::now();
-    if std::mem::take(&mut s.seen) {
-        s.driven = Some(now);
-    }
-    if s.driven.is_none_or(|at| now - at > DEMAND_LASTS) {
-        return;
-    }
-    // A stick axis bound in the Workshop no longer drives the robot automatically.
-    let free = |axis: [usize; 2]| f32::from(!axis.iter().any(|code| s.claimed.contains(code)));
-    let (free_x, free_y) = (free([0, 1]), free([2, 3]));
-    for levels in connected(&s.pads) {
-        let forward = (levels[3] - levels[2]) * free_y;
-        let turn = (levels[1] - levels[0]) * free_x;
-        if let Some(drive) = s.drive.as_mut()
-            && (forward != 0.0 || turn != 0.0)
-        {
-            s.levels.extend(drive.levels(forward, turn));
-        }
-        for b in &s.bindings {
-            let level = levels[code(b.source)];
-            if level > 0.0 {
-                s.levels.push((b.code, level));
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::garage::{Garage, tests::native_garage};
     use bevy::input::gamepad::GamepadInput;
+    use ra2_formats::bot_input::BotInput;
 
     use arena_core::{
         mechanism::{Command, Controls},
-        robot::{ControlBinding, Controller},
+        robot::{ControlBinding, Controller, RobotDefinition},
     };
 
-    /// The adapter keeps one state per process, so tests that feed it pads take turns.
-    pub(crate) static PADS: Mutex<()> = Mutex::new(());
-
     pub(crate) fn pads<const N: usize>() -> (App, [Entity; N]) {
-        STATE.lock().unwrap().pads.clear();
         let mut app = App::new();
-        app.add_systems(PreUpdate, update);
+        app.add_plugins(GamepadPlugin);
         let pads = [(); N].map(|()| app.world_mut().spawn(Gamepad::default()).id());
         app.update();
         (app, pads)
@@ -390,14 +242,16 @@ pub(crate) mod tests {
         ra2_formats::bot::decode(&bytes).unwrap()
     }
 
-    fn evaluate(robot: &RobotDefinition, controls: &mut Controls) -> Vec<Command> {
+    fn evaluate(app: &App, robot: &RobotDefinition, controls: &mut Controls) -> Vec<Command> {
         let keys = ButtonInput::<KeyCode>::default();
-        controls.evaluate(robot, &crate::editor::controls::samples(robot, &keys, true))
+        controls.evaluate(
+            robot,
+            &crate::editor::controls::samples(robot, &keys, app.world().get_resource(), true),
+        )
     }
 
     #[test]
     fn pad_bindings_saved_in_a_bot_drive_analog_switch_and_button_controls() {
-        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
         let robot = wired(&[
             (
                 1,
@@ -409,74 +263,61 @@ pub(crate) mod tests {
         ]);
         let mut controls = Controls::default();
         let (mut app, [pad]) = pads();
-        let idle = evaluate(&robot, &mut controls);
+        let idle = evaluate(&app, &robot, &mut controls);
         assert!(idle.iter().all(|c| c.drive == 0. && !c.fire));
 
-        // No code called `demand`: explicit bindings do not depend on the automatic mapping.
         set(&mut app, pad, GamepadAxis::LeftStickY, 0.575);
-        let half = evaluate(&robot, &mut controls)[1].drive;
+        let half = evaluate(&app, &robot, &mut controls)[1].drive;
         assert!((half - 0.5).abs() < 0.001, "half a stick gave {half}");
         set(&mut app, pad, GamepadAxis::LeftStickY, -1.);
-        assert_eq!(evaluate(&robot, &mut controls)[1].drive, -1.);
+        assert_eq!(evaluate(&app, &robot, &mut controls)[1].drive, -1.);
         set(&mut app, pad, GamepadAxis::LeftStickY, 0.1);
-        assert_eq!(evaluate(&robot, &mut controls)[1].drive, 0.);
+        assert_eq!(evaluate(&app, &robot, &mut controls)[1].drive, 0.);
 
         set(&mut app, pad, GamepadButton::South, 1.);
-        assert_eq!(evaluate(&robot, &mut controls)[2].drive, 1.);
+        assert_eq!(evaluate(&app, &robot, &mut controls)[2].drive, 1.);
         set(&mut app, pad, GamepadButton::South, 0.);
-        assert_eq!(evaluate(&robot, &mut controls)[2].drive, 1.);
+        assert_eq!(evaluate(&app, &robot, &mut controls)[2].drive, 1.);
         set(&mut app, pad, GamepadButton::South, 1.);
-        assert_eq!(evaluate(&robot, &mut controls)[2].drive, 0.);
+        assert_eq!(evaluate(&app, &robot, &mut controls)[2].drive, 0.);
 
         set(&mut app, pad, GamepadButton::RightTrigger2, 1.);
-        assert!(evaluate(&robot, &mut controls)[3].fire);
-        assert!(!evaluate(&robot, &mut controls)[3].fire, "fired twice");
+        assert!(evaluate(&app, &robot, &mut controls)[3].fire);
+        assert!(
+            !evaluate(&app, &robot, &mut controls)[3].fire,
+            "fired twice"
+        );
 
         let keys = ButtonInput::<KeyCode>::default();
-        let off = crate::editor::controls::samples(&robot, &keys, false);
+        let off =
+            crate::editor::controls::samples(&robot, &keys, app.world().get_resource(), false);
         assert!(off.iter().flatten().all(|l| *l == 0.));
     }
 
     #[test]
-    fn automatic_mapping_leaves_bound_inputs_to_their_bindings() {
-        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
-        let space = BotInput::Key(57).record();
-        let robot = wired(&[
-            (4, &[joystick_record(0, 5)], &["Fire"]),
-            (4, &[space], &["Fire"]),
-        ]);
-        let (mut app, [pad]) = pads();
-        let mut fired = |button| {
-            demand(&robot, None);
-            set(&mut app, pad, button, 1.);
-            let levels = evaluate(&robot, &mut Controls::default());
-            set(&mut app, pad, button, 0.);
-            [levels[1].fire, levels[2].fire]
-        };
-        assert_eq!(fired(GamepadButton::RightTrigger2), [true, false]);
-        assert_eq!(fired(GamepadButton::South), [false, true]);
-    }
-
-    #[test]
-    fn bindings_tell_pads_apart_and_fall_back_when_a_pad_is_missing() {
-        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
+    fn bindings_read_only_the_saved_pad() {
         let [first, second, third] =
             [0, 1, 2].map(|device| JoystickInput::new(device, 16).unwrap());
         let (mut app, [_, pad]) = pads();
         set(&mut app, pad, GamepadButton::South, 1.);
-        assert_eq!(just_pressed(), Some(second));
-        assert_eq!([first, second, third].map(joystick), [0., 1., 1.]);
+        assert_eq!(app.world().resource::<Pads>().pressed, Some(second));
+        assert_eq!(
+            [first, second, third].map(|input| app.world().resource::<Pads>().joystick(input)),
+            [0., 1., 0.]
+        );
         app.world_mut().entity_mut(pad).remove::<Gamepad>();
         app.update();
-        assert_eq!([first, second, third].map(joystick), [0.; 3]);
+        assert_eq!(
+            [first, second, third].map(|input| app.world().resource::<Pads>().joystick(input)),
+            [0.; 3]
+        );
     }
 
     #[test]
     fn a_pad_keeps_its_number_when_others_come_and_go() {
-        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
         let [one, two] = [0, 1].map(|device| JoystickInput::new(device, 16).unwrap());
         let mut app = App::new();
-        app.add_systems(PreUpdate, update);
+        app.add_plugins(GamepadPlugin);
         // Bevy reuses freed entities, so a pad that connects later can have a lower index.
         let mut entities = [(); 3].map(|()| app.world_mut().spawn_empty().id());
         entities.sort_by_key(|e| std::cmp::Reverse(e.index_u32()));
@@ -485,58 +326,47 @@ pub(crate) mod tests {
             app.world_mut().entity_mut(pad).insert(Gamepad::default());
             app.update();
         };
-        STATE.lock().unwrap().pads.clear();
         connect(&mut app, first);
         set(&mut app, first, GamepadButton::South, 1.);
         connect(&mut app, second);
-        assert_eq!([one, two].map(joystick), [1., 0.]);
+        assert_eq!(
+            [one, two].map(|input| app.world().resource::<Pads>().joystick(input)),
+            [1., 0.]
+        );
 
         // The first pad drops out and returns: the second stays the second.
         app.world_mut().entity_mut(first).remove::<Gamepad>();
         app.update();
         set(&mut app, second, GamepadButton::South, 1.);
-        assert_eq!(just_pressed(), Some(two));
-        assert_eq!([one, two].map(joystick), [1., 1.], "no fallback");
+        assert_eq!(app.world().resource::<Pads>().pressed, Some(two));
+        assert_eq!(
+            [one, two].map(|input| app.world().resource::<Pads>().joystick(input)),
+            [0., 1.]
+        );
         connect(&mut app, first);
-        assert_eq!([one, two].map(joystick), [0., 1.]);
+        assert_eq!(
+            [one, two].map(|input| app.world().resource::<Pads>().joystick(input)),
+            [0., 1.]
+        );
 
         // A different pad replaces the first for good.
         app.world_mut().entity_mut(first).remove::<Gamepad>();
         app.update();
         connect(&mut app, third);
         set(&mut app, third, GamepadButton::South, 1.);
-        assert_eq!(just_pressed(), Some(one));
-    }
-
-    #[test]
-    fn automatic_mapping_survives_frames_between_fixed_steps_and_then_stops() {
-        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
-        let robot = wired(&[(4, &[BotInput::Key(57).record()], &["Fire"])]);
-        let (mut app, [pad]) = pads();
-        // Moves the last demand in time, so a slow machine cannot change the result.
-        let shift = |by: fn(Instant) -> Instant| {
-            let mut s = STATE.lock().unwrap();
-            s.driven = s.driven.map(by);
-        };
-        demand(&robot, None);
-        set(&mut app, pad, GamepadButton::RightTrigger2, 1.);
-        assert_eq!(analog(57), 1.);
-        shift(|at| at + Duration::from_secs(600));
-        app.update();
-        app.update();
-        assert_eq!(analog(57), 1.);
-        shift(|at| at - Duration::from_secs(600) - DEMAND_LASTS);
-        app.update();
-        assert_eq!(analog(57), 0.);
+        assert_eq!(app.world().resource::<Pads>().pressed, Some(one));
     }
 
     #[test]
     fn capture_reports_a_new_press_once_and_ignores_a_resting_or_held_pad() {
-        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
         let (mut app, [pad]) = pads();
-        assert_eq!(just_pressed(), None);
+        assert_eq!(app.world().resource::<Pads>().pressed, None);
         set(&mut app, pad, GamepadAxis::LeftStickX, 0.3);
-        assert_eq!(just_pressed(), None, "a drifting stick was captured");
+        assert_eq!(
+            app.world().resource::<Pads>().pressed,
+            None,
+            "a drifting stick was captured"
+        );
         for (code, name, reading) in &INPUTS {
             let mut pad_mut = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
             *pad_mut = Gamepad::default();
@@ -552,11 +382,19 @@ pub(crate) mod tests {
                 }
             };
             app.update();
-            let input = just_pressed().unwrap_or_else(|| panic!("{name} was not captured"));
+            let input = app
+                .world()
+                .resource::<Pads>()
+                .pressed
+                .unwrap_or_else(|| panic!("{name} was not captured"));
             assert_eq!((input.device, input.code()), (0, *code));
             assert_eq!(label(input), *name);
             app.update();
-            assert_eq!(just_pressed(), None, "{name} was captured while held");
+            assert_eq!(
+                app.world().resource::<Pads>().pressed,
+                None,
+                "{name} was captured while held"
+            );
         }
     }
 
@@ -566,103 +404,5 @@ pub(crate) mod tests {
         assert_eq!(name(1, 51), "P2 D-Pad Left");
         assert_eq!(name(0, 11), "-RZ");
         assert_eq!(name(0, 26), "Button 10");
-    }
-
-    #[test]
-    fn automatic_codes_and_the_input_table_agree() {
-        use pad::Button as B;
-        for (source, name) in [
-            (Source::Button(B::LeftTrigger), "Pad LT"),
-            (Source::Button(B::RightTrigger), "Pad RT"),
-            (Source::Button(B::South), "Pad A"),
-            (Source::Button(B::East), "Pad B"),
-            (Source::Button(B::West), "Pad X"),
-            (Source::Button(B::North), "Pad Y"),
-            (Source::Button(B::LeftBumper), "Pad LB"),
-            (Source::Button(B::RightBumper), "Pad RB"),
-            (Source::Positive(Axis::RightX), "R Stick Right"),
-            (Source::Negative(Axis::RightX), "R Stick Left"),
-            (Source::Positive(Axis::RightY), "R Stick Up"),
-            (Source::Negative(Axis::RightY), "R Stick Down"),
-            (Source::Positive(Axis::DPadX), "D-Pad Right"),
-            (Source::Negative(Axis::DPadX), "D-Pad Left"),
-            (Source::Positive(Axis::DPadY), "D-Pad Up"),
-            (Source::Negative(Axis::DPadY), "D-Pad Down"),
-        ] {
-            assert_eq!(label(JoystickInput::new(0, code(source)).unwrap()), name);
-        }
-    }
-
-    fn drive_with_stick(stick: Vec2) -> (Vec3, f32) {
-        let (app, robot) = native_garage("Teams/Team0/Bot0.bot");
-        drive(app, &robot, stick)
-    }
-
-    fn drive(mut app: App, robot: &RobotDefinition, stick: Vec2) -> (Vec3, f32) {
-        let _turn = PADS.lock().unwrap_or_else(|e| e.into_inner());
-        app.add_systems(PreUpdate, update);
-        STATE.lock().unwrap().pads.clear();
-        let pad = app.world_mut().spawn(Gamepad::default()).id();
-        for _ in 0..240 {
-            app.update();
-        }
-        let body = app.world().resource::<Garage>().bodies[0];
-        let start = *app.world().get::<Transform>(body).unwrap();
-        {
-            let mut g = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
-            g.analog_mut().set(GamepadAxis::LeftStickX, stick.x);
-            g.analog_mut().set(GamepadAxis::LeftStickY, stick.y);
-        }
-        let keys = ButtonInput::<KeyCode>::default();
-        for _ in 0..60 {
-            let rig = app.world().resource::<Garage>().rig.clone();
-            demand(robot, rig.as_ref());
-            app.update();
-            let samples = crate::editor::controls::samples(robot, &keys, true);
-            let mut g = app.world_mut().resource_mut::<Garage>();
-            g.commands = g.controls.evaluate(robot, &samples);
-        }
-        let end = *app.world().get::<Transform>(body).unwrap();
-        let nose = start.rotation * Vec3::NEG_Z;
-        let travel = (end.translation - start.translation).dot(nose);
-        let yaw = (end.rotation * start.rotation.inverse())
-            .to_euler(EulerRot::YXZ)
-            .0;
-        (Vec3::new(travel, 0.0, 0.0), yaw)
-    }
-
-    #[test]
-    #[ignore = "requires native robot and garage assets"]
-    fn left_stick_forward_drives_the_robot_nose_first() {
-        let (travel, _) = drive_with_stick(Vec2::new(0.0, 1.0));
-        assert!(travel.x > 0.2, "robot moved {} along its nose", travel.x);
-    }
-
-    #[test]
-    #[ignore = "requires native robot and garage assets"]
-    fn left_stick_right_turns_the_robot_clockwise_from_above() {
-        let (_, yaw) = drive_with_stick(Vec2::new(1.0, 0.0));
-        assert!(yaw < -0.2, "yaw changed by {yaw}");
-    }
-
-    #[test]
-    #[ignore = "requires native robot and garage assets"]
-    fn a_stick_bound_in_the_workshop_replaces_the_automatic_drive() {
-        // W, S, A, D become the left stick turned upside down: the automatic mapping would drive
-        // the other way, so the direction shows which of the two was used.
-        let (app, mut robot) = native_garage("Teams/Team0/Bot0.bot");
-        for record in robot.controllers.iter_mut().flat_map(|c| &mut c.keys) {
-            let code = match BotInput::parse(record) {
-                Some(BotInput::Key(17)) => 2,
-                Some(BotInput::Key(31)) => 3,
-                Some(BotInput::Key(30)) => 0,
-                Some(BotInput::Key(32)) => 1,
-                _ => continue,
-            };
-            *record = joystick_record(0, code);
-        }
-        let robot = ra2_formats::bot::decode(&ra2_formats::bot::encode(&robot).unwrap()).unwrap();
-        let (travel, _) = drive(app, &robot, Vec2::new(0.0, 1.0));
-        assert!(travel.x < -0.2, "robot moved {} along its nose", travel.x);
     }
 }

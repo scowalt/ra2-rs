@@ -1389,7 +1389,7 @@ pub(super) fn input(
     mut nav: ResMut<Navigation>,
     mut draft: ResMut<Draft>,
     settings: Res<EngineSettings>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, pads): (Res<ButtonInput<KeyCode>>, Option<Res<crate::gamepad::Pads>>),
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
     mut last_window_focus: Local<Option<bool>>,
@@ -1494,7 +1494,7 @@ pub(super) fn input(
             .get_just_pressed()
             .find_map(|key| dik(*key))
             .map(BotInput::Key)
-            .or_else(|| crate::gamepad::just_pressed().map(BotInput::Joystick))
+            .or_else(|| pads.as_ref()?.pressed.map(BotInput::Joystick))
         {
             editor.control_inputs[index] = input.record();
             editor.capture_key = None;
@@ -2001,6 +2001,7 @@ pub(super) fn input(
 pub fn samples(
     robot: &arena_core::robot::RobotDefinition,
     keys: &ButtonInput<KeyCode>,
+    pads: Option<&crate::gamepad::Pads>,
     enabled: bool,
 ) -> Vec<Vec<f32>> {
     robot
@@ -2014,9 +2015,9 @@ pub fn samples(
                     Some(BotInput::Key(code)) => {
                         f32::from(keys.get_pressed().any(|k| dik(*k) == Some(code)))
                             .max(crate::touch::analog(code))
-                            .max(crate::gamepad::analog(code))
+                            .max(pads.map_or(0., |p| p.key(code)))
                     }
-                    Some(BotInput::Joystick(input)) => crate::gamepad::joystick(input),
+                    Some(BotInput::Joystick(input)) => pads.map_or(0., |p| p.joystick(input)),
                     None => 0.0,
                 })
                 .collect()
@@ -2105,6 +2106,27 @@ mod slot_tests {
         view.models
             .insert("zone".into(), std::sync::Arc::new(model));
         app
+    }
+
+    #[test]
+    fn wiring_captures_the_pad_number_and_waits_for_a_new_press() {
+        let mut app = workshop();
+        app.add_plugins(crate::gamepad::GamepadPlugin);
+        let [_, second] = [(); 2].map(|()| app.world_mut().spawn(Gamepad::default()).id());
+        app.update();
+        app.world_mut().resource_mut::<Editor>().capture_key = Some(0);
+        crate::gamepad::tests::set(&mut app, second, GamepadButton::South, 1.);
+        let mut editor = app.world_mut().resource_mut::<Editor>();
+        assert_eq!(editor.control_inputs[0], [1, 1, 16, 0]);
+        assert_eq!(editor.capture_key, None);
+        editor.capture_key = Some(1);
+        app.update();
+        assert_eq!(app.world().resource::<Editor>().capture_key, Some(1));
+        crate::gamepad::tests::set(&mut app, second, GamepadAxis::LeftStickY, 1.);
+        assert_eq!(
+            app.world().resource::<Editor>().control_inputs[1],
+            [1, 1, 3, 0]
+        );
     }
 
     #[test]
