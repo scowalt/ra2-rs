@@ -399,6 +399,33 @@ fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
     assert!(fight(2.).is_some(), "stays in the trap");
 }
 
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_rotating_claw_never_extends_the_table() {
+    let (mut app, _) = parked_match(
+        "clawtop",
+        "AI/Team10/Bot2.bot",
+        Vec3::new(2.4, 0.61, 2.4),
+        Vec3::new(-2.4, 0.61, -2.4),
+    );
+    let mut ground = Ground::default();
+    for tick in 0..4 * SECOND {
+        app.update();
+        let world = app.world();
+        let floors = ground
+            .look(world.resource::<Session>(), |e| {
+                world.get::<Transform>(e).copied()
+            })
+            .unwrap();
+        let at = Vec3::new(-9.75, 0.78, -0.45);
+        assert!(floors.carries(at, Vec2::new(-10., -0.45), 0.));
+        assert!(
+            !floors.carries(at, Vec2::new(-10.6, -0.45), 0.),
+            "the claw supports a wheel beyond the edge at tick {tick}"
+        );
+    }
+}
+
 fn on_the_bridge(
     path: &str,
     start: Vec3,

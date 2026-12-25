@@ -6,7 +6,7 @@ use crate::{
         Session,
         ai::{self, Course, Courses},
         ai_tactics::{Rect, Tactic},
-        arena::Zone,
+        arena::{Kind, Zone},
     },
     gameplay::{RobotBody, damage::BodyParts, tyres::Tyres},
 };
@@ -42,18 +42,26 @@ struct Ground {
 impl Ground {
     fn look(
         &mut self,
-        meshes: &[(Entity, Vec<[Vec3; 3]>)],
+        session: &Session,
         arena: impl Fn(Entity) -> Option<Transform>,
     ) -> Option<&Floors> {
+        let meshes = session.arena_state.ai_obstacles.meshes();
         self.age -= crate::STEP as f32;
         let same = |parts: &[(Entity, Transform)]| {
             parts.len() == meshes.len() && parts.iter().zip(meshes).all(|(a, b)| a.0 == b.0)
         };
         if self.age <= 0.0 || !same(&self.parts) {
             self.age = 1.0;
+            let surface = |part| {
+                let rotates = session
+                    .hazards_runtime
+                    .iter()
+                    .any(|trap| trap.kind == Kind::Rotator && trap.entity == part);
+                if rotates { None } else { arena(part) }
+            };
             let parts: Vec<_> = meshes
                 .iter()
-                .map(|(part, _)| (*part, arena(*part).unwrap_or_default()))
+                .map(|(part, _)| (*part, surface(*part).unwrap_or_default()))
                 .collect();
             let still = same(&self.parts)
                 && parts.iter().zip(&self.parts).all(|((_, now), (_, then))| {
@@ -63,7 +71,7 @@ impl Ground {
             if !still {
                 let triangles: Vec<_> = meshes
                     .iter()
-                    .filter_map(|(part, triangles)| Some((arena(*part)?, triangles)))
+                    .filter_map(|(part, triangles)| Some((surface(*part)?, triangles)))
                     .flat_map(|(at, triangles)| {
                         let world = move |t: &[Vec3; 3]| t.map(|v| at.transform_point(v));
                         triangles.iter().map(world)
@@ -105,7 +113,7 @@ fn steer(
     }
     let state = &session.arena_state;
     let part = |part: Entity| arena.get(part).ok().copied();
-    let Some(floors) = ground.look(state.ai_obstacles.meshes(), part) else {
+    let Some(floors) = ground.look(&session, part) else {
         return;
     };
     let zones = session.hazards_runtime.iter().flat_map(|trap| &trap.zones);
