@@ -621,8 +621,12 @@ mod tests {
         assert!(!dents.is_empty(), "The chassis hit left no dent");
 
         app.world_mut().resource_mut::<Session>().phase = Phase::Finished(Some(0));
-        on_event(&mut app, flow::capture).unwrap();
-        // The game is closed here and the event resumed from Event.txt.
+        on_event(&mut app, |hq, data, event, session| {
+            flow::capture(event, session);
+            flow::leave(hq, data, event)
+        })
+        .unwrap();
+        // The player left for the main menu here and the event is resumed from Event.txt.
         let saved = store::load(&root, 0).unwrap().unwrap();
         app.world_mut().resource_mut::<Event>().show(0, saved);
         let run = app.world().resource::<Event>().run.as_ref().unwrap();
@@ -651,9 +655,9 @@ mod tests {
         app.world_mut().resource_mut::<Event>().row = 1;
         // The second repair is the lost wheel's. It does not fit the clock and does nothing.
         for left in [600, 600] {
-            on_event(&mut app, |hq, data, event, _| {
+            on_event(&mut app, |_, _, event, _| {
                 assert!(event.picked().unwrap().knocked_off);
-                flow::repair(hq, data, event).unwrap();
+                flow::repair(event);
                 event.row = 0;
             });
             let run = app.world().resource::<Event>().run.as_ref().unwrap();
@@ -725,7 +729,9 @@ mod tests {
 
         // The next win puts the leftover damage and anything new on a fresh half hour.
         app.world_mut().resource_mut::<Session>().phase = Phase::Finished(Some(0));
-        on_event(&mut app, flow::capture).unwrap();
+        on_event(&mut app, |_, _, event, session| {
+            flow::capture(event, session)
+        });
         let run = app.world().resource::<Event>().run.as_ref().unwrap();
         assert_eq!(
             (run.stage, run.bench),

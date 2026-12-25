@@ -17,9 +17,9 @@ use crate::legacy_ui;
 use bevy::prelude::*;
 
 pub(super) use catalogue::EventCatalogue;
+pub(crate) use flow::Event;
 #[cfg(test)]
 pub(crate) use flow::tests as flow_tests;
-pub(crate) use flow::{Event, save_or_settle};
 pub(super) use flow::{active_run, enter, open_cell};
 pub(crate) use run::{EventRun, Stage};
 pub(crate) use season_end::Ceremony;
@@ -39,6 +39,7 @@ impl Plugin for EventPlugin {
                     .after(legacy_ui::Input)
                     .before(crate::battle::ui::input),
             )
+            .add_systems(PostUpdate, ui::quit)
             .add_systems(Startup, bench::setup.after(crate::garage::setup))
             .add_systems(
                 Update,

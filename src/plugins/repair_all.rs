@@ -3,11 +3,7 @@ use super::while_on;
 use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Events, State, UiEvent, assets::LegacyAssets, controls::Controls},
-    team_hq::{
-        Headquarters,
-        data::NativeData,
-        event::{self, Event, EventRun, save_or_settle},
-    },
+    team_hq::event::{self, Event, EventRun},
 };
 use bevy::prelude::*;
 use std::sync::Arc;
@@ -30,27 +26,19 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-fn press(
-    events: Res<Events>,
-    nav: Res<Navigation>,
-    data: Option<Res<NativeData>>,
-    mut hq: ResMut<Headquarters>,
-    mut event: ResMut<Event>,
-) {
+fn press(events: Res<Events>, nav: Res<Navigation>, mut event: ResMut<Event>) {
     let pressed = events
         .0
         .iter()
         .any(|e| matches!(e, UiEvent::Activate { name, .. } if name == BUTTON));
-    let Some(data) = data.filter(|_| pressed && nav.page == Page::Event) else {
+    if !pressed || nav.page != Page::Event {
         return;
-    };
+    }
     let Some(run) = event.run.as_mut() else {
         return;
     };
     repair_all(run);
-    if let Err(error) = save_or_settle(&mut hq, &data, &mut event) {
-        event.message = Some(error);
-    }
+    event.unsaved = true;
     event.touch();
 }
 
@@ -161,14 +149,13 @@ mod tests {
     }
 
     #[test]
-    fn one_click_goes_down_the_list_passes_over_what_does_not_fit_and_saves() {
-        let (sandbox, app) = clicked(true);
+    fn one_click_goes_down_the_list_and_passes_over_what_does_not_fit() {
+        let (_sandbox, app) = clicked(true);
         let event = app.world().resource::<Event>();
         let run = event.run.as_ref().unwrap();
         assert_eq!(run.bench, Some(240));
         assert_eq!(run.wear, wear([(2, 0.)]));
-        assert_eq!(event.message, None);
-        assert_eq!(sandbox.saved_run(), *run);
+        assert!(event.unsaved);
 
         let (_sandbox, app) = clicked(false);
         let run = app.world().resource::<Event>().run.as_ref().unwrap();

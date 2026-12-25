@@ -201,6 +201,29 @@ impl Session {
             }
         }
     }
+    /// Ends the match with its winners and sends the announcer off.
+    fn finish(&mut self, winners: [bool; 4]) {
+        self.winners = winners;
+        self.phase = Phase::Finished(winners.iter().position(|w| *w));
+        for r in &mut self.robots {
+            r.running = false;
+        }
+        for trap in &mut self.hazards_runtime {
+            trap.active = false;
+        }
+        self.announce("End");
+        self.revision += 1;
+    }
+    /// End Match and Quit give an event match away: whatever the player scored, the opponent with
+    /// the most points wins (original 0x418770).
+    pub(crate) fn concede(&mut self) {
+        let opponent = (1..self.mode.slots())
+            .filter(|&slot| self.robot(slot).is_some() && !self.eliminated[slot])
+            .max_by(|&a, &b| self.score[a].total_cmp(&self.score[b]));
+        if let Some(opponent) = opponent {
+            self.finish(std::array::from_fn(|slot| slot == opponent));
+        }
+    }
     /// The slot the match camera follows.
     pub(crate) fn camera_slot(&self) -> usize {
         self.local_slot.unwrap_or(self.watched)
@@ -768,16 +791,8 @@ pub(crate) fn step(
                 s.score,
                 s.remaining <= 0.,
             ) {
-                s.winners = winners;
-                s.phase = Phase::Finished(winners.iter().position(|w| *w));
-                for r in &mut s.robots {
-                    r.running = false;
-                }
-                for trap in &mut s.hazards_runtime {
-                    trap.active = false;
-                }
+                s.finish(winners);
                 nav.page = Page::Results;
-                s.announce("End");
             }
             s.revision += 1;
         }

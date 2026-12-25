@@ -183,16 +183,6 @@ impl EventRun {
             self.wear.repair(component);
         }
     }
-    /// A match left unfinished, or interrupted by quitting the game, counts as a loss.
-    pub fn abandon_match(&mut self) {
-        if self.in_match {
-            self.finish_match(MatchResult::Lost {
-                points: 0,
-                kills: 0,
-                winner: None,
-            });
-        }
-    }
     pub fn finish_match(&mut self, result: MatchResult) {
         self.in_match = false;
         self.bench = None;
@@ -497,18 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn an_abandoned_match_is_a_loss_and_an_idle_run_is_untouched() {
-        let mut idle = run(2, 4, 5);
-        idle.abandon_match();
-        assert_eq!(idle.stage, Stage::Round { round: 0 });
-        let mut started = run(2, 4, 5);
-        started.begin_match().unwrap();
-        started.abandon_match();
-        assert_eq!(started.stage, Stage::Eliminated { round: 0 });
-        assert_eq!(started.tally.losses, 1);
-    }
-
-    #[test]
     fn every_round_won_but_the_last_opens_the_bench_until_the_next_match() {
         let mut run = run(2, 4, 5);
         for _ in 0..3 {
@@ -702,13 +680,6 @@ mod tests {
                     played.finish_match(lose);
                     forfeited.forfeit();
                     ends.push(forfeited);
-                    let mut abandoned = run(bots, rounds, 80 + wins as u64);
-                    for _ in 0..wins {
-                        abandoned.finish_match(win());
-                    }
-                    abandoned.begin_match().unwrap();
-                    abandoned.abandon_match();
-                    ends.push(abandoned);
                 }
                 ends.push(played);
             }

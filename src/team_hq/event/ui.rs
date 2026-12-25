@@ -15,29 +15,33 @@ use crate::{
         controls::{node, set},
         widgets::{image, text, visible, widget},
     },
+    shutdown::ExitRequest,
     team_hq::{Headquarters, data::NativeData},
 };
-use bevy::prelude::*;
+use bevy::{prelude::*, window::WindowCloseRequested};
 use ra2_formats::gib::Widget;
 use std::sync::Arc;
 
-#[allow(clippy::too_many_arguments)]
-pub fn capture(
+pub fn capture(mut event: ResMut<Event>, session: Res<Session>, nav: Res<Navigation>) {
+    if nav.page == Page::Results && !session.network && session.after_match == Page::Event {
+        flow::capture(&mut event, &session);
+    }
+}
+
+/// In the frame that asks the program to close, before it is gone.
+pub fn quit(
+    mut requests: MessageReader<ExitRequest>,
+    mut closed: MessageReader<WindowCloseRequested>,
     mut hq: ResMut<Headquarters>,
     mut event: ResMut<Event>,
-    session: Res<Session>,
-    nav: Res<Navigation>,
+    mut session: ResMut<Session>,
     data: Option<Res<NativeData>>,
 ) {
-    if nav.page != Page::Results || session.network || session.after_match != Page::Event {
-        return;
-    }
-    let Some(data) = data else {
-        return;
-    };
-    if let Err(error) = flow::capture(&mut hq, &data, &mut event, &session) {
-        event.message = Some(error);
-        event.touch();
+    let asked = requests.read().count() + closed.read().count() > 0;
+    if let Some(data) = data.filter(|_| asked)
+        && let Err(error) = flow::quit(&mut hq, &data, &mut event, &mut session)
+    {
+        error!("The event could not be saved: {error}");
     }
 }
 
@@ -77,7 +81,7 @@ pub fn input(
         return;
     };
     if arrived {
-        if let Err(error) = flow::arrive(&mut hq, &data, &mut event, session.error.is_some()) {
+        if let Err(error) = flow::arrive(&mut hq, &data, &mut event) {
             event.message = Some(error);
             event.touch();
         }
@@ -111,8 +115,7 @@ pub fn input(
                 Ok(())
             }
             "MainMenu button" | "main menu button" => {
-                nav.page = Page::Main;
-                Ok(())
+                flow::leave(&mut hq, &data, &mut event).map(|()| nav.page = Page::Main)
             }
             "play button" if event.run.as_ref().is_some_and(|run| run.finished()) => {
                 flow::save_or_settle(&mut hq, &data, &mut event)
@@ -151,7 +154,10 @@ pub fn input(
                 return_to_hq(&mut hq, &mut event, &mut nav);
                 Ok(())
             }
-            "repair button" => flow::repair(&mut hq, &data, &mut event),
+            "repair button" => {
+                flow::repair(&mut event);
+                Ok(())
+            }
             "finished button" => flow::finish_repairs(&mut hq, &data, &mut event),
             "later button" => {
                 let left = flow::leave(&mut hq, &data, &mut event);
@@ -367,5 +373,51 @@ pub fn bind(
     }
     if let Some(message) = event.message.as_ref().or(session.error.as_ref()) {
         dialog(&mut state, &assets, "Competition Event", message, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::flow::tests::{Sandbox, data, enter_event};
+    use super::*;
+    use crate::battle::Phase;
+
+    /// A program that is asked to close during the first match of an event.
+    fn closed(name: &str, ask: impl FnOnce(&mut World)) -> u32 {
+        let sandbox = Sandbox::new(name);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        event.run.as_mut().unwrap().begin_match().unwrap();
+        let robot = |id| crate::gameplay::RobotInstance::new(id, Entity::PLACEHOLDER, default());
+        let mut app = App::new();
+        app.insert_resource(hq)
+            .insert_resource(event)
+            .insert_resource(data(9))
+            .insert_resource(Session {
+                phase: Phase::Playing,
+                robots: [1, 2].map(robot).into(),
+                after_match: Page::Event,
+                ..default()
+            })
+            .add_message::<ExitRequest>()
+            .add_message::<WindowCloseRequested>()
+            .add_systems(PostUpdate, quit);
+        ask(app.world_mut());
+        app.update();
+        sandbox.season().losses
+    }
+
+    #[test]
+    fn the_quit_button_and_the_window_button_lose_the_match_in_the_same_frame() {
+        assert_eq!(closed("open", |_| {}), 0);
+        let asked = closed("quit-button", |world| {
+            world.write_message(ExitRequest);
+        });
+        assert_eq!(asked, 1);
+        let asked = closed("window-button", |world| {
+            let window = Entity::PLACEHOLDER;
+            world.write_message(WindowCloseRequested { window });
+        });
+        assert_eq!(asked, 1);
     }
 }
