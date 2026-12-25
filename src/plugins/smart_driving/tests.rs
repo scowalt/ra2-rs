@@ -27,7 +27,7 @@ fn course(to: Vec2, steers: bool) -> Course {
     }
 }
 
-fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, enabled: bool) -> Course {
+fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: bool) -> Course {
     let mut app = App::new();
     let world = app.world_mut();
     let context = world.spawn_empty().id();
@@ -54,7 +54,7 @@ fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, enabled: bool) -> Cours
         let wheels = [-0.35, 0.35].map(|z| Tread {
             component: 0,
             axle: Vec3::Z,
-            center: Vec3::new(0.65, 0., z),
+            center: Vec3::new(wheel_x, 0., z),
             ground_reach: 0.3,
             grip: 1.,
             resistance: 0.2,
@@ -86,14 +86,14 @@ fn a_robot_brakes_before_a_pit_only_while_the_plugin_is_on() {
     let edge = Vec3::new(-3.6, 0.3, 0.);
     let away = Vec3::new(-10., 0.3, 0.);
     let fast = Vec2::X * 3.;
-    let on = beside_a_pit(edge, Vec2::X, fast, true);
+    let on = beside_a_pit(edge, Vec2::X, fast, 0.65, true);
     assert!(on.throttle < 0., "throttle {}", on.throttle);
-    let on = beside_a_pit(edge, Vec2::NEG_X, fast, true);
+    let on = beside_a_pit(edge, Vec2::NEG_X, fast, 0.65, true);
     assert_eq!(on.throttle, 1.);
-    let on = beside_a_pit(away, Vec2::X, Vec2::ZERO, true);
+    let on = beside_a_pit(away, Vec2::X, Vec2::ZERO, 0.65, true);
     assert!(on.throttle > 0.);
     for at in [edge, away] {
-        let off = beside_a_pit(at, Vec2::X, fast, false);
+        let off = beside_a_pit(at, Vec2::X, fast, 0.65, false);
         assert_eq!((off.throttle, off.turn), (1., 0.125));
     }
 }
@@ -102,8 +102,10 @@ fn a_robot_brakes_before_a_pit_only_while_the_plugin_is_on() {
 fn a_robot_brakes_before_its_drive_wheels_reach_the_drop() {
     let at = Vec3::new(-4.3, 0.3, 0.);
     let rolling = Vec2::X * 2.;
-    let course = beside_a_pit(at, Vec2::X, rolling, true);
-    assert_eq!((course.throttle, course.turn), (-1., 0.));
+    let front = beside_a_pit(at, Vec2::X, rolling, 0.65, true);
+    assert_eq!((front.throttle, front.turn), (-1., 0.));
+    let rear = beside_a_pit(at, Vec2::X, rolling, -0.65, true);
+    assert!(rear.throttle >= 0., "brakes for a wheel behind it");
 }
 
 #[test]
@@ -138,6 +140,31 @@ fn hall() -> Floors {
     let corners = [[-20., 20.], [20., 20.], [20., -20.], [-20., -20.]];
     let [a, b, c, d] = corners.map(|[x, z]| Vec3::new(x, 0., z));
     Floors::new(&[[a, b, c], [a, c, d]]).unwrap()
+}
+
+#[test]
+fn a_robot_turning_to_face_an_opponent_on_the_hill_holds_its_ground() {
+    let mut course = Course {
+        tactic: Tactic::Face,
+        destination: None,
+        throttle: 0.,
+        turn: -0.75,
+        ..course(Vec2::Y, false)
+    };
+    let mut driver = memory();
+    let floor = hall();
+    for _ in 0..2 * SECOND {
+        driver.steer(
+            &mut course,
+            &floor,
+            &[],
+            Vec3::Y * 0.3,
+            None,
+            Vec2::ZERO,
+            false,
+        );
+        assert_eq!((course.throttle, course.turn), (0., -0.75));
+    }
 }
 
 #[test]
