@@ -1,8 +1,8 @@
 //! Original Exhibition workflow. Rules and articulated robots live in reusable modules.
-mod ai;
+pub(crate) mod ai;
 pub(crate) mod ai_controls;
-mod ai_obstacles;
-mod ai_tactics;
+pub(crate) mod ai_obstacles;
+pub(crate) mod ai_tactics;
 #[cfg(test)]
 pub(crate) mod ai_tests;
 mod announcer;
@@ -253,12 +253,7 @@ impl Plugin for BattlePlugin {
                     .after(legacy_ui::Input)
                     .before(legacy_ui::Paint),
             )
-            .add_systems(
-                FixedUpdate,
-                ai::update
-                    .after(crate::multiplayer::world::controls)
-                    .before(crate::gameplay::smart_zones::update),
-            )
+            .add_plugins(ai::ComputerPlayers)
             .add_systems(
                 FixedUpdate,
                 (arena::tick, step)

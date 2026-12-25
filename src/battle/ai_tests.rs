@@ -2,7 +2,7 @@ use super::{Phase, Session, ai};
 use crate::{
     config::GarageConfig,
     frontend::{Navigation, Page},
-    gameplay::{RobotBody, RobotInstance, damage::BodyParts, drive},
+    gameplay::{RobotBody, RobotInstance, damage::BodyParts},
     garage::{Garage, tests::native_garage},
 };
 use bevy::ecs::system::RunSystemOnce;
@@ -12,18 +12,14 @@ use bevy_rapier3d::prelude::*;
 fn start_ai(app: &mut App) {
     app.world_mut().resource_mut::<Navigation>().page = Page::Match;
     app.init_resource::<crate::multiplayer::Multiplayer>()
-        .add_systems(FixedUpdate, ai::update.before(drive::motors));
+        .add_plugins(ai::ComputerPlayers);
 }
 
 /// The control systems of a multiplayer host, in the order the game runs them.
 pub(crate) fn start_hosting(app: &mut App) {
     app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(
-        FixedUpdate,
-        (crate::multiplayer::world::controls, ai::update)
-            .chain()
-            .before(drive::motors),
-    );
+    app.add_systems(FixedUpdate, crate::multiplayer::world::controls)
+        .add_plugins(ai::ComputerPlayers);
 }
 
 #[test]
@@ -64,9 +60,8 @@ fn a_strong_robot_does_not_circle_on_its_way() {
     }
 }
 
-/// Drives a robot across an arena with its traps on, to within 3 m of a target. At the start
-/// it faces the target, but for `aside` radians.
-fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
+/// The garage with an arena, traps on, in place of its walls and floor.
+fn enter(path: &str, arena: &str) -> (App, super::arena::Loaded) {
     let (mut app, _) = native_garage(path);
     app.update();
     let root = crate::test_assets::game_dir();
@@ -75,10 +70,7 @@ fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: u
         .into_iter()
         .find(|a| a.key == arena)
         .unwrap();
-    let (context, bodies) = {
-        let garage = app.world().resource::<Garage>();
-        (garage.context, garage.bodies.clone())
-    };
+    let context = app.world().resource::<Garage>().context;
     let old_environment: Vec<Entity> = app
         .world_mut()
         .query::<(Entity, &Name)>()
@@ -87,9 +79,7 @@ fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: u
         .map(|(entity, _)| entity)
         .collect();
     for entity in old_environment {
-        if let Ok(e) = app.world_mut().get_entity_mut(entity) {
-            e.despawn();
-        }
+        app.world_mut().despawn(entity);
     }
     let loaded = app
         .world_mut()
@@ -113,6 +103,88 @@ fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: u
         )
         .unwrap()
         .unwrap();
+    (app, loaded)
+}
+
+/// A match by the game's rules between a parked C.R.U.S.H. at `opponent` and a robot of the
+/// computer at `start`, both facing the middle of the arena. Returns their chassis in that order.
+pub(crate) fn parked_match(
+    arena: &str,
+    path: &str,
+    start: Vec3,
+    opponent: Vec3,
+) -> (App, [Entity; 2]) {
+    let (mut app, loaded) = enter(path, arena);
+    let robots = [("Teams/Team0/Bot0.bot", opponent), (path, start)]
+        .map(|(path, at)| (crate::test_assets::robot(path), at));
+    let robots = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut garage: ResMut<Garage>,
+                  catalog: Res<crate::editor::catalog::Catalog>,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>,
+                  mut images: ResMut<Assets<Image>>| {
+                garage.instance.clear(&mut commands);
+                let context = garage.context;
+                std::array::from_fn::<_, 2, _>(|i| {
+                    let (document, at) = &robots[i];
+                    let id = i as u32 + 1;
+                    let mut robot = RobotInstance::new(id, context, GarageConfig::default());
+                    robot.group = Group::from_bits_retain(2 << i);
+                    let centre = Vec3::new(0., at.y, 0.);
+                    let placed = Transform::from_translation(*at).looking_at(centre, Vec3::Y);
+                    robot.placement = Some(placed);
+                    crate::gameplay::spawn::robot(
+                        &mut commands,
+                        &mut robot,
+                        document,
+                        &catalog,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                    .unwrap();
+                    robot.active = true;
+                    robot.running = true;
+                    robot
+                })
+            },
+        )
+        .unwrap();
+    let bodies = [0, 1].map(|i| robots[i].bodies[0]);
+    app.insert_resource(Session {
+        context: app.world().resource::<Garage>().context,
+        phase: Phase::Playing,
+        robots: robots.into(),
+        arena_state: loaded.state,
+        hazards_runtime: loaded.traps,
+        environment: loaded.entities,
+        ..default()
+    });
+    for _ in 0..crate::STEP.recip() as usize {
+        app.update();
+    }
+    start_ai(&mut app);
+    app.add_systems(
+        FixedUpdate,
+        (super::arena::tick, super::step)
+            .chain()
+            .after(PhysicsSet::Writeback)
+            .after(crate::gameplay::damage::contacts),
+    );
+    (app, bodies)
+}
+
+/// Drives a robot across an arena with its traps on, to within 3 m of a target. At the start
+/// it faces the target, but for `aside` radians.
+fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
+    let (mut app, loaded) = enter(path, arena);
+    let (context, bodies) = {
+        let garage = app.world().resource::<Garage>();
+        (garage.context, garage.bodies.clone())
+    };
     let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
     let start = Vec3::new(from.x, initial.y + loaded.starts[0].translation.y, from.y);
     let goal = Vec3::new(to.x, start.y, to.y);

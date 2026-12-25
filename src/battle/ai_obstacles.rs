@@ -13,7 +13,11 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
-    pub(super) fn add_mesh(
+    /// Every collision mesh with the arena body that carries it, in that body's space.
+    pub(crate) fn meshes(&self) -> &[(Entity, Vec<[Vec3; 3]>)] {
+        &self.meshes
+    }
+    pub(crate) fn add_mesh(
         &mut self,
         entity: Entity,
         vertices: &[Vec3],
@@ -96,7 +100,7 @@ impl Geometry {
     }
 }
 
-fn clip_height(poly: &[Vec3], y: f32, above: bool) -> Vec<Vec3> {
+pub(crate) fn clip_height(poly: &[Vec3], y: f32, above: bool) -> Vec<Vec3> {
     if poly.is_empty() {
         return Vec::new();
     }

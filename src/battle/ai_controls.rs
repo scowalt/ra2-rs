@@ -336,6 +336,11 @@ struct Cached {
 }
 
 impl AiControls {
+    /// Whether the robot turns its wheels like a car instead of driving its sides apart.
+    pub fn steers(&self) -> bool {
+        self.analysis.has_steering()
+    }
+
     pub fn new(analysis: WiringAnalysis) -> Self {
         let cooldown = vec![0; analysis.robot.components.len()];
         Self {
