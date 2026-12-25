@@ -271,6 +271,40 @@ impl WiringAnalysis {
         !self.wheels.is_empty() || !self.hovers.is_empty() && self.hover_share.abs() > 0.5
     }
 
+    /// The original's AI scripts drive every robot with its analog controls `Forward` and
+    /// `LeftRight` (`Throttle` and `Turn` in `AI/__init__.py`). `None` for a robot that
+    /// lacks them, or whose first key there drives it backwards or turns it right.
+    fn named_controls(&self) -> Option<[usize; 2]> {
+        let control = |name: &str| {
+            self.robot.controllers.iter().position(|c| {
+                let own = c.name.strip_prefix("Name: ").unwrap_or(&c.name);
+                own.trim() == name && c.kind == 1 && c.keys.len() == 2
+            })
+        };
+        // How far the first key of a control pushes the robot forward and to the left.
+        let push = |control: usize| {
+            let mut samples = vec![vec![]; self.robot.controllers.len()];
+            samples[control] = vec![1.0];
+            let out = Controls::default().evaluate(&self.robot, &samples);
+            let (mut forward, mut left) = (0.0, 0.0);
+            for wheel in &self.wheels {
+                let drive = out[wheel.component].drive * wheel.forward_sign;
+                forward += drive;
+                left -= drive * wheel.side;
+            }
+            for &(i, sign) in &self.steering {
+                left += out[i].steer * sign;
+            }
+            for &i in &self.hovers {
+                forward += out[i].drive * self.hover_share;
+                left += out[i].steer;
+            }
+            (forward, left)
+        };
+        let named = [control("Forward")?, control("LeftRight")?];
+        (push(named[0]).0 > 0.0 && push(named[1]).1 > 0.0).then_some(named)
+    }
+
     /// Car-like chassis: turning needs the wheels to roll. A robot that also turns
     /// like a tank is not one.
     pub fn has_steering(&self) -> bool {
@@ -321,6 +355,8 @@ const DEFAULT_RELOAD_TICKS: u32 = 120;
 pub struct AiControls {
     analysis: WiringAnalysis,
     controls: Controls,
+    /// The drive and turn controls to press directly, instead of solving for them.
+    named: Option<[usize; 2]>,
     cooldown: Vec<u32>,
     cached: Option<Cached>,
 }
@@ -341,8 +377,18 @@ impl AiControls {
         Self {
             analysis,
             controls: Controls::default(),
+            named: None,
             cooldown,
             cached: None,
+        }
+    }
+
+    /// For a computer player: drives with the controls that the original's AI scripts
+    /// press, where the robot has them.
+    pub fn computer(analysis: WiringAnalysis) -> Self {
+        Self {
+            named: analysis.named_controls(),
+            ..Self::new(analysis)
         }
     }
 
@@ -394,24 +440,29 @@ impl AiControls {
         }
         let mut desired = vec![Command::default(); robot.components.len()];
         let mut weights = vec![0.0_f32; robot.components.len()];
-        for wheel in &self.analysis.wheels {
-            let side = if side_scale > 1e-5 {
-                wheel.side / side_scale
-            } else {
-                0.0
-            };
-            desired[wheel.component].drive =
-                (forward - turn * side).clamp(-1.0, 1.0) * wheel.forward_sign;
-            weights[wheel.component] = 1.0;
-        }
-        for &(i, sign) in &self.analysis.steering {
-            desired[i].steer = turn * sign;
-            weights[i] = 1.0;
-        }
-        for &i in &self.analysis.hovers {
-            desired[i].drive = forward * self.analysis.hover_share;
-            desired[i].steer = turn;
-            weights[i] = 1.0;
+        if let Some([drive, steer]) = self.named {
+            samples[drive] = vec![forward.max(0.0), (-forward).max(0.0)];
+            samples[steer] = vec![turn.max(0.0), (-turn).max(0.0)];
+        } else {
+            for wheel in &self.analysis.wheels {
+                let side = if side_scale > 1e-5 {
+                    wheel.side / side_scale
+                } else {
+                    0.0
+                };
+                desired[wheel.component].drive =
+                    (forward - turn * side).clamp(-1.0, 1.0) * wheel.forward_sign;
+                weights[wheel.component] = 1.0;
+            }
+            for &(i, sign) in &self.analysis.steering {
+                desired[i].steer = turn * sign;
+                weights[i] = 1.0;
+            }
+            for &i in &self.analysis.hovers {
+                desired[i].drive = forward * self.analysis.hover_share;
+                desired[i].steer = turn;
+                weights[i] = 1.0;
+            }
         }
         for &i in &self.analysis.weapons {
             if self.analysis.held[i] {
@@ -457,7 +508,8 @@ impl AiControls {
             weights[i] = 0.6;
         }
         self.descend(&mut samples, &desired, &weights, forward, turn);
-        if self.press_pair(&mut samples, &desired, &weights, forward, turn) {
+        if self.named.is_none() && self.press_pair(&mut samples, &desired, &weights, forward, turn)
+        {
             self.descend(&mut samples, &desired, &weights, forward, turn);
         }
         let before = self.controls.snapshot();
@@ -514,6 +566,9 @@ impl AiControls {
         for _ in 0..3 {
             let mut changed = false;
             for &(ci, key) in &self.analysis.slots {
+                if self.named.is_some_and(|named| named.contains(&ci)) {
+                    continue;
+                }
                 let original = samples[ci][key];
                 let mut best = original;
                 let mut best_score = self.score(samples, desired, weights);
@@ -1146,6 +1201,99 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_computer_player_presses_forward_and_left_right_as_the_original_does() {
+        for (behind, tank) in [(false, false), (false, true), (true, true)] {
+            let (mut r, rig) = car(behind, tank);
+            for (control, name) in r.controllers.iter_mut().zip(["Forward", "LeftRight"]) {
+                control.name = format!("Name: {name}");
+            }
+            // A second pair of drive keys, like SnowJob's TurboForward.
+            r.controllers.push(Controller {
+                name: "Name: TurboForward".into(),
+                position: [9, 0],
+                kind: 1,
+                keys: vec![vec![], vec![]],
+            });
+            for (part, key, action) in [
+                (1, 0, "Spin Counter-clockwise"),
+                (1, 1, "Spin Clockwise"),
+                (3, 0, "Spin Clockwise"),
+                (3, 1, "Spin Counter-clockwise"),
+            ] {
+                r.bindings.push(ControlBinding {
+                    component: part,
+                    controller: [9, 0],
+                    key,
+                    action: action.into(),
+                });
+            }
+            let analysis = WiringAnalysis::new(&r, &rig);
+            for (forward, turn) in [
+                (0.3_f32, 0.6_f32),
+                (0.3, -1.0),
+                (1.0, 0.6),
+                (-0.5, 1.0),
+                (0.0, 0.3),
+                (0.0, 0.0),
+            ] {
+                let intent = Intent {
+                    forward,
+                    turn,
+                    fire: true,
+                };
+                let samples = AiControls::computer(analysis.clone()).samples(intent);
+                let keys = |level: f32| vec![level.max(0.0), (-level).max(0.0)];
+                assert_eq!(samples[..2], [keys(forward), keys(turn)]);
+                assert!(samples[2][0] > 0.5, "the weapon still fires");
+                assert_eq!(
+                    samples[3],
+                    [0.0, 0.0],
+                    "the scripts name no other drive key"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_computer_player_falls_back_on_the_wiring_when_the_named_controls_do_not_fit() {
+        let (mut r, rig) = fixture();
+        let go = Intent {
+            forward: 1.0,
+            ..Default::default()
+        };
+        let wheels = |r: &RobotDefinition| {
+            let analysis = WiringAnalysis::new(r, &rig);
+            let samples = AiControls::computer(analysis).samples(go);
+            let out = Controls::default().evaluate(r, &samples);
+            (out[1].drive, out[3].drive)
+        };
+        // One control for each side, with no names or with misleading ones.
+        assert_eq!(wheels(&r), (-1.0, 1.0));
+        r.controllers[0].name = "Name: Forward".into();
+        r.controllers[1].name = "Name: LeftRight".into();
+        assert_eq!(wheels(&r), (-1.0, 1.0));
+    }
+
+    #[test]
+    #[ignore = "requires the original computer robots (RA2_GAME_DIR)"]
+    fn every_native_computer_robot_is_driven_by_its_named_controls() {
+        let mut robots = 0;
+        for path in (0..15).flat_map(|t| (0..3).map(move |b| format!("AI/Team{t}/Bot{b}.bot"))) {
+            let (mut app, robot) = crate::garage::tests::native_garage(&path);
+            app.update();
+            let garage = app.world().resource::<crate::garage::Garage>();
+            let catalog = app.world().resource::<crate::editor::catalog::Catalog>();
+            let rig = garage.rig.as_ref().unwrap();
+            let nose = super::super::ai::combat_nose(&robot, catalog);
+            let nose = WiringAnalysis::usable_nose(&robot, rig, nose);
+            let ai = AiControls::computer(WiringAnalysis::facing(&robot, rig, nose));
+            assert!(ai.named.is_some(), "{path} {}", robot.name);
+            robots += 1;
+        }
+        assert_eq!(robots, 45);
     }
 
     #[test]

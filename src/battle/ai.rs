@@ -4,6 +4,7 @@ use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
 };
+use ai_controls::AiControls;
 use arena_core::route::{self, Driver, Handling};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::Velocity;
@@ -12,7 +13,7 @@ use std::{collections::BTreeMap, f32::consts::PI};
 pub(super) struct Brain {
     body: Entity,
     tactics: ai_tactics::Tactics,
-    controls: ai_controls::AiControls,
+    controls: AiControls,
     obstacles: Vec<ai_tactics::Rect>,
     scan_timer: f32,
     /// The original's scripts run eight times a second. This is the time to the next one.
@@ -214,7 +215,7 @@ pub(crate) fn update(
             Brain {
                 body,
                 tactics: ai_tactics::Tactics::new(robot.id as u64),
-                controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::facing(
+                controls: AiControls::computer(ai_controls::WiringAnalysis::facing(
                     document,
                     rig,
                     facing_cache[&body],
@@ -394,7 +395,7 @@ fn weapon_intent(
 /// Native bindings explicitly specify it for stock robots. For custom designs,
 /// infer front/back only from a clearly offset weapon; a central or sideways
 /// weapon leaves the front at the Workshop's heading arrow.
-fn combat_nose(
+pub(super) fn combat_nose(
     robot: &arena_core::robot::RobotDefinition,
     catalog: &crate::editor::catalog::Catalog,
 ) -> f32 {
