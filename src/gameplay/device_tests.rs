@@ -148,16 +148,13 @@ fn stock_zones_press_the_controls_of_the_original_scripts() {
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bot")))
     {
         let robot = ra2_formats::bot::decode(&std::fs::read(path).unwrap()).unwrap();
-        for (i, part) in robot.components.iter().enumerate() {
+        for part in &robot.components {
             if part.class != "SmartZone" {
                 continue;
             }
             let zone = &part.settings["zone"];
-            let inputs = smart_zone::resolve(
-                &robot,
-                i,
-                &catalog.zone_triggers.triggers(&robot.name, zone),
-            );
+            let inputs =
+                smart_zone::resolve(&robot, catalog.zone_triggers.triggers(&robot.name, zone));
             let controls: Vec<_> = inputs
                 .iter()
                 .map(|&(c, _)| {

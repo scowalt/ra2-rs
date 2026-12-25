@@ -115,10 +115,18 @@ fn class_defaults(source: &str, out: &mut BTreeMap<String, Zone>) {
         }
     }
 }
-/// `list.append( ("Robot", "Class", { 'zone': "...", 'triggers': [...] }) )`
-fn robots(source: &str) -> BTreeMap<String, (String, Zone)> {
+/// A Bindings.py entry with constructor arguments applied to the class defaults.
+#[derive(Clone, Debug)]
+pub struct ZoneBinding {
+    pub robot: String,
+    class: String,
+    pub zone: String,
+    pub triggers: Vec<String>,
+}
+
+fn robots(source: &str, classes: &BTreeMap<String, Zone>) -> Vec<ZoneBinding> {
     let tokens = tokens(source);
-    let mut out = BTreeMap::new();
+    let mut out = vec![];
     for i in 0..tokens.len() {
         if !word(tokens.get(i), "append") {
             continue;
@@ -134,18 +142,25 @@ fn robots(source: &str) -> BTreeMap<String, (String, Zone)> {
         let (Some(robot), Some(class)) = (text(call.get(2)), text(call.get(4))) else {
             continue;
         };
-        let mut zone = Zone::default();
+        let mut zone = classes.get(class).cloned().unwrap_or_default();
         for n in 5..call.len() {
             if !mark(call.get(n + 1), ':') {
                 continue;
             }
             match text(call.get(n)).map(String::as_str) {
-                Some("zone") => zone.name = text(call.get(n + 2)).cloned(),
-                Some("trigger" | "triggers") => zone.triggers = texts(&call[n + 2..]),
+                Some("zone") => zone.name = text(call.get(n + 2)).cloned().or(zone.name),
+                Some("trigger" | "triggers") => {
+                    zone.triggers = texts(&call[n + 2..]).or(zone.triggers)
+                }
                 _ => (),
             }
         }
-        out.insert(robot.to_lowercase(), (class.clone(), zone));
+        out.push(ZoneBinding {
+            robot: robot.clone(),
+            class: class.clone(),
+            zone: zone.name.unwrap_or_default(),
+            triggers: zone.triggers.unwrap_or_default(),
+        });
     }
     out
 }
@@ -154,7 +169,7 @@ fn robots(source: &str) -> BTreeMap<String, (String, Zone)> {
 #[derive(Clone, Debug, Default)]
 pub struct ZoneTriggers {
     classes: BTreeMap<String, Zone>,
-    robots: BTreeMap<String, (String, Zone)>,
+    robots: Vec<ZoneBinding>,
 }
 impl ZoneTriggers {
     pub fn load(root: &Path) -> Self {
@@ -188,46 +203,37 @@ impl ZoneTriggers {
         Self::parse(&bindings, classes.iter().map(String::as_str))
     }
     pub fn parse<'a>(bindings: &str, classes: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut result = Self {
-            robots: robots(bindings),
-            ..Default::default()
-        };
+        let mut defaults = BTreeMap::new();
         for source in classes {
-            class_defaults(source, &mut result.classes);
+            class_defaults(source, &mut defaults);
         }
-        result
+        Self {
+            robots: robots(bindings, &defaults),
+            classes: defaults,
+        }
     }
-    /// Controls pressed while an opponent is in `zone` of `robot`. The robot's own
-    /// entry decides when it uses this zone. Other robots get what the classes
-    /// with this default zone press; most classes agree on one list.
-    pub fn triggers(&self, robot: &str, zone: &str) -> Vec<String> {
+    /// `createAIForRobot` takes the first exact robot name in Bindings.py.
+    pub fn triggers(&self, robot: &str, zone: &str) -> &[String] {
         let zone = zone.trim();
-        let same = |z: &Zone| {
-            z.name
-                .as_ref()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(zone))
-        };
-        if let Some((class, own)) = self.robots.get(&robot.trim().to_lowercase()) {
-            let default = self.classes.get(class).cloned().unwrap_or_default();
-            let used = Zone {
-                name: own.name.clone().or(default.name),
-                triggers: own.triggers.clone().or(default.triggers),
-            };
-            if same(&used) {
-                return used.triggers.unwrap_or_default();
-            }
-        }
-        let lists: Vec<_> = self
-            .classes
-            .values()
-            .filter(|z| same(z))
-            .filter_map(|z| z.triggers.as_ref())
-            .collect();
-        lists
+        self.robots
             .iter()
-            .rev()
-            .max_by_key(|a| lists.iter().filter(|b| b == a).count())
-            .map_or_else(Vec::new, |t| t.to_vec())
+            .find(|b| b.robot == robot)
+            .filter(|b| {
+                self.classes.contains_key(&b.class)
+                    && !zone.is_empty()
+                    && b.zone.trim().eq_ignore_ascii_case(zone)
+            })
+            .map_or(&[], |b| &b.triggers)
+    }
+    /// Robot entries in script order, including references to missing classes.
+    pub fn bindings(&self) -> &[ZoneBinding] {
+        &self.robots
+    }
+    /// Default zone and controls of each class in class name order.
+    pub fn defaults(&self) -> impl Iterator<Item = (&str, &[String])> {
+        self.classes
+            .values()
+            .filter_map(|z| Some((z.name.as_deref()?, z.triggers.as_deref()?)))
     }
 }
 
@@ -262,22 +268,22 @@ def load(list):
     list.append( ("Spin's Arm", "Turner", { 'zone': "swing", 'nose' : -math.pi / 2 }) )
     list.append( ("Plain", "Striker", {}) )
     list.append( ("Odd", "NoSuchClass", {
-        'zone': "weapon" }) )
+        'zone': "weapon", 'triggers': ['Fire'] }) )
     list.append( ("Single", "Lifter", { 'trigger': 'Up' }) )
 "#;
     #[test]
     fn robot_entries_override_class_defaults_and_comments_are_ignored() {
         let z = ZoneTriggers::parse(BINDINGS, [CLASSES]);
-        assert_eq!(z.triggers("PAWS", "Weapon"), ["LeftPaw", "RightPaw"]);
+        assert_eq!(z.triggers("Paws", "Weapon"), ["LeftPaw", "RightPaw"]);
+        assert!(z.triggers("PAWS", "weapon").is_empty());
         assert_eq!(z.triggers("Plain", "weapon"), ["Fire"]);
         assert_eq!(z.triggers("Single", "flip"), ["Up"]);
         // This class turns the whole robot; it presses nothing for its zone.
         assert!(z.triggers("Spin's Arm", "swing").is_empty());
         assert!(z.triggers("Someone", "whipzone").is_empty());
         assert!(z.triggers("Odd", "weapon").is_empty());
-        // A robot without an entry, or with another zone, uses the class defaults.
-        assert_eq!(z.triggers("Someone", " weapon "), ["Fire"]);
-        assert_eq!(z.triggers("Plain", "flip"), ["Flip"]);
+        assert!(z.triggers("Someone", " weapon ").is_empty());
+        assert!(z.triggers("Plain", "flip").is_empty());
         assert!(z.triggers("Someone", "later").is_empty());
         assert!(z.triggers("Someone", "").is_empty());
     }
@@ -300,16 +306,12 @@ def load(list):
         assert!(none.triggers("Scout", "flip").is_empty());
     }
     #[test]
-    fn unlisted_robots_follow_the_majority_of_classes() {
-        let class = |name: &str, trigger: &str| {
-            format!("class {name}:\n self.zone = 'weapon'\n self.triggers = ['{trigger}']\n")
-        };
-        let sources = [
-            class("A", "Srimech"),
-            class("B", "Fire"),
-            class("C", "Fire"),
-        ];
-        let z = ZoneTriggers::parse("", sources.iter().map(String::as_str));
-        assert_eq!(z.triggers("Mine", "weapon"), ["Fire"]);
+    fn only_the_first_matching_robot_supplies_a_script() {
+        let z = ZoneTriggers::parse(
+            "list.append(('Mine','Lifter'))\nlist.append(('Mine','Striker'))",
+            [CLASSES],
+        );
+        assert_eq!(z.triggers("Mine", "flip"), ["Flip"]);
+        assert!(z.triggers("Mine", "weapon").is_empty());
     }
 }

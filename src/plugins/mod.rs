@@ -3,6 +3,7 @@
 //!
 //! The layer may use the core. The core never names the layer: where a plugin needs something from
 //! it, the core gets a small extension point that does nothing by default.
+mod ai_zones;
 mod check;
 mod commentary;
 mod cut_fades;
@@ -12,6 +13,7 @@ mod quick_import;
 mod repair_all;
 mod round_calls;
 mod turning_prize;
+mod zone_bindings;
 
 use crate::{
     Options,
@@ -86,6 +88,14 @@ const REGISTRY: &[Registered] = &[
             description: "Import Bot fills an empty slot without selecting it",
         },
         add: quick_import::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: ai_zones::ID,
+            name: "Guess AI SmartZones",
+            description: "Computer robots use wiring and guess zone controls",
+        },
+        add: ai_zones::add,
     },
     Registered {
         item: PluginItem {

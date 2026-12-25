@@ -14,6 +14,7 @@ pub(crate) struct Zone {
     hull: Collider,
     /// Commands while somebody is inside, for every component.
     pub presses: Vec<Command>,
+    pub alternate: Option<Vec<Command>>,
     pub occupied: bool,
 }
 pub(crate) fn build(
@@ -38,8 +39,7 @@ pub(crate) fn build(
             .map(|p| frame.transform_point3(p))
             .collect();
         let name = part.settings.get("zone").map_or("", String::as_str);
-        let inputs =
-            smart_zone::resolve(robot, i, &catalog.zone_triggers.triggers(&robot.name, name));
+        let inputs = smart_zone::resolve(robot, catalog.zone_triggers.triggers(&robot.name, name));
         let Some(hull) = Collider::convex_hull(&points) else {
             continue;
         };
@@ -49,6 +49,7 @@ pub(crate) fn build(
             body,
             hull,
             presses: smart_zone::press(robot, &inputs),
+            alternate: None,
             occupied: false,
         });
     }
@@ -143,23 +144,25 @@ pub(crate) fn opponent_inside(
             && probe.touches_robot(other, poses)
     })
 }
-/// Holds down the controls of the occupied zones and lets go of the others.
-pub(crate) fn hold(robot: &mut RobotInstance, occupied: &[bool]) {
-    if robot.zones.is_empty() {
-        return;
-    }
-    robot.automatic.clear();
-    for (zone, &occupied) in robot.zones.iter_mut().zip(occupied) {
+pub(crate) fn set_occupied(robot: &mut RobotInstance, seen: &[bool]) {
+    for (zone, &occupied) in robot.zones.iter_mut().zip(seen) {
         zone.occupied = occupied;
-        if occupied {
-            robot
-                .automatic
-                .resize(zone.presses.len(), Command::default());
-            for (total, press) in robot.automatic.iter_mut().zip(&zone.presses) {
-                *total = total.merge(*press);
-            }
+    }
+}
+/// Replaces the previous automatic commands without touching manual inputs.
+pub(crate) fn apply(robot: &mut RobotInstance, presses: impl Fn(&Zone) -> &[Command]) {
+    robot.automatic.clear();
+    for zone in robot.zones.iter().filter(|z| z.occupied) {
+        let commands = presses(zone);
+        robot.automatic.resize(commands.len(), Command::default());
+        for (total, press) in robot.automatic.iter_mut().zip(commands) {
+            *total = total.merge(*press);
         }
     }
+}
+fn hold(robot: &mut RobotInstance, seen: &[bool]) {
+    set_occupied(robot, seen);
+    apply(robot, |zone| &zone.presses);
 }
 /// Runs after every source of player and AI commands and before the actuators.
 /// The result is rebuilt each step, so a control never stays pressed.

@@ -118,7 +118,9 @@ impl RobotInstance {
         self.automatic = self.commands.clone();
         for (i, command) in self.automatic.iter_mut().enumerate() {
             let pressed = self.zones.iter().any(|z| {
-                z.presses
+                z.alternate
+                    .as_ref()
+                    .unwrap_or(&z.presses)
                     .get(i)
                     .is_some_and(|c| c.fire || c.drive != 0. || c.steer != 0.)
             });

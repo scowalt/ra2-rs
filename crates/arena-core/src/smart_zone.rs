@@ -1,10 +1,8 @@
 //! Which controls a SmartZone presses, and what those controls do while pressed.
 //! A BOT stores only a zone's name; the original AI scripts connect the name to
-//! controls. Explicit wiring from the workshop comes first.
+//! controls.
 use crate::{mechanism::Command, robot::RobotDefinition};
 
-/// Workshop action that wires a zone to a control.
-pub const ACTION: &str = "Activate";
 /// Index of a controller in the robot and of an input in the controller.
 pub type Input = (usize, usize);
 
@@ -12,7 +10,7 @@ fn title(name: &str) -> &str {
     name.strip_prefix("Name:").unwrap_or(name).trim()
 }
 /// The scripts press the first input of a named control.
-fn named<'a>(robot: &'a RobotDefinition, name: &'a str) -> impl Iterator<Item = Input> + 'a {
+pub fn named<'a>(robot: &'a RobotDefinition, name: &'a str) -> impl Iterator<Item = Input> + 'a {
     robot
         .controllers
         .iter()
@@ -23,34 +21,7 @@ fn named<'a>(robot: &'a RobotDefinition, name: &'a str) -> impl Iterator<Item = 
         .map(|(i, _)| (i, 0))
 }
 /// `triggers` names the controls that the original AI scripts press for this zone.
-pub fn resolve(robot: &RobotDefinition, zone: usize, triggers: &[String]) -> Vec<Input> {
-    let wired: Vec<_> = robot
-        .bindings
-        .iter()
-        .filter(|b| b.component == zone && b.action == ACTION)
-        .filter_map(|b| {
-            let c = robot
-                .controllers
-                .iter()
-                .position(|c| c.position == b.controller)?;
-            (b.key < robot.controllers[c].keys.len()).then_some((c, b.key))
-        })
-        .collect();
-    if !wired.is_empty() {
-        return wired;
-    }
-    let name = robot
-        .components
-        .get(zone)
-        .and_then(|c| c.settings.get("zone"))
-        .map_or("", |n| n.trim());
-    if name.is_empty() {
-        return vec![];
-    }
-    let same: Vec<_> = named(robot, name).collect();
-    if !same.is_empty() {
-        return same;
-    }
+pub fn resolve(robot: &RobotDefinition, triggers: &[String]) -> Vec<Input> {
     triggers.iter().flat_map(|t| named(robot, t)).collect()
 }
 /// Commands of every component while these inputs are held down. A burst weapon
@@ -114,21 +85,12 @@ mod tests {
         r.components.len() - 3
     }
     #[test]
-    fn wiring_beats_a_control_with_the_same_name_which_beats_the_ai_scripts() {
-        let triggers = ["Fire".to_string(), "Missing".to_string()];
+    fn only_scripted_controls_fire_even_with_a_matching_name_and_a_wire() {
         let mut r = robot(&[("Fire", 1), ("WEAPON", 2), ("Lift", 2)]);
         let z = zone(&r);
-        assert_eq!(resolve(&r, z, &triggers), [(1, 0)]);
-        wire(&mut r, z, 2, 1, ACTION);
-        assert_eq!(resolve(&r, z, &triggers), [(2, 1)]);
-        // A stale binding to a removed control or input is not a wire.
-        r.bindings[0].key = 5;
-        assert_eq!(resolve(&r, z, &triggers), [(1, 0)]);
-        r.controllers[1].name = "Name: Other".into();
-        assert_eq!(resolve(&r, z, &triggers), [(0, 0)]);
-        assert!(resolve(&r, z, &[]).is_empty());
-        r.components[z].settings.clear();
-        assert!(resolve(&r, z, &triggers).is_empty(), "unnamed zone");
+        wire(&mut r, z, 2, 1, "Activate");
+        assert_eq!(resolve(&r, &["Fire".into(), "Missing".into()]), [(0, 0)]);
+        assert!(resolve(&r, &[]).is_empty());
     }
     #[test]
     fn a_pressed_control_drives_and_fires_everything_wired_to_that_input() {

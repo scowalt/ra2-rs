@@ -2,14 +2,14 @@
 //! In the original only the scripts of computer-driven robots read the zones, and a click on one in
 //! Wiring does nothing. Here it opens the wiring window, so that the player can choose what a zone
 //! presses.
-use super::while_on;
+use super::{while_on, zone_bindings};
 use crate::{
     Options,
     battle::{Session, computer_drives},
-    editor::{self, Editor},
+    editor::{self, Editor, catalog::Catalog},
     gameplay::{
         RobotBody, drive,
-        smart_zones::{self, hold, occupied, opponent_inside, pose},
+        smart_zones::{self, occupied, opponent_inside, pose, set_occupied},
     },
     garage::Garage,
     multiplayer::Multiplayer,
@@ -25,7 +25,28 @@ pub(super) fn add(app: &mut App) {
         FixedUpdate,
         while_on(ID, react.after(smart_zones::update).before(drive::motors)),
     )
-    .add_systems(Update, wiring.before(editor::Edit));
+    .add_systems(Update, wiring.before(editor::Edit))
+    .add_systems(
+        Update,
+        client_controls
+            .after(crate::battle::lifecycle)
+            .before(crate::multiplayer::world::apply),
+    );
+}
+
+// The host may use different settings. Prediction must preserve its zone commands
+// for the local robot, even when the guest has both switches off.
+fn client_controls(battle: Option<ResMut<Session>>, catalog: Option<Res<Catalog>>) {
+    let (Some(mut battle), Some(catalog)) = (battle, catalog) else {
+        return;
+    };
+    if battle.network
+        && !battle.authority
+        && let Some(slot) = battle.local_slot
+        && let Some(robot) = battle.robots.iter_mut().find(|r| r.id as usize == slot + 1)
+    {
+        zone_bindings::prepare(robot, &catalog.zone_triggers);
+    }
 }
 
 fn wiring(
@@ -42,6 +63,7 @@ fn wiring(
 }
 #[allow(clippy::type_complexity)]
 fn react(
+    catalog: Res<Catalog>,
     mut garage: ResMut<Garage>,
     mut battle: Option<ResMut<Session>>,
     net: Option<Res<Multiplayer>>,
@@ -59,7 +81,8 @@ fn react(
             link.0 == context && *kind == RigidBody::Dynamic && probe.touches(collider, pose(at))
         })
     });
-    hold(&mut garage, &seen);
+    set_occupied(&mut garage, &seen);
+    zone_bindings::press(&mut garage, &catalog.zone_triggers);
     let Some(battle) = &mut battle else {
         return;
     };
@@ -77,7 +100,8 @@ fn react(
         .collect();
     for (robot, seen) in battle.robots.iter_mut().zip(seen) {
         if let Some(seen) = seen {
-            hold(robot, &seen);
+            set_occupied(robot, &seen);
+            zone_bindings::press(robot, &catalog.zone_triggers);
         }
     }
 }

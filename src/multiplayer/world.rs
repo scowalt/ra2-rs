@@ -385,7 +385,7 @@ pub(crate) fn controls(
     }
 }
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fn apply(
+pub(crate) fn apply(
     mut commands: Commands,
     mut net: ResMut<Multiplayer>,
     mut s: ResMut<battle::Session>,
