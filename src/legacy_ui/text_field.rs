@@ -444,6 +444,92 @@ mod tests {
     }
 
     #[test]
+    fn clicking_away_keeps_the_last_keys_before_the_button_action() {
+        use crate::legacy_ui::{Events, Output, State, UiEvent, input::input, layout::Hit};
+        use bevy::input::{
+            ButtonState,
+            keyboard::{Key, KeyboardInput},
+            mouse::MouseButtonInput,
+        };
+        let mut app = App::new();
+        app.add_plugins(bevy::input::InputPlugin)
+            .init_resource::<crate::Options>()
+            .init_resource::<crate::frontend::options::OptionsUi>()
+            .init_resource::<crate::frontend::pause::PauseUi>()
+            .init_resource::<bevy::clipboard::Clipboard>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<Events>()
+            .init_resource::<State>()
+            .insert_resource(crate::frontend::Navigation {
+                page: crate::frontend::Page::Workshop,
+                back: crate::frontend::Page::Main,
+            })
+            .add_systems(Update, input);
+        let mut window = Window::default();
+        window.set_cursor_position(Some(Vec2::splat(10.)));
+        let window = app.world_mut().spawn(window).id();
+        let mut output = Output::new(default(), Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+        let rect = Rect::new(0., 0., 100., 20.);
+        output.fields.insert(
+            "name".into(),
+            FieldLayout::new(&font(), "cheatbo", rect, 0, false, None),
+        );
+        output.hits.push(Hit {
+            name: "save".into(),
+            kind: "Button".into(),
+            owner: String::new(),
+            rect,
+            clip: rect,
+            editable: false,
+            max_chars: 0,
+            horizontal: false,
+            reversed: false,
+        });
+        app.insert_resource(output);
+        let world = app.world_mut();
+        world.resource_mut::<State>().focused = "name".into();
+        for (key_code, logical_key, text) in [
+            (KeyCode::KeyT, Key::Character("t".into()), Some("t")),
+            (KeyCode::Digit2, Key::Character("2".into()), Some("2")),
+            (KeyCode::Enter, Key::Enter, None),
+        ] {
+            world.write_message(KeyboardInput {
+                key_code,
+                logical_key,
+                text: text.map(Into::into),
+                state: ButtonState::Pressed,
+                repeat: false,
+                window,
+            });
+        }
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            world.write_message(MouseButtonInput {
+                window,
+                state,
+                button: MouseButton::Left,
+            });
+        }
+        app.update();
+        let state = app.world().resource::<State>();
+        let events = &app.world().resource::<Events>().0;
+        assert_eq!(
+            state.values.get("name").map(String::as_str),
+            Some("cheatbot2"),
+            "{events:?}"
+        );
+        assert!(state.focused.is_empty());
+        assert!(
+            matches!(events.first(), Some(UiEvent::Value { name, value }) if name == "name" && value == "cheatbot2")
+        );
+        assert!(matches!(events.last(), Some(UiEvent::Activate { name, .. }) if name == "save"));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, UiEvent::Submit(_)))
+        );
+    }
+
+    #[test]
     fn pasted_text_replaces_the_selection_and_undo_restores_it() {
         let mut edit = Editing::default();
         let mut text = String::from("Бот 34");
