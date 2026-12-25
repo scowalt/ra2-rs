@@ -71,17 +71,9 @@ impl StuckPolicy {
     }
 }
 
-/// Alone against the computer, the player drives the first robot.
-pub(crate) fn computer_drives(
-    network: bool,
-    net: &crate::multiplayer::Multiplayer,
-    robot: u32,
-) -> bool {
-    if network {
-        net.computer_drives(robot as usize - 1)
-    } else {
-        robot != 1
-    }
+/// `net` is given in a network match. Alone against the computer, the player drives the first robot.
+pub(crate) fn computer_drives(net: Option<&crate::multiplayer::Multiplayer>, robot: u32) -> bool {
+    net.map_or(robot != 1, |net| net.computer_drives(robot as usize - 1))
 }
 
 pub(crate) fn update(
@@ -181,9 +173,9 @@ pub(crate) fn update(
         .collect();
     let session = &mut *session;
     let geometry = &session.arena_state.ai_obstacles;
-    let session_network = session.network;
+    let network = session.network.then_some(&*net);
     for robot in &mut session.robots {
-        if !computer_drives(session_network, &net, robot.id) || !robot.running {
+        if !computer_drives(network, robot.id) || !robot.running {
             continue;
         }
         let Some(me) = robots.iter().find(|other| other.id == robot.id).copied() else {

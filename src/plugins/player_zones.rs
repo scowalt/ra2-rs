@@ -44,7 +44,7 @@ fn wiring(
 fn react(
     mut garage: ResMut<Garage>,
     mut battle: Option<ResMut<Session>>,
-    net: Res<Multiplayer>,
+    net: Option<Res<Multiplayer>>,
     poses: Query<&Transform, With<RobotBody>>,
     loose: Query<(&Transform, &Collider, &RigidBody, &RapierContextEntityLink), Without<RobotBody>>,
 ) {
@@ -63,11 +63,12 @@ fn react(
     let Some(battle) = &mut battle else {
         return;
     };
+    let net = net.as_deref().filter(|_| battle.network);
     let seen: Vec<_> = battle
         .robots
         .iter()
         .map(|robot| {
-            (!computer_drives(battle.network, &net, robot.id)).then(|| {
+            (!computer_drives(net, robot.id)).then(|| {
                 occupied(robot, &poses, |probe| {
                     opponent_inside(battle, robot, probe, &poses)
                 })
