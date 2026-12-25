@@ -8,7 +8,7 @@ use crate::{
         ai_tactics::{Rect, Tactic},
         arena::Zone,
     },
-    gameplay::{RobotBody, damage::BodyParts},
+    gameplay::{RobotBody, damage::BodyParts, tyres::Tyres},
 };
 use arena_core::match_rules::Mode;
 use bevy::prelude::*;
@@ -80,6 +80,7 @@ impl Ground {
 struct Memory {
     body: Entity,
     radius: f32,
+    drive_wheel_reach: f32,
     looks_in: f32,
     detour: Option<Vec2>,
     heat: f32,
@@ -95,6 +96,7 @@ fn steer(
     mut courses: ResMut<Courses>,
     poses: Query<&Transform, With<RobotBody>>,
     velocities: Query<&Velocity, With<RobotBody>>,
+    tyres: Query<&Tyres>,
     arena: Query<&Transform, Without<RobotBody>>,
     mut ground: Local<Ground>,
     mut memories: Local<BTreeMap<u32, Memory>>,
@@ -126,11 +128,22 @@ fn steer(
         let known = memories.get(&robot.id).is_some_and(|m| m.body == body);
         if !known {
             let radius = reach(&robot.bodies, &robot.damage.bodies, &poses).clamp(0.8, 1.8);
+            let mut drive_wheel_reach = BRINK;
+            for &part in &robot.bodies {
+                let (Ok(pose), Ok(tyres)) = (poses.get(part), tyres.get(part)) else {
+                    continue;
+                };
+                for tyre in &tyres.0 {
+                    let wheel = pose.transform_point(tyre.center);
+                    drive_wheel_reach = drive_wheel_reach.max(wheel.xz().distance(at.xz()));
+                }
+            }
             memories.insert(
                 robot.id,
                 Memory {
                     body,
                     radius,
+                    drive_wheel_reach: drive_wheel_reach.min(radius),
                     looks_in: 0.0,
                     detour: None,
                     heat: 0.0,
@@ -245,7 +258,9 @@ impl Memory {
         } else {
             0.0
         };
-        if velocity.length() > 0.3 && falls(velocity * REACTION) {
+        if velocity.length() > 0.3
+            && !floors.carries(at, location + velocity * REACTION, self.drive_wheel_reach)
+        {
             throttle = -velocity.normalize().dot(forward);
             turn *= 1.0 - throttle.abs();
         } else if floors.brink(at, BRINK) && falls(forward * AHEAD) != falls(-forward * AHEAD) {

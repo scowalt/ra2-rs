@@ -123,6 +123,7 @@ fn memory() -> Memory {
     Memory {
         body: Entity::PLACEHOLDER,
         radius: 1.,
+        drive_wheel_reach: BRINK,
         looks_in: 0.,
         detour: None,
         heat: 0.,
