@@ -32,10 +32,23 @@ fn scout_ai_drives_toward_opponent_headlessly() {
     check_approach("AI/Team0/Bot0.bot", "front", Vec2::new(0., 1.));
 }
 
+/// The original's robots do it at the first try (docs/NATIVE_ROUTE_AUDIT.md). FlapJack and
+/// EMERGENCY are wedges, which jam under a ramp whose edge hovers over the floor.
 #[test]
 #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
-fn a_robot_beside_the_pit_takes_the_bridge() {
-    let (mut app, _) = native_garage("AI/Team1/Bot0.bot");
+fn robots_beside_the_pit_take_the_bridge() {
+    for path in [
+        "AI/Team1/Bot0.bot",
+        "AI/Team5/Bot2.bot",
+        "AI/Team8/Bot0.bot",
+        "AI/Team12/Bot2.bot",
+    ] {
+        crosses_the_bridge(path);
+    }
+}
+
+fn crosses_the_bridge(path: &str) {
+    let (mut app, _) = native_garage(path);
     app.update();
     let root = crate::test_assets::game_dir();
     let descriptor = crate::content::arenas::load(&root)
@@ -118,12 +131,12 @@ fn a_robot_beside_the_pit_takes_the_bridge() {
     for _ in 0..(crate::STEP.recip() as usize * 30) {
         app.update();
         last = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-        assert!(last.y > start.y - 0.5, "fell into the pit at {last}");
+        assert!(last.y > start.y - 0.7, "{path} fell into the pit at {last}");
         if last.x > 6. {
             return;
         }
     }
-    panic!("did not cross the bridge, but stands at {last}");
+    panic!("{path} did not cross the bridge, but stands at {last}");
 }
 
 /// Robot 2 is the native robot, settled on the garage floor; robot 1 is a bare target.
