@@ -102,16 +102,18 @@ fn golden_sawblade(hq: Res<Headquarters>, event: Res<Event>, mut ui: ResMut<Stat
     else {
         return;
     };
-    let promotion = format!(
-        "<text font fg_mcn16>\\nNext season you move up to the {} League.</text>",
-        next.name()
-    );
     if ui.values.contains_key(MESSAGE) {
         return;
     }
     let window = ui.root.as_ref().and_then(|window| window.find(MESSAGE));
-    let original = window.map_or("", |message| message.value("Display"));
-    let message = original.to_owned() + &promotion;
+    // In the last part of the text, so that it wraps with it.
+    let Some(words) = window.and_then(|w| w.value("Display").strip_suffix("</text>")) else {
+        return;
+    };
+    let message = format!(
+        "{words} Next season you move up to the {} League.</text>",
+        next.name()
+    );
     ui.values.insert(MESSAGE.into(), message);
     ui.revision += 1;
 }
@@ -123,7 +125,10 @@ mod tests {
         battle::Session,
         editor::catalog::Catalog,
         frontend::{Navigation, Page},
-        legacy_ui::assets::LegacyAssets,
+        legacy_ui::{
+            assets::LegacyAssets,
+            controls::{node, set},
+        },
         plugins::tests::install,
         settings::EngineSettings,
         team_hq::event::flow_tests::{Sandbox, data},
@@ -198,6 +203,21 @@ mod tests {
         state.values.get(name).cloned().unwrap_or_default()
     }
 
+    /// The Golden Sawblade's window with a heading and a text, like the original's.
+    fn window() -> LegacyAssets {
+        let mut text = node("DisplayBox", MESSAGE, [0.; 4], vec![]);
+        set(
+            &mut text,
+            "Display",
+            "<text a>Title\\n</text><text b>Words.</text>",
+        );
+        let mut assets = LegacyAssets::default();
+        assets
+            .widgets
+            .insert("teamhq/golden_sawblade.gib".into(), Arc::new(text));
+        assets
+    }
+
     #[test]
     fn the_league_tab_and_the_golden_sawblade_name_the_league_only_with_the_plugin() {
         for (titles, league, next) in [
@@ -205,17 +225,17 @@ mod tests {
             (1, "SEMI-PROFESSIONAL", Some("Professional")),
             (2, "PROFESSIONAL", None),
         ] {
-            let (_sandbox, mut app) = game("text", titles, default(), true);
+            let (_sandbox, mut app) = game("text", titles, window(), true);
             let heading = shown(&mut app, Page::TeamHQ, "competition level");
             assert_eq!(heading, format!("{league} LEAGUE STANDINGS"));
             let message = shown(&mut app, Page::Event, MESSAGE);
-            match next {
-                Some(next) => assert!(
-                    message.contains(&format!("you move up to the {next} League.")),
-                    "{message}"
-                ),
-                None => assert_eq!(message, ""),
-            }
+            let promotion = next.map_or(String::new(), |next| {
+                format!(
+                    "<text a>Title\\n</text><text b>Words. \
+                     Next season you move up to the {next} League.</text>"
+                )
+            });
+            assert_eq!(message, promotion);
             assert_eq!(shown(&mut app, Page::Event, MESSAGE), message);
 
             // Switching it off takes effect on the page that is open.
@@ -223,7 +243,7 @@ mod tests {
             settings.plugins.clear();
             assert_eq!(shown(&mut app, Page::Event, MESSAGE), "");
 
-            let (_sandbox, mut app) = game("text", titles, default(), false);
+            let (_sandbox, mut app) = game("text", titles, window(), false);
             assert_eq!(shown(&mut app, Page::TeamHQ, "competition level"), "");
             assert_eq!(shown(&mut app, Page::Event, MESSAGE), "");
         }
