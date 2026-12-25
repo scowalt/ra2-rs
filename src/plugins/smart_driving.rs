@@ -225,7 +225,13 @@ impl Memory {
             let (way, to_go) = to.map_or((course.direction, OUTLOOK), |to| {
                 (to - location).normalize_and_length()
             });
-            (floors.clear_way(at, way, to_go.min(OUTLOOK), radius), to_go)
+            // It meets an opponent before it is where the opponent is, so one at an edge is no danger.
+            let clear = if goal.is_some() && staged.is_none() {
+                (to_go - radius).max(0.0)
+            } else {
+                to_go
+            };
+            (floors.clear_way(at, way, clear.min(OUTLOOK), radius), to_go)
         };
         let backs_off = matches!(course.tactic, Tactic::Recover | Tactic::Flee);
         let (mut throttle, mut turn) = if way == Vec2::ZERO {
@@ -266,11 +272,14 @@ impl Memory {
         } else {
             0.0
         };
-        if velocity.length() > 1.0 && falls(velocity * REACTION) {
+        if velocity.length() > 0.3 && falls(velocity * REACTION) {
             throttle = -velocity.normalize().dot(forward);
+            // A turn takes the power from half of the wheels.
+            turn *= 1.0 - throttle.abs();
         } else if self.freeing > 0.0 {
-            // Like the original: 2 s back, 2 s forward, with more and more power. Straight on,
-            // because a turn can give all of it to a wheel that hangs over an edge.
+            // Like the original: 2 s back, 2 s forward, with more and more power. First straight
+            // on, because a turn can give all of it to a wheel that hangs over an edge. When
+            // that does not help, with a turn, once to each side.
             let power = (0.5 + 0.4 * (self.freeing % 2.0)).min(1.0);
             let first = if (self.freeing / 2.0) as u32 % 2 == 0 {
                 -1.0
@@ -285,6 +294,10 @@ impl Memory {
                 first
             };
             throttle = side * power;
+            turn = [0.0, 1.0, -1.0][(self.freeing / 4.0) as usize % 3];
+        } else if floors.brink(at, BRINK) && falls(forward * AHEAD) != falls(-forward * AHEAD) {
+            // Like the original on a tabletop: straight off the edge with full power.
+            throttle = if falls(forward * AHEAD) { -1.0 } else { 1.0 };
             turn = 0.0;
         } else if throttle != 0.0 && falls(forward * throttle.signum() * AHEAD) {
             let back = -throttle.signum();

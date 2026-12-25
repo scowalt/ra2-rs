@@ -315,24 +315,24 @@ impl Floors {
         at == to
     }
 
-    /// How far `point`, which lies over the cell of `spot`, is from the nearest drop. The cells
-    /// only know that for their centres.
+    /// How far `point`, at or beside the cell of `spot`, is from the nearest drop, and less than
+    /// nothing past the edge. The cells only know that for their centres.
     fn drop_at(&self, spot: usize, point: Vec2) -> f32 {
         let here = &self.spots[spot];
         let off = (point - self.centre(here.cell)) / self.cell;
         let beside = |side: (isize, isize)| {
             let next = self.beside(here.cell, side);
             let next = next.and_then(|cell| self.joined(here.y, cell, self.cell));
-            // Without a floor there, the drop is half a cell away.
-            next.map_or(-here.drop, |next| self.spots[next].drop)
+            next.map_or(here.drop - self.cell, |next| self.spots[next].drop)
         };
         let x = beside((off.x.signum() as isize, 0)) - here.drop;
         let z = beside((0, off.y.signum() as isize)) - here.drop;
-        here.drop + x * off.x.abs().min(0.5) + z * off.y.abs().min(0.5)
+        here.drop + x * off.x.abs() + z * off.y.abs()
     }
 
     /// Whether a robot at `from` stays `margin` away from a drop on a straight line
-    /// to `to`. One that is closer already may move along the edge or away from it.
+    /// to `to`. One that is closer already may move away from it, or along it when that is no
+    /// closer than half of `margin`.
     pub(super) fn carries(&self, from: Vec3, to: Vec2, margin: f32) -> bool {
         let Some(mut at) = self.locate(from) else {
             return true;
@@ -346,13 +346,22 @@ impl Floors {
                 return here.drop >= here.wall;
             };
             let drop = self.drop_at(next, point);
-            let along = start - drop < 0.2 * point.distance(from.xz()) && drop > super::BRINK * 0.5;
-            if drop < margin && !along {
+            let gone = point.distance(from.xz());
+            let along = start - drop < 0.2 * gone && drop > margin * 0.5;
+            // Its middle can already be past the edge. Then only the way back is left.
+            let away = drop - start > 0.1 * gone;
+            if drop < margin && !along && !away {
                 return false;
             }
             at = next;
         }
         true
+    }
+
+    /// Whether the middle of a robot is within `margin` of a drop, or past it.
+    pub(super) fn brink(&self, at: Vec3, margin: f32) -> bool {
+        self.locate(at)
+            .is_some_and(|spot| self.drop_at(spot, at.xz()) < margin)
     }
 
     /// The direction nearest to the wanted one that keeps a robot off every edge for the next
@@ -718,8 +727,21 @@ mod tests {
         // At the edge a robot may back off or drive along it, but go no closer.
         let edge = Vec3::new(-3.4, 0.1, 0.);
         assert!(floors.carries(edge, Vec2::new(-8., 0.), 1.0));
-        assert!(floors.carries(edge, Vec2::new(-3.4, 4.), 1.0));
+        assert!(floors.carries(edge, Vec2::new(-3.4, 4.), 0.3));
+        // With its wheels at the edge, it is better off a bit further away.
+        assert!(!floors.carries(edge, Vec2::new(-3.4, 4.), 1.0));
+        assert!(floors.carries(edge, Vec2::new(-3.8, 2.), 1.0));
         assert!(!floors.carries(edge, Vec2::new(0., 0.), 0.3));
+        // Over the edge there is a way back, but none along it or on.
+        for x in [-3.1, -2.95, -2.85] {
+            let over = Vec3::new(x, 0., 0.);
+            assert!(floors.carries(over, Vec2::new(x - 0.8, 0.), 0.3), "{x}");
+            assert!(floors.carries(over, Vec2::new(x - 2.2, 0.5), 1.0), "{x}");
+            assert!(!floors.carries(over, Vec2::new(x, 0.8), 0.3), "{x}");
+            assert!(!floors.carries(over, Vec2::new(x + 0.8, 0.), 0.3), "{x}");
+            let way = floors.clear_way(over, Vec2::X, 2.2, 1.0);
+            assert!(way.x < -0.2, "{x}: {way}");
+        }
         // Nearly along it is no way over it, wherever the cells of the map lie.
         for z in 0..10 {
             let deck = slab([-6., 6.], [-2.5, 2.5], [0., 0.]);

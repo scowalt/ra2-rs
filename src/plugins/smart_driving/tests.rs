@@ -167,6 +167,9 @@ fn a_robot_that_stands_backs_off_and_goes_forward_until_it_is_free() {
     );
     assert_eq!(drive(-0.5, 0., 0.9), (-1., 0.));
     assert!(drive(-0.5, 0., 1.).0 > 0.5);
+    // Straight on did not help: once with a turn to each side.
+    assert_eq!(drive(-0.5, 0., 2.).1, 1.);
+    assert_eq!(drive(-0.5, 0., 4.).1, -1.);
     // A metre away it goes on its way.
     assert!(drive(1.1, 1., 0.1).1 != 0.);
 }
@@ -191,6 +194,80 @@ fn a_robot_that_frees_itself_rocks_towards_an_edge_but_does_not_roll_over_it() {
     };
     assert!(drive(0., 2.) < 0., "does not rock");
     assert!(drive(-0.5, 0.1) > 0., "rolls on");
+}
+
+/// What a robot at `at` does in a hall whose floor ends 20 m from the middle.
+fn in_the_hall(at: Vec2, forward: Vec2, goal: Vec2, velocity: Vec2) -> (f32, f32) {
+    let mut course = Course {
+        forward,
+        ..course(goal, false)
+    };
+    let [at, goal] = [at, goal].map(|p| Vec3::new(p.x, 0.3, p.y));
+    memory().steer(&mut course, &hall(), &[], at, Some(goal), velocity, false);
+    (course.throttle, course.turn)
+}
+
+#[test]
+fn a_robot_at_the_edge_drives_straight_off_it_and_stops_a_slow_roll_over_it() {
+    let goal = Vec2::new(-10., 8.);
+    let still = Vec2::ZERO;
+    for x in [-19.85, -20.1] {
+        let at = Vec2::new(x, 0.);
+        assert_eq!(in_the_hall(at, Vec2::X, goal, still), (1., 0.), "{x}");
+        assert_eq!(in_the_hall(at, Vec2::NEG_X, goal, still), (-1., 0.), "{x}");
+    }
+    // It rolls backwards at walking pace while it turns.
+    let slow = Vec2::X * -0.7;
+    let (throttle, turn) = in_the_hall(Vec2::new(-19.5, 0.), Vec2::X, goal, slow);
+    assert_eq!((throttle, turn), (1., 0.));
+}
+
+#[test]
+fn a_robot_that_turns_beside_an_edge_does_not_creep_towards_it() {
+    // The way leads along the edge, but the robot still looks over it.
+    let at = Vec2::new(-19.4, 0.);
+    let goal = Vec2::new(-19.4, 12.);
+    let (throttle, turn) = in_the_hall(at, Vec2::NEG_X, goal, Vec2::ZERO);
+    assert!(throttle < 0. && turn != 0., "{throttle} {turn}");
+}
+
+#[test]
+fn a_robot_attacks_an_opponent_at_the_edge_from_the_side_of_the_floor() {
+    let opponent = Vec2::new(-19.7, 0.);
+    let (throttle, turn) = in_the_hall(Vec2::new(-17., 0.), Vec2::NEG_X, opponent, Vec2::ZERO);
+    assert!(throttle > 0.9 && turn.abs() < 0.1, "{throttle} {turn}");
+    // From beside it, the way stays a robot's radius away from the edge.
+    let (throttle, turn) = in_the_hall(Vec2::new(-18.8, -3.), Vec2::Y, opponent, Vec2::ZERO);
+    assert!(throttle > 0.9 && turn.abs() < 0.1, "{throttle} {turn}");
+}
+
+#[test]
+fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
+    let floors = hall();
+    let trap = Rect {
+        min: [-3., -3.],
+        max: [3., 3.],
+    };
+    let mut memory = memory();
+    let goal = Vec3::new(1.5, 0.3, 0.);
+    let mut fight = |seconds: f32| {
+        for _ in 0..(seconds * SECOND as f32) as usize {
+            let mut course = course(goal.xz(), false);
+            let at = Vec3::Y * 0.3;
+            memory.steer(
+                &mut course,
+                &floors,
+                &[trap],
+                at,
+                Some(goal),
+                Vec2::X,
+                false,
+            );
+        }
+        memory.detour
+    };
+    assert_eq!(fight(2.), None);
+    assert!(fight(2.).is_some(), "stays in the trap");
 }
 
 /// A match on Bridge of Doom with the plugin on. `watch` gets the seconds and the places of the
