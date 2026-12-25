@@ -60,6 +60,7 @@ pub(crate) struct Session {
     pub selected: [Option<usize>; 4],
     /// Damage the player's robot brings into the next match from an earlier event round.
     pub wear: arena_core::repair::Wear,
+    /// Zero means Exhibition's “No limit”.
     pub minutes: u32,
     pub weight: Option<u32>,
     pub hazards: bool,
@@ -801,7 +802,7 @@ pub(crate) fn step(
                 active,
                 eliminated,
                 s.score,
-                s.remaining <= 0.,
+                s.minutes != 0 && s.remaining <= 0.,
             ) {
                 s.finish(winners);
                 nav.page = Page::Results;

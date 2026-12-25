@@ -41,6 +41,7 @@ struct Commentary {
 }
 /// What the next step of the match can change.
 struct Standing {
+    revision: u64,
     remaining: f32,
     eliminated: [bool; 4],
     countdown: [u8; 4],
@@ -56,6 +57,7 @@ fn before(mut commentary: ResMut<Commentary>, session: Res<Session>, owners: Que
         return;
     }
     commentary.last = Some(Standing {
+        revision: session.revision,
         remaining: session.remaining,
         eliminated: session.eliminated,
         countdown: session.immobility_countdown,
@@ -84,11 +86,8 @@ fn after(
         parts_lost,
         last,
     } = &mut *commentary;
-    // The clock only runs while the battle does.
-    let Some(last) = last
-        .take()
-        .filter(|last| session.remaining < last.remaining)
-    else {
+    // Even without a time limit a step advances the match revision, unless paused.
+    let Some(last) = last.take().filter(|last| session.revision != last.revision) else {
         return;
     };
     if last.remaining > LOW_TIME && session.remaining <= LOW_TIME {
