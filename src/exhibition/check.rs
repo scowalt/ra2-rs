@@ -695,7 +695,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
     check.stage += 1;
 }
 
-/// Turn Damage Messages off through the real Options screen in a match that shows all three
+/// Turn Status Messages off through the real Options screen in a match that shows all three
 /// indicators, then on again. Returns true once the match is back on the pause menu.
 fn damage_messages(world: &mut World, check: &mut Check) -> bool {
     let store = std::env::temp_dir().join(format!(
@@ -782,7 +782,7 @@ fn damage_messages(world: &mut World, check: &mut Check) -> bool {
             if enabled {
                 std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
                 info!(
-                    "PASS: Damage Messages off hides status bars, damage numbers and immobility warnings while damage and count-out continue"
+                    "PASS: Status Messages off hides status bars, damage numbers and immobility warnings while damage and count-out continue"
                 );
                 if std::env::var_os("RA2_CHECK_DAMAGE_MESSAGES_ONLY").is_some() {
                     world.write_message(AppExit::Success);

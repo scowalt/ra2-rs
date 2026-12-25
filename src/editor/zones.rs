@@ -1,5 +1,5 @@
-//! SmartZones in the Wiring view: an outline of the invisible volume, and a pick
-//! of its box so that a control can be wired to it.
+//! SmartZones in the Wiring view: an outline of the invisible volume, and a pick of its box for
+//! whoever lets the player wire a control to it.
 use super::viewport::{Pick, View};
 use arena_core::{
     Model,

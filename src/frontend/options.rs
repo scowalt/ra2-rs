@@ -297,10 +297,10 @@ pub(super) fn build(
         for (key, caption, y, choices) in [
             ("vsync", "VSync", 48., switch(settings.vsync)),
             ("shadows", "Shadows", 92., switch(settings.shadows)),
-            ("effects", "Graphic Effects", 114., switch(settings.effects)),
+            ("effects", "Effects", 114., switch(settings.effects)),
             (
                 "damage_messages",
-                "Damage Messages",
+                "Status Messages",
                 136.,
                 switch(settings.damage_messages),
             ),
@@ -309,8 +309,8 @@ pub(super) fn build(
                 "Event Size",
                 158.,
                 [
-                    ("2", "2 Robots", settings.event_size == 2),
-                    ("4", "4 Robots", settings.event_size == 4),
+                    ("2", "2 Player", settings.event_size == 2),
+                    ("4", "4 Player", settings.event_size == 4),
                 ],
             ),
         ] {
@@ -712,6 +712,38 @@ mod tests {
         ui.scroll.insert(PLUGIN_LIST.into(), 2);
         let frame = show(&mut ui, Tab::Plugins, "options-plugins-scrolled.bmp");
         assert!(rows(&frame).contains(&"plugin:h".into()));
+    }
+    #[test]
+    #[ignore = "requires the original Options layout (RA2_GAME_DIR)"]
+    fn settings_of_the_original_have_its_captions() {
+        let assets = LegacyAssets::load(&crate::test_assets::game_dir()).unwrap();
+        let captions = |widget: &Widget| {
+            let mut captions = BTreeSet::new();
+            widget.visit(&mut |w| {
+                captions.insert(w.value("_Text").to_string());
+            });
+            captions
+        };
+        let mut ui = State::default();
+        let no_plugins = Plugins {
+            list: &[],
+            this_run: &BTreeSet::new(),
+        };
+        let settings = EngineSettings::default();
+        build(&assets, &settings, Tab::Video, no_plugins, &mut ui).unwrap();
+        let shown = captions(&ui.slots["options content group"]);
+        let original = captions(&assets.widget("common/video_options.gib").unwrap());
+        for caption in [
+            "Screen Resolution",
+            "Event Size",
+            "2 Player",
+            "4 Player",
+            "Effects",
+            "Status Messages",
+        ] {
+            assert!(original.contains(caption), "{caption}: {original:?}");
+            assert!(shown.contains(caption), "{caption}: {shown:?}");
+        }
     }
     #[test]
     fn native_options_geometry_fonts_and_resource_swap() {

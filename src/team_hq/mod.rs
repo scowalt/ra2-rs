@@ -444,9 +444,7 @@ impl Headquarters {
                 if self.teams.records[id].robots().contains(&self.slot) {
                     editor::controls::load(editor, &path)?;
                 } else {
-                    let revision = editor.document.revision + 1;
-                    *editor = Editor::default();
-                    editor.document.revision = revision;
+                    editor.start_over();
                 }
                 editor.team_slot = Some((id, self.slot));
                 editor.team_root = Some(self.root.clone());
@@ -1078,6 +1076,36 @@ mod tests {
             assert_eq!(disabled.contains("import button"), !selected);
             assert!(disabled.contains("scrap button"), "the slot is empty");
         }
+    }
+    #[test]
+    fn an_empty_slot_starts_a_new_robot_and_keeps_the_revealed_parts() {
+        let mut hq = event::flow::tests::Sandbox::new("empty-slot").hq(0);
+        hq.slot = 5;
+        assert!(!hq.teams.records[0].robots().contains(&5));
+        let mut editor = Editor::default();
+        editor.document.robot.name = "Razer".into();
+        editor.experimental = true;
+        let revision = editor.document.revision;
+        let settings = EngineSettings::default();
+        let mut nav = Navigation {
+            page: Page::TeamHQ,
+            back: Page::Main,
+        };
+        hq.activate(
+            "workshop button",
+            "",
+            &mut default(),
+            &mut editor,
+            &mut nav,
+            &mut Draft(settings.clone()),
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(nav.page, Page::Workshop);
+        assert_eq!(editor.team_slot, Some((0, 5)));
+        assert_eq!(editor.document.robot.name, "New Robot");
+        assert!(editor.document.revision > revision);
+        assert!(editor.experimental);
     }
     #[test]
     #[ignore = "requires the original UI and BOT assets"]

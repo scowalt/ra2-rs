@@ -198,7 +198,7 @@ mod tests {
         let pose = app.world().get::<Transform>(marker).unwrap();
         assert_eq!(pose.translation.x, 3.);
         assert_eq!(pose.rotation, rotation);
-        // Damage Messages off hides the warning while the count-out keeps running.
+        // Status Messages off hides the warning while the count-out keeps running.
         for (enabled, expected) in [(false, Visibility::Hidden), (true, Visibility::Visible)] {
             app.world_mut()
                 .resource_mut::<crate::settings::EngineSettings>()
