@@ -2,7 +2,10 @@ use super::*;
 use crate::{
     battle::{Phase, ai_tests::parked_match, arena},
     config::GarageConfig,
-    gameplay::RobotInstance,
+    gameplay::{
+        RobotInstance,
+        tyres::{Tread, Tyres},
+    },
     plugins::tests::install,
 };
 
@@ -48,7 +51,19 @@ fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, enabled: bool) -> Cours
         };
         let mut robot = RobotInstance::new(id, context, GarageConfig::default());
         let at = Transform::from_translation(at);
-        robot.bodies.push(world.spawn((RobotBody, at, moving)).id());
+        let wheels = [-0.35, 0.35].map(|z| Tread {
+            component: 0,
+            axle: Vec3::Z,
+            center: Vec3::new(0.65, 0., z),
+            ground_reach: 0.3,
+            grip: 1.,
+            resistance: 0.2,
+        });
+        robot.bodies.push(
+            world
+                .spawn((RobotBody, at, moving, Tyres(wheels.into())))
+                .id(),
+        );
         robot
     });
     app.insert_resource(Session {
@@ -81,6 +96,14 @@ fn a_robot_brakes_before_a_pit_only_while_the_plugin_is_on() {
         let off = beside_a_pit(at, Vec2::X, fast, false);
         assert_eq!((off.throttle, off.turn), (1., 0.125));
     }
+}
+
+#[test]
+fn a_robot_brakes_before_its_drive_wheels_reach_the_drop() {
+    let at = Vec3::new(-4.3, 0.3, 0.);
+    let rolling = Vec2::X * 2.;
+    let course = beside_a_pit(at, Vec2::X, rolling, true);
+    assert_eq!((course.throttle, course.turn), (-1., 0.));
 }
 
 #[test]
