@@ -1619,11 +1619,13 @@ pub(super) fn input(
         }
     }
     super::fit_map::suggest::update(&mut editor, &catalog, &view);
-    for event in std::mem::take(&mut events.0) {
-        // One slow frame can hold the last letters, the end of the typing and what came after it.
-        if ui.focused != NAME_BOX
-            && !matches!(&event, UiEvent::Value { name, .. } if name == NAME_BOX)
-        {
+    // A frame reports its letters after what the pointer did. The name goes first here, because one
+    // slow frame can hold the end of it, Enter and a click that needs the finished name.
+    let names = |event: &UiEvent| matches!(event, UiEvent::Value { name, .. } if name == NAME_BOX);
+    let mut frame = std::mem::take(&mut events.0);
+    frame.sort_by_key(|event| !names(event));
+    for event in frame {
+        if ui.focused != NAME_BOX && !names(&event) {
             finish_naming(&mut editor, &mut sounds);
         }
         // A shown proposal is an ordinary movable preview. Grabbing it exits
@@ -2133,6 +2135,12 @@ mod slot_tests {
         let typed = |app: &mut App, names: &[&str], focused: &str| {
             let world = app.world_mut();
             world.resource_mut::<legacy_ui::State>().focused = focused.into();
+            // The input system reports the pointer first, in every frame.
+            world.resource_mut::<Events>().0.push(UiEvent::Move {
+                name: String::new(),
+                point: Vec2::ZERO,
+                delta: Vec2::ZERO,
+            });
             let values = names.iter().map(|name| UiEvent::Value {
                 name: NAME_BOX.into(),
                 value: name.to_string(),
