@@ -67,10 +67,9 @@ pub fn input(
         && *previous != Some(Page::TeamHQ)
         && let (Some(data), Ok(team)) = (&data, hq.team())
         && season_end::due(&hq, data, team)
+        && let Err(error) = season_end::close(&mut hq, data, team, None)
     {
-        if let Err(error) = season_end::close(&mut hq, data, team, None) {
-            warn!("The season could not be closed: {error}");
-        }
+        warn!("The season could not be closed: {error}");
     }
     let arrived = nav.page == Page::Event && *previous != Some(Page::Event);
     *previous = Some(nav.page);
@@ -80,11 +79,9 @@ pub fn input(
     let Some(data) = data else {
         return;
     };
-    if arrived {
-        if let Err(error) = flow::arrive(&mut hq, &data, &mut event) {
-            event.message = Some(error);
-            event.touch();
-        }
+    if arrived && let Err(error) = flow::arrive(&mut hq, &data, &mut event) {
+        event.message = Some(error);
+        event.touch();
     }
     for ui_event in std::mem::take(&mut events.0) {
         let UiEvent::Activate { name, owner, .. } = ui_event else {
