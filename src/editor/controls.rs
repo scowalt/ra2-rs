@@ -359,6 +359,10 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
     editor.height = robot.chassis.height;
     editor.closed = editor.outline.len() >= 3;
     editor.document.load(robot);
+    if editor.source.as_deref() != Some(path) {
+        editor.selected_control_slot = [0, 0];
+        editor.selected_controller = None;
+    }
     editor.catalog_selection = false;
     editor.source = Some(path.into());
     editor.auto_position_focus = false;
@@ -2286,6 +2290,63 @@ mod slot_tests {
             assert_eq!(editor.selected_control_slot, [last_column, 1]);
             assert_eq!(editor.selected_controller, Some(0));
         }
+    }
+
+    #[test]
+    #[ignore = "requires BEAR and Walrus from the original installation"]
+    fn bears_right_paw_works_after_saving_and_walrus_goes_back_to_three_columns() {
+        let root = crate::test_assets::game_dir();
+        let mut app = workshop();
+        app.insert_resource(crate::garage::Garage::simulation(
+            crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, default()),
+        ))
+        .add_systems(Update, super::super::sync.after(input));
+        load(
+            &mut app.world_mut().resource_mut::<Editor>(),
+            &root.join("AI/Team2/Bot2.bot"),
+        )
+        .unwrap();
+        app.update();
+        let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+        assert_eq!(cells.len(), 12);
+        assert_eq!(cells[3].label, "RightPaw");
+        let click = UiEvent::Activate {
+            name: cells[3].key.clone(),
+            owner: "control grid".into(),
+            point: Vec2::ZERO,
+            double: false,
+        };
+        app.world_mut().resource_mut::<Events>().0.push(click);
+        app.update();
+        let mut editor = app.world_mut().resource_mut::<Editor>();
+        let index = editor.selected_controller.unwrap();
+        assert_eq!(editor.selected_control_slot, [3, 0]);
+        let path = std::env::temp_dir().join(format!("ra2-paw-{}.bot", std::process::id()));
+        save(&mut editor, &path).unwrap();
+        load(&mut editor, &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let robot = &editor.document.robot;
+        assert_eq!(robot.controllers[index].position, [3, 0]);
+        let paw = robot
+            .bindings
+            .iter()
+            .find(|b| b.controller == [3, 0] && b.action == "Fire")
+            .unwrap();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::KeyE);
+        let commands = arena_core::mechanism::Controls::default()
+            .evaluate(robot, &samples(robot, &keys, None, true));
+        assert!(commands[paw.component].fire);
+        assert_eq!(commands.iter().filter(|c| c.fire).count(), 1);
+        load(&mut editor, &root.join("Teams/Team0/Bot5.bot")).unwrap();
+        app.update();
+        assert_eq!(
+            app.world().resource::<legacy_ui::State>().cells["control grid"].len(),
+            9
+        );
+        let editor = app.world().resource::<Editor>();
+        assert!(editor.selected_control_slot[0] < 3);
+        assert_eq!(editor.selected_controller, None);
     }
 
     #[test]
