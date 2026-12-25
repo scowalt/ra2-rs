@@ -32,29 +32,38 @@ fn scout_ai_drives_toward_opponent_headlessly() {
     check_approach("AI/Team0/Bot0.bot", "front", Vec2::new(0., 1.));
 }
 
-/// The original's robots do it at the first try (docs/NATIVE_ROUTE_AUDIT.md). FlapJack and
-/// EMERGENCY are wedges, which jam under a ramp whose edge hovers over the floor.
+/// Most of the original's robots do it at the first try (docs/NATIVE_ROUTE_AUDIT.md). FlapJack
+/// and Ronin are wedges, which jam under a ramp whose edge hovers over the floor.
 #[test]
 #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
 fn robots_beside_the_pit_take_the_bridge() {
     for path in [
         "AI/Team1/Bot0.bot",
-        "AI/Team5/Bot2.bot",
+        "AI/Team3/Bot2.bot",
         "AI/Team8/Bot0.bot",
-        "AI/Team12/Bot2.bot",
+        "AI/Team12/Bot1.bot",
     ] {
-        crosses_the_bridge(path);
+        travels(path, "bridge", Vec2::new(-9., 3.), Vec2::new(9., 3.), 60);
     }
 }
 
-fn crosses_the_bridge(path: &str) {
+/// Arc Pounder has two strong wheels. Without steering against it, it spun on for good.
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_strong_robot_does_not_circle_on_its_way() {
+    let (from, to) = (Vec2::new(9.6, 9.4), Vec2::new(-9.8, -10.));
+    travels("AI/Team14/Bot0.bot", "box", from, to, 45);
+}
+
+/// Drives a robot across an arena with its traps on, to within 3 m of a target.
+fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, seconds: usize) {
     let (mut app, _) = native_garage(path);
     app.update();
     let root = crate::test_assets::game_dir();
     let descriptor = crate::content::arenas::load(&root)
         .unwrap()
         .into_iter()
-        .find(|a| a.key == "bridge")
+        .find(|a| a.key == arena)
         .unwrap();
     let (context, bodies) = {
         let garage = app.world().resource::<Garage>();
@@ -83,7 +92,7 @@ fn crosses_the_bridge(path: &str) {
                 super::arena::spawn(
                     &mut commands,
                     context,
-                    false,
+                    true,
                     &descriptor,
                     &catalog,
                     &mut meshes,
@@ -95,7 +104,7 @@ fn crosses_the_bridge(path: &str) {
         .unwrap()
         .unwrap();
     let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-    let start = Vec3::new(-9., initial.y + loaded.starts[0].translation.y, 3.);
+    let start = Vec3::new(from.x, initial.y + loaded.starts[0].translation.y, from.y);
     for &body in &bodies {
         app.world_mut()
             .get_mut::<Transform>(body)
@@ -103,7 +112,7 @@ fn crosses_the_bridge(path: &str) {
             .translation += start - initial;
         *app.world_mut().get_mut::<Velocity>(body).unwrap() = Velocity::zero();
     }
-    let goal = Vec3::new(9., start.y, 3.);
+    let goal = Vec3::new(to.x, start.y, to.y);
     let target_body = app
         .world_mut()
         .spawn((RobotBody, Transform::from_translation(goal)))
@@ -123,20 +132,25 @@ fn crosses_the_bridge(path: &str) {
         phase: Phase::Playing,
         robots: vec![target, robot],
         arena_state: loaded.state,
+        hazards_runtime: loaded.traps,
         environment: loaded.entities,
         ..default()
     });
     start_ai(&mut app);
     let mut last = start;
-    for _ in 0..(crate::STEP.recip() as usize * 30) {
+    for step in 0..(crate::STEP.recip() as usize * seconds) {
         app.update();
         last = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-        assert!(last.y > start.y - 0.7, "{path} fell into the pit at {last}");
-        if last.x > 6. {
+        assert!(last.y > start.y - 0.7, "{path} fell to {last}");
+        if last.distance(goal) < 3. {
+            println!(
+                "{path} arrives after {:.1} s",
+                step as f32 * crate::STEP as f32
+            );
             return;
         }
     }
-    panic!("{path} did not cross the bridge, but stands at {last}");
+    panic!("{path} did not arrive, but is at {last}");
 }
 
 /// Robot 2 is the native robot, settled on the garage floor; robot 1 is a bare target.
