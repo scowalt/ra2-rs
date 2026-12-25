@@ -21,14 +21,16 @@ pub struct DriveMap {
     steering: bool,
     /// Yaw of the robot's front from its chassis's -Z side.
     front: f32,
-    /// The robot is wired so that its Up key backs away, or its Left key turns right.
-    pub(super) reversed_arrows: Reversed,
+    pub keys: DriveKeys,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub(super) struct Reversed {
-    pub drive: bool,
-    pub turn: bool,
+/// The single key for each direction, or None if it takes a combination or has no key.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DriveKeys {
+    pub forward: Option<KeyCode>,
+    pub back: Option<KeyCode>,
+    pub left: Option<KeyCode>,
+    pub right: Option<KeyCode>,
 }
 
 impl DriveMap {
@@ -83,19 +85,17 @@ impl DriveMap {
             slots,
             steering,
             front,
-            reversed_arrows: Reversed::default(),
+            keys: default(),
         };
-        // Only correct an unambiguous pair. Tank controls and mixed-key
-        // manoeuvres must keep their original keyboard bindings.
         let mut sole_key = |forward, turn| match map.levels(forward, turn).as_slice() {
             [(code, _)] => super::keys::key_for(*code),
             _ => None,
         };
-        map.reversed_arrows = Reversed {
-            drive: sole_key(1., 0.) == Some(KeyCode::ArrowDown)
-                && sole_key(-1., 0.) == Some(KeyCode::ArrowUp),
-            turn: sole_key(0., 1.) == Some(KeyCode::ArrowRight)
-                && sole_key(0., -1.) == Some(KeyCode::ArrowLeft),
+        map.keys = DriveKeys {
+            forward: sole_key(1., 0.),
+            back: sole_key(-1., 0.),
+            left: sole_key(0., 1.),
+            right: sole_key(0., -1.),
         };
         map.ai = AiControls::new(analysis);
         Some(map)

@@ -7,6 +7,8 @@ mod auto_gamepad;
 mod check;
 mod commentary;
 mod cut_fades;
+#[cfg(any(target_os = "ios", test))]
+mod keyboard_arrows;
 mod league_promotion;
 mod player_zones;
 mod quick_import;
@@ -88,6 +90,15 @@ const REGISTRY: &[Registered] = &[
             description: "Each Golden Sawblade moves the team up a league",
         },
         add: league_promotion::add,
+    },
+    #[cfg(any(target_os = "ios", test))]
+    Registered {
+        item: PluginItem {
+            id: keyboard_arrows::ID,
+            name: "Keyboard Arrows",
+            description: "Swap reversed arrow keys on an iPad keyboard",
+        },
+        add: keyboard_arrows::add,
     },
     Registered {
         item: PluginItem {

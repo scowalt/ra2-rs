@@ -19,11 +19,17 @@ use bevy::{
     },
     prelude::*,
 };
-use controls::{Owner, Surface};
+use controls::Owner;
 use std::collections::BTreeMap;
 
-pub(crate) use controls::{analog, demand, signature, specs};
+#[cfg(test)]
+pub(crate) use controls::sync;
+pub(crate) use controls::{Surface, analog, demand, signature, specs};
+#[cfg(any(target_os = "ios", test))]
+pub(crate) use drive::DriveKeys;
 pub(crate) use drive::DriveMap;
+#[cfg(test)]
+pub(crate) use keys::key_for_usage;
 
 /// Wheel units per unit of relative pinch change; tuned for the workshop camera distance (~4).
 const PINCH_WHEEL_GAIN: f32 = 20.0;
@@ -74,6 +80,7 @@ impl Plugin for TouchPlugin {
         })
         .init_resource::<TouchState>()
         .init_resource::<Surface>()
+        .init_resource::<HardwareKeys>()
         .add_systems(Startup, controls::configure)
         .add_systems(
             PreUpdate,
@@ -82,6 +89,7 @@ impl Plugin for TouchPlugin {
                 controls::sync,
                 translate,
                 drive::update,
+                poll_keys,
                 emit_keys,
                 back_is_escape,
             )
@@ -222,24 +230,38 @@ fn perf_log(
     *window = (0.0, 0, 0.0);
 }
 
+#[derive(Resource, Default)]
+pub(crate) struct HardwareKeys(pub Vec<KeyCode>);
+
+pub(crate) fn poll_keys(
+    mut hardware: ResMut<HardwareKeys>,
+    #[cfg(target_os = "ios")] windows: Query<&Window>,
+    #[cfg(target_os = "ios")] physical: NonSend<crate::ios::keyboard::Keyboard>,
+) {
+    hardware.0.clear();
+    #[cfg(target_os = "ios")]
+    if let Ok(window) = windows.single() {
+        hardware.0.extend(
+            physical
+                .pressed(window.focused)
+                .into_iter()
+                .filter_map(keys::key_for_usage),
+        );
+    }
+}
+
 /// Send physical and on-screen keys through the same input system as on desktop.
-fn emit_keys(
+pub(crate) fn emit_keys(
     mut surface: ResMut<Surface>,
-    windows: Query<(Entity, &Window)>,
+    hardware: Res<HardwareKeys>,
+    windows: Query<Entity, With<Window>>,
     #[cfg(target_os = "ios")] physical: NonSend<crate::ios::keyboard::Keyboard>,
     mut keyboard: MessageWriter<bevy::input::keyboard::KeyboardInput>,
 ) {
-    let Ok((entity, _window)) = windows.single() else {
+    let Ok(entity) = windows.single() else {
         return;
     };
-    #[cfg(target_os = "ios")]
-    let hardware = physical
-        .pressed(_window.focused)
-        .into_iter()
-        .filter_map(keys::key_for_usage);
-    #[cfg(not(target_os = "ios"))]
-    let hardware = [];
-    for (key, down) in surface.key_changes(hardware) {
+    for (key, down) in surface.key_changes(hardware.0.iter().copied()) {
         keyboard.write(keys::event(entity, key, down));
     }
     #[cfg(target_os = "ios")]
