@@ -35,6 +35,13 @@ impl Immobility {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        battle::{Phase, Session, step},
+        frontend::{Navigation, Page},
+        gameplay::{RobotBody, RobotInstance},
+    };
+    use arena_core::{health::PartHealth, match_rules::Mode};
+    use bevy::prelude::*;
 
     #[test]
     fn jitter_counts_down_and_slow_travel_cancels_warning() {
@@ -56,47 +63,77 @@ mod tests {
         assert_eq!(timer.advance(Vec2::X * 0.25), (0, false));
     }
 
-    /// Two robots on the table, as the original ends the match: nobody has to fall off.
-    #[test]
-    fn a_tabletop_match_ends_with_a_robot_that_stands_still_or_is_destroyed() {
-        use crate::{
-            battle::{Phase, Session, step},
-            frontend::{Navigation, Page},
-            gameplay::{RobotBody, RobotInstance},
-        };
-        use arena_core::{health::PartHealth, match_rules::Mode};
-        use bevy::prelude::*;
-
+    fn parked_match(mode: Mode, ids: &[u32]) -> App {
         let mut document = arena_core::editor::Workshop::new().robot;
         let mut board = document.components[0].clone();
         board.class = "ControlBoard".into();
         document.components.push(board);
-        for destroyed in [None, Some(0), Some(1)] {
-            let mut app = App::new();
-            let mut session = Session {
-                phase: Phase::Playing,
-                mode: Mode::TableTop,
-                ..default()
-            };
-            session.arena_state.ringout_y = -10.;
-            for id in 1..=2 {
-                let mut robot = RobotInstance::new(id, Entity::PLACEHOLDER, default());
-                let body = app.world_mut().spawn((RobotBody, Transform::default()));
-                robot.bodies.push(body.id());
-                robot.damage.health.parts = vec![PartHealth::new(100., true); 2];
-                robot.document = Some(document.clone());
-                session.robots.push(robot);
+        let mut app = App::new();
+        let mut session = Session {
+            phase: Phase::Playing,
+            mode,
+            ..default()
+        };
+        session.arena_state.ringout_y = -10.;
+        for &id in ids {
+            let mut robot = RobotInstance::new(id, Entity::PLACEHOLDER, default());
+            let body = app.world_mut().spawn((RobotBody, Transform::default()));
+            robot.bodies.push(body.id());
+            robot.damage.health.parts = vec![PartHealth::new(100., true); 2];
+            robot.document = Some(document.clone());
+            session.robots.push(robot);
+        }
+        app.insert_resource(session)
+            .insert_resource(Navigation {
+                page: Page::Match,
+                back: Page::Main,
+            })
+            .add_systems(Update, step);
+        app
+    }
+
+    #[test]
+    fn simultaneous_countouts_stop_at_the_last_side_standing() {
+        let check = |mode, ids: &[u32], out: &[u32], winners: &[u32]| {
+            let mut app = parked_match(mode, ids);
+            for _ in 0..(GRACE_SECONDS + WARNING_SECONDS) * TICKS_PER_SECOND {
+                app.update();
             }
+            let session = app.world().resource::<Session>();
+            let slots = |ids: &[u32]| std::array::from_fn(|i| ids.contains(&(i as u32 + 1)));
+            assert_eq!(session.winners, slots(winners), "{mode:?} {ids:?}");
+            assert_eq!(session.eliminated, slots(out));
+            assert_eq!(session.counted_out, slots(out));
+        };
+        check(Mode::TableTop, &[1, 2], &[1], &[2]);
+        check(Mode::TableTop, &[1, 2, 3, 4], &[1, 2, 3], &[4]);
+        check(Mode::TableTop, &[2, 4], &[2], &[4]);
+        check(Mode::Teams, &[1, 2, 3, 4], &[1, 2], &[3, 4]);
+    }
+
+    #[test]
+    fn simultaneous_falls_still_draw() {
+        let mut app = parked_match(Mode::TableTop, &[1, 2]);
+        app.world_mut()
+            .resource_mut::<Session>()
+            .arena_state
+            .ringout_y = 1.;
+        app.update();
+        let session = app.world().resource::<Session>();
+        assert_eq!(session.phase, Phase::Finished(None));
+        assert_eq!(session.eliminated, [true, true, false, false]);
+        assert_eq!(session.counted_out, [false; 4]);
+    }
+
+    #[test]
+    fn a_tabletop_match_ends_with_a_robot_that_stands_still_or_is_destroyed() {
+        for destroyed in [None, Some(0), Some(1)] {
+            let mut app = parked_match(Mode::TableTop, &[1, 2]);
+            let mut session = app.world_mut().resource_mut::<Session>();
             if let Some(part) = destroyed {
                 session.robots[1].damage.health.parts[part].current = 0.;
             }
             let moving = session.robots[0].bodies[0];
-            app.insert_resource(session)
-                .insert_resource(Navigation {
-                    page: Page::Match,
-                    back: Page::Main,
-                })
-                .add_systems(Update, step);
             let seconds = if destroyed.is_some() { 0 } else { 15 };
             for tick in 0..(seconds * TICKS_PER_SECOND).max(1) {
                 let mut pose = app.world_mut().get_mut::<Transform>(moving).unwrap();
@@ -112,12 +149,6 @@ mod tests {
     #[test]
     #[ignore = "requires original Scout (RA2_GAME_DIR)"]
     fn countout_resolves_a_match_after_pause_and_movement() {
-        use crate::battle::{Phase, Session, step};
-        use crate::frontend::{Navigation, Page};
-        use crate::gameplay::{RobotBody, RobotInstance};
-        use arena_core::health::PartHealth;
-        use bevy::prelude::*;
-
         let doc = crate::test_assets::robot("AI/Team0/Bot0.bot");
         let mut app = App::new();
         let mut session = Session {
