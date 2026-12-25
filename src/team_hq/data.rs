@@ -1,5 +1,5 @@
 //! Native season data as the Team HQ tabs show it. Field order verified against 1.12 reader 0x4fabf0.
-use super::event::{Availability, EventCatalogue, EventRun};
+use super::event::{Availability, EventCatalogue, EventRun, SeasonMessages};
 use super::*;
 use ra2_formats::season::Season;
 #[derive(Default)]
@@ -44,6 +44,8 @@ pub struct NativeData {
     pub opponents: Vec<Team>,
     pub opponent_ids: Vec<usize>,
     pub events: EventCatalogue,
+    /// The original's words for the end of a season, when its executable is installed.
+    pub season_messages: Option<SeasonMessages>,
 }
 impl NativeData {
     pub fn load(root: &Path) -> Self {
@@ -55,6 +57,7 @@ impl NativeData {
             opponents,
             opponent_ids,
             events: EventCatalogue::load(root),
+            season_messages: SeasonMessages::load(root),
         }
     }
     pub fn opponent(&self, id: usize) -> Option<&Team> {

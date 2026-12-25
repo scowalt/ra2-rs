@@ -560,6 +560,7 @@ pub(crate) mod tests {
             opponents: (0..15).map(|_| Team::empty()).collect(),
             opponent_ids: (0..15).collect(),
             events: EventCatalogue::new(events(count, 2, 4), &events(count, 4, 2)),
+            season_messages: None,
         }
     }
     pub fn enter_event(hq: &mut Headquarters, id: usize) -> Event {

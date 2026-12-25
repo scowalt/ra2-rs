@@ -2,7 +2,7 @@
 //! then the next season. Nothing is written before the window closes. A season that is over when
 //! Team HQ opens gets no window and no trophy, as in the original (0x4fffa0): its last event was
 //! forfeited, or the game was closed on the way.
-use super::{flow::seed, settle};
+use super::{flow::seed, season_messages::SeasonMessages, settle};
 use crate::{
     legacy_ui::{State, assets::LegacyAssets, widgets::widget},
     team_hq::{
@@ -72,10 +72,14 @@ fn ordinal(n: u32) -> String {
     format!("{n}{suffix}")
 }
 
-/// The original has a message for each of these groups. The words here are this port's own.
-fn message(season: &Season) -> String {
+/// The words are this port's own where the original's are not installed.
+fn message(season: &Season, originals: Option<&SeasonMessages>) -> String {
     let place = season.place();
-    let words = match Finish::of(place) {
+    let finish = Finish::of(place);
+    if let Some(originals) = originals {
+        return originals.of(finish).into();
+    }
+    let words = match finish {
         Finish::Contender => format!(
             "You finished {}, right behind the leaders. The Golden Sawblade went to another team, but it was close. Go and get it next season!",
             ordinal(place)
@@ -116,7 +120,8 @@ pub fn bind(
     let Some(season) = team.season() else {
         return;
     };
-    state.values.insert("message".into(), message(&season));
+    let message = message(&season, data.season_messages.as_ref());
+    state.values.insert("message".into(), message);
     let Some(blank) = widget(assets, "teamhq/sresults_cell.gib") else {
         return;
     };
@@ -134,7 +139,7 @@ mod tests {
             tests::{Sandbox, data},
         },
         run::{EventRun, MatchResult},
-        store,
+        season_messages, store,
     };
     use ra2_formats::teams::Teams;
 
@@ -217,6 +222,23 @@ mod tests {
     }
 
     #[test]
+    fn the_original_words_replace_ours_when_they_are_installed() {
+        let sandbox = Sandbox::new("season-words");
+        let mut hq = sandbox.hq(9);
+        let mut season = hq.teams.records[0].season().unwrap();
+        season.opponents.fill(100);
+        hq.teams.records[0].set_season(&season).unwrap();
+        let mut data = data(9);
+        let words = |data: &NativeData| {
+            let state = shown(&hq, data, Ceremony::Standings, &LegacyAssets::default());
+            state.values["message"].clone()
+        };
+        assert!(words(&data).contains("You finished 16th"));
+        data.season_messages = SeasonMessages::find(&season_messages::tests::executable());
+        assert_eq!(words(&data), "<text font fg_mcn16>bottom</text>");
+    }
+
+    #[test]
     fn a_won_season_shows_only_the_golden_sawblade_and_records_it_once() {
         let sandbox = Sandbox::new("season-won");
         let data = data(25);
@@ -243,9 +265,9 @@ mod tests {
         let mut messages = std::collections::BTreeSet::new();
         for better in 1..=15 {
             season.opponents = (0..15).map(|i| u32::from(i < better)).collect();
-            messages.insert(message(&season));
+            messages.insert(message(&season, None));
             let place = format!("finished {}", ordinal(better + 1));
-            assert!(message(&season).contains(&place), "{place}");
+            assert!(message(&season, None).contains(&place), "{place}");
         }
         assert_eq!(messages.len(), 15);
         assert_eq!(
@@ -272,7 +294,9 @@ mod tests {
         let state = shown(&hq, &data, Ceremony::Standings, &assets);
         let lost = sandbox.season().place();
         assert!(lost > 1);
-        assert!(state.values["message"].contains(&ordinal(lost)));
+        let season = hq.teams.records[0].season().unwrap();
+        let words = message(&season, data.season_messages.as_ref());
+        assert_eq!(state.values["message"], words);
         let rows = &state.cells[GRID];
         assert_eq!(rows.len(), 16);
         assert_eq!(rows.iter().filter(|r| r.selected).count(), 1);

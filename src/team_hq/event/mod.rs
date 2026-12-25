@@ -7,6 +7,7 @@ pub(crate) mod check;
 mod flow;
 mod run;
 mod season_end;
+mod season_messages;
 mod settle;
 mod showcase;
 pub(super) mod spec;
@@ -23,6 +24,7 @@ pub(crate) use flow::tests as flow_tests;
 pub(super) use flow::{active_run, enter, open_cell};
 pub(crate) use run::{EventRun, Stage};
 pub(crate) use season_end::Ceremony;
+pub(super) use season_messages::SeasonMessages;
 pub(super) use settle::{Availability, calendar};
 pub(crate) use showcase::DisplayedPrize;
 #[cfg(test)]
