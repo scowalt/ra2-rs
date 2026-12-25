@@ -2333,6 +2333,17 @@ mod slot_tests {
         }
     }
 
+    fn wiring_click(app: &mut App, name: &str) {
+        let click = UiEvent::Activate {
+            name: name.into(),
+            owner: "control grid".into(),
+            point: Vec2::ZERO,
+            double: false,
+        };
+        app.world_mut().resource_mut::<Events>().0.push(click);
+        app.update();
+    }
+
     #[test]
     fn wiring_expands_only_for_a_robot_with_a_fourth_column() {
         let mut app = workshop_with_panels();
@@ -2345,14 +2356,8 @@ mod slot_tests {
             assert_eq!(cells.len(), width * 3);
             let cell = &cells[width * 2 - 1];
             assert_eq!(cell.label, "Fire");
-            let click = UiEvent::Activate {
-                name: cell.key.clone(),
-                owner: "control grid".into(),
-                point: Vec2::ZERO,
-                double: false,
-            };
-            app.world_mut().resource_mut::<Events>().0.push(click);
-            app.update();
+            let key = cell.key.clone();
+            wiring_click(&mut app, &key);
             let editor = app.world().resource::<Editor>();
             assert_eq!(editor.selected_control_slot, [last_column, 1]);
             assert_eq!(editor.selected_controller, Some(0));
@@ -2392,6 +2397,59 @@ mod slot_tests {
     }
 
     #[test]
+    #[ignore = "requires the stock workshop panels and BEAR"]
+    fn delete_only_removes_the_highlighted_control_after_the_grid_shrinks() {
+        let root = crate::test_assets::game_dir();
+        let mut app = workshop_with_panels();
+        app.insert_resource(LegacyAssets::load(&root).unwrap());
+        load(
+            &mut app.world_mut().resource_mut::<Editor>(),
+            &root.join("AI/Team2/Bot2.bot"),
+        )
+        .unwrap();
+        app.update();
+        wiring_click(&mut app, "control:3");
+        let frame = legacy_ui::layout::compose(
+            app.world().resource::<LegacyAssets>(),
+            app.world().resource::<legacy_ui::State>(),
+            800,
+            600,
+        );
+        let target = frame
+            .hits
+            .iter()
+            .find(|hit| hit.name == "control:5")
+            .unwrap()
+            .rect
+            .center();
+        app.world_mut().resource_mut::<Output>().hits = frame.hits;
+        let release = UiEvent::Release {
+            name: "control:3".into(),
+            point: target,
+            button: MouseButton::Left,
+        };
+        app.world_mut().resource_mut::<Events>().0.push(release);
+        app.update();
+        let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+        assert_eq!(cells.len(), 9);
+        assert_eq!(cells.iter().position(|cell| cell.selected), Some(4));
+        wiring_click(&mut app, "delete button");
+        let robot = &app.world().resource::<Editor>().document.robot;
+        assert_eq!(robot.controllers.len(), 3);
+        assert!(robot.controllers.iter().all(|c| c.position[1] == 0));
+        assert!(robot.bindings.iter().all(|b| b.controller != [1, 1]));
+        assert!(app.world_mut().resource_mut::<Editor>().document.undo());
+        app.update();
+        let robot = &app.world().resource::<Editor>().document.robot;
+        assert!(
+            robot
+                .bindings
+                .iter()
+                .any(|b| b.controller == [1, 1] && b.action == "Fire")
+        );
+    }
+
+    #[test]
     #[ignore = "requires BEAR and Walrus from the original installation"]
     fn bears_right_paw_works_after_saving_and_walrus_goes_back_to_three_columns() {
         let root = crate::test_assets::game_dir();
@@ -2405,14 +2463,7 @@ mod slot_tests {
         let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
         assert_eq!(cells.len(), 12);
         assert_eq!(cells[3].label, "RightPaw");
-        let click = UiEvent::Activate {
-            name: cells[3].key.clone(),
-            owner: "control grid".into(),
-            point: Vec2::ZERO,
-            double: false,
-        };
-        app.world_mut().resource_mut::<Events>().0.push(click);
-        app.update();
+        wiring_click(&mut app, "control:3");
         let mut editor = app.world_mut().resource_mut::<Editor>();
         let index = editor.selected_controller.unwrap();
         assert_eq!(editor.selected_control_slot, [3, 0]);
@@ -2440,8 +2491,15 @@ mod slot_tests {
             9
         );
         let editor = app.world().resource::<Editor>();
-        assert!(editor.selected_control_slot[0] < 3);
         assert_eq!(editor.selected_controller, None);
+        let controls = editor.document.robot.controllers.len();
+        wiring_click(&mut app, "delete button");
+        let robot = &app.world().resource::<Editor>().document.robot;
+        assert_eq!(robot.controllers.len(), controls);
+        wiring_click(&mut app, "control:0");
+        let editor = app.world().resource::<Editor>();
+        assert!(editor.dialog.is_none());
+        assert!(editor.selected_controller.is_some());
     }
 
     #[test]
