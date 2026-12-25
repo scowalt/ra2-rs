@@ -505,7 +505,8 @@ fn run(world: &mut World, mut check: Local<Check>) {
         34 => {
             let output = world.resource::<Output>();
             let rect = output.regions["3d component placeholder"];
-            let point = output.origin + (rect.min + rect.size() * Vec2::splat(0.05)) * output.scale;
+            let point =
+                output.origin + (rect.min + rect.size() * Vec2::new(0.05, 0.35)) * output.scale;
             hover(world, point);
         }
         35 => {
