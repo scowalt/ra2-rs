@@ -368,6 +368,30 @@ fn a_robot_attacks_an_opponent_at_the_edge_from_the_side_of_the_floor() {
 }
 
 #[test]
+fn a_robot_keeps_leaving_a_trap_after_its_front_axle_is_clear() {
+    let mut driver = memory();
+    driver.front_axle = 1.3;
+    driver.heat = ENDURANCE;
+    let trap = Rect {
+        min: [-3., -3.],
+        max: [3., 3.],
+    };
+    let goal = Vec3::new(1., 0.3, 0.);
+    let mut course = course(goal.xz(), false);
+    driver.steer(
+        &mut course,
+        &hall(),
+        &[trap],
+        Vec3::new(3.4, 0.3, 0.),
+        Some(goal),
+        Vec2::X * 0.2,
+        [],
+        false,
+    );
+    assert!(course.throttle > 0., "stops with its chassis still exposed");
+}
+
+#[test]
 fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
     let floors = hall();
     let trap = Rect {

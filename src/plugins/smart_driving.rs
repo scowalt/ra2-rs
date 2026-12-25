@@ -205,12 +205,16 @@ impl Memory {
         self.heat = if trapped { self.heat + step } else { 0.0 };
         let leaves = self.heat > ENDURANCE;
         let forward = course.forward;
-        let pivot = at + Vec3::new(forward.x, 0., forward.y) * self.front_axle;
+        let pivot = if leaves {
+            at
+        } else {
+            at + Vec3::new(forward.x, 0., forward.y) * self.front_axle
+        };
         self.looks_in -= step;
         if self.looks_in <= 0.0 {
             self.looks_in = 0.25;
             self.detour = if leaves {
-                floors.refuge(pivot, radius, traps)
+                floors.refuge(at, radius, traps)
             } else {
                 goal.and_then(|goal| floors.detour(pivot, goal, radius, traps))
             };
