@@ -8,13 +8,12 @@ use bevy_rapier3d::{parry, rapier::math::Pose};
 use ra2_formats::assembly::ResolvedComponent;
 
 pub(crate) struct Zone {
-    pub component: usize,
+    component: usize,
     body: usize,
     /// Hull of the invisible zone mesh in the carrying body's frame.
     hull: Collider,
     /// Commands while somebody is inside, for every component.
-    pub presses: Vec<Command>,
-    pub alternate: Option<Vec<Command>>,
+    presses: Vec<Command>,
     pub occupied: bool,
 }
 pub(crate) fn build(
@@ -49,13 +48,12 @@ pub(crate) fn build(
             body,
             hull,
             presses: smart_zone::press(robot, &inputs),
-            alternate: None,
             occupied: false,
         });
     }
     zones
 }
-pub(crate) fn pose(t: &Transform) -> Pose {
+fn pose(t: &Transform) -> Pose {
     Pose::from_parts(t.translation, t.rotation)
 }
 /// One zone in the world. Its box rejects most shapes before the exact test.
@@ -73,7 +71,7 @@ impl<'a> Probe<'a> {
             bounds: hull.raw.compute_aabb(&pose),
         }
     }
-    pub fn touches(&self, collider: &Collider, at: Pose) -> bool {
+    fn touches(&self, collider: &Collider, at: Pose) -> bool {
         use parry::bounding_volume::BoundingVolume;
         self.bounds.intersects(&collider.raw.compute_aabb(&at))
             && parry::query::intersection_test(
@@ -108,12 +106,10 @@ impl<'a> Probe<'a> {
             })
     }
 }
-/// For each zone of the robot, whether `inside` finds somebody in it. Only a working zone on a
-/// robot that can act notices anything.
-pub(crate) fn occupied(
+fn occupied(
+    battle: &crate::battle::Session,
     robot: &RobotInstance,
     poses: &Query<&Transform, With<RobotBody>>,
-    inside: impl Fn(&Probe) -> bool,
 ) -> Vec<bool> {
     robot
         .zones
@@ -126,11 +122,13 @@ pub(crate) fn occupied(
                     .bodies
                     .get(zone.body)
                     .and_then(|e| poses.get(*e).ok())
-                    .is_some_and(|body| inside(&Probe::new(&zone.hull, body)))
+                    .is_some_and(|body| {
+                        opponent_inside(battle, robot, &Probe::new(&zone.hull, body), poses)
+                    })
         })
         .collect()
 }
-pub(crate) fn opponent_inside(
+fn opponent_inside(
     battle: &crate::battle::Session,
     robot: &RobotInstance,
     probe: &Probe,
@@ -144,56 +142,47 @@ pub(crate) fn opponent_inside(
             && probe.touches_robot(other, poses)
     })
 }
-pub(crate) fn set_occupied(robot: &mut RobotInstance, seen: &[bool]) {
-    for (zone, &occupied) in robot.zones.iter_mut().zip(seen) {
-        zone.occupied = occupied;
+/// Holds down the controls of the occupied zones and lets go of the others.
+fn hold(robot: &mut RobotInstance, occupied: &[bool]) {
+    if robot.zones.is_empty() {
+        return;
     }
-}
-/// Replaces the previous automatic commands without touching manual inputs.
-pub(crate) fn apply(robot: &mut RobotInstance, presses: impl Fn(&Zone) -> &[Command]) {
     robot.automatic.clear();
-    for zone in robot.zones.iter().filter(|z| z.occupied) {
-        let commands = presses(zone);
-        robot.automatic.resize(commands.len(), Command::default());
-        for (total, press) in robot.automatic.iter_mut().zip(commands) {
-            *total = total.merge(*press);
+    for (zone, &occupied) in robot.zones.iter_mut().zip(occupied) {
+        zone.occupied = occupied;
+        if occupied {
+            robot
+                .automatic
+                .resize(zone.presses.len(), Command::default());
+            for (total, press) in robot.automatic.iter_mut().zip(&zone.presses) {
+                *total = total.merge(*press);
+            }
         }
     }
-}
-fn hold(robot: &mut RobotInstance, seen: &[bool]) {
-    set_occupied(robot, seen);
-    apply(robot, |zone| &zone.presses);
 }
 /// Runs after every source of player and AI commands and before the actuators.
 /// The result is rebuilt each step, so a control never stays pressed.
 pub(crate) fn update(
-    mut garage: ResMut<crate::garage::Garage>,
     mut battle: Option<ResMut<crate::battle::Session>>,
     net: Option<Res<crate::multiplayer::Multiplayer>>,
     poses: Query<&Transform, With<RobotBody>>,
 ) {
-    // A client shows what the host replicates; only the host decides.
-    if battle.as_ref().is_some_and(|s| s.network && !s.authority) {
-        return;
-    }
-    let nobody = |robot: &RobotInstance| vec![false; robot.zones.len()];
-    // A person drives in Test Robot.
-    let quiet = nobody(&garage);
-    hold(&mut garage, &quiet);
     let Some(battle) = &mut battle else {
         return;
     };
+    // A client shows what the host replicates; only the host decides.
+    if battle.network && !battle.authority {
+        return;
+    }
     let net = net.as_deref().filter(|_| battle.network);
     let seen: Vec<_> = battle
         .robots
         .iter()
         .map(|robot| {
             if crate::battle::computer_drives(net, robot.id) {
-                occupied(robot, &poses, |probe| {
-                    opponent_inside(battle, robot, probe, &poses)
-                })
+                occupied(battle, robot, &poses)
             } else {
-                nobody(robot)
+                vec![false; robot.zones.len()]
             }
         })
         .collect();

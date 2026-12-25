@@ -11,27 +11,22 @@ use crate::{
 use arena_core::{device::*, smart_zone};
 use bevy::ecs::system::RunSystemOnce;
 
-pub(crate) const SECOND: usize = 120;
+const SECOND: usize = 120;
 fn catalog() -> Catalog {
     Catalog::load(&test_assets::game_dir(), &mut Default::default()).unwrap()
 }
-pub(crate) fn run(app: &mut App, steps: usize) {
+fn run(app: &mut App, steps: usize) {
     for _ in 0..steps {
         app.update();
     }
 }
 /// Two robots facing each other, `gap` metres between their starting points.
 /// The first one is robot 1, at the garage start, looking along -Z.
-pub(crate) fn duel(first: RobotDefinition, second: RobotDefinition, gap: f32) -> App {
+fn duel(first: RobotDefinition, second: RobotDefinition, gap: f32) -> App {
     duel_as([1, 2], first, second, gap)
 }
 /// The person drives robot 1 and the computer robot 2, whichever of them stands first.
-pub(crate) fn duel_as(
-    ids: [u32; 2],
-    first: RobotDefinition,
-    second: RobotDefinition,
-    gap: f32,
-) -> App {
+fn duel_as(ids: [u32; 2], first: RobotDefinition, second: RobotDefinition, gap: f32) -> App {
     let mut app = garage_with(first);
     app.world_mut().resource_mut::<Garage>().instance.id = ids[0];
     app.update();
@@ -81,7 +76,7 @@ pub(crate) fn duel_as(
     run(&mut app, SECOND);
     app
 }
-pub(crate) fn robot(app: &App, index: usize) -> &RobotInstance {
+fn robot(app: &App, index: usize) -> &RobotInstance {
     &app.world().resource::<Session>().robots[index]
 }
 fn root(app: &App, index: usize) -> Transform {
@@ -132,7 +127,7 @@ fn reserves(app: &App) -> [f32; 2] {
     let rig = robot(app, 0).rig.as_ref().unwrap();
     [rig.electrical.remaining, rig.pneumatic.remaining]
 }
-pub(crate) const TARGET: &str = "AI/Team2/Bot0.bot";
+const TARGET: &str = "AI/Team2/Bot0.bot";
 
 #[test]
 #[ignore = "requires original robots and AI scripts (RA2_GAME_DIR)"]
@@ -237,7 +232,7 @@ fn stock_zones_press_the_controls_of_the_original_scripts() {
 }
 
 /// Puts the opponent's hull into the first zone of robot 1, or far away.
-pub(crate) fn enter_zone(app: &mut App, inside: bool) {
+fn enter_zone(app: &mut App, inside: bool) {
     let target = if inside {
         root(app, 0).translation + root(app, 0).rotation * zone_side(app) * 1.5
     } else {
@@ -251,7 +246,7 @@ fn zone_side(app: &App) -> Vec3 {
     let r = robot(app, 0);
     r.zones[0].center().with_y(0.).normalize()
 }
-pub(crate) fn striking(app: &App) -> bool {
+fn striking(app: &App) -> bool {
     robot(app, 0).states.iter().any(|s| s.burst_time > 0.)
 }
 
@@ -348,6 +343,81 @@ fn zones_do_nothing_for_a_robot_that_a_person_drives() {
         let r = robot(&app, 0);
         assert!(!r.zones[0].occupied && r.automatic.is_empty() && !striking(&app));
     }
+}
+
+#[test]
+#[ignore = "requires the Cassius and Firestorm packs in RA2_GAME_DIR"]
+fn community_zones_never_guess_flip_and_manual_fire_still_works() {
+    for (name, key) in [("Cassius", 28), ("Firestorm", 57)] {
+        let bot = test_assets::robot(&format!("Robot Designs/{name}.bot"));
+        let mut app = duel_as([2, 1], bot.clone(), test_assets::robot(TARGET), 5.);
+        enter_zone(&mut app, true);
+        app.update();
+        let r = robot(&app, 0);
+        assert!(r.zones.iter().any(|z| z.occupied), "{name}");
+        assert!(
+            !r.automatic.iter().any(|c| c.fire) && !striking(&app),
+            "{name}"
+        );
+        println!("{name} | computer | sensor fire: {}", striking(&app));
+
+        let mut app = duel(bot, test_assets::robot(TARGET), 5.);
+        enter_zone(&mut app, true);
+        app.update();
+        assert!(!striking(&app), "{name}");
+        println!("{name} | player | sensor fire: {}", striking(&app));
+        let mut session = app.world_mut().resource_mut::<Session>();
+        let r = &mut session.robots[0];
+        let doc = r.document.as_ref().unwrap();
+        let samples: Vec<_> = doc
+            .controllers
+            .iter()
+            .map(|c| {
+                c.keys
+                    .iter()
+                    .map(|k| f32::from(k[k.len() - 2] == key))
+                    .collect()
+            })
+            .collect();
+        r.commands = r.controls.evaluate(doc, &samples);
+        app.update();
+        assert!(striking(&app), "{name}");
+        println!("{name} | player | manual fire: {}", striking(&app));
+    }
+}
+
+#[test]
+#[ignore = "requires original robots and garage (RA2_GAME_DIR)"]
+fn only_the_host_can_trigger_a_scripted_zone_and_only_for_computer_drivers() {
+    let mut app = duel_as(
+        [2, 1],
+        test_assets::robot("AI/Team13/Bot2.bot"),
+        test_assets::robot(TARGET),
+        5.,
+    );
+    let mut session = app.world_mut().resource_mut::<Session>();
+    session.network = true;
+    session.authority = false;
+    enter_zone(&mut app, true);
+    app.update();
+    assert!(!striking(&app), "a guest cannot decide to fire");
+
+    app.init_resource::<crate::multiplayer::Multiplayer>();
+    app.world_mut()
+        .resource_mut::<crate::multiplayer::Multiplayer>()
+        .host = true;
+    app.world_mut().resource_mut::<Session>().authority = true;
+    enter_zone(&mut app, true);
+    app.update();
+    assert!(!striking(&app), "a network player owns the second slot");
+
+    app.world_mut().resource_mut::<Session>().network = false;
+    enter_zone(&mut app, true);
+    app.update();
+    assert!(
+        striking(&app),
+        "the computer drives the second robot offline"
+    );
 }
 
 #[test]

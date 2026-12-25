@@ -184,7 +184,6 @@ struct Check {
     wait: usize,
     release: Option<Entity>,
     before: f32,
-    zone: usize,
 }
 impl Plugin for DeviceCheckPlugin {
     fn build(&self, app: &mut App) {
@@ -440,12 +439,12 @@ fn show(world: &mut World, mode: Mode) {
     editor.ui_revision += 1;
 }
 /// Presses the mouse on the zone's outline where no part is in front of it.
-fn click_zone(world: &mut World) -> (Entity, usize) {
+fn click_zone(world: &mut World) -> Entity {
     let output = world.resource::<legacy_ui::Output>();
     let view = world.resource::<crate::editor::viewport::View>();
     let robot = &world.resource::<Editor>().document.robot;
     let region = output.regions["3d wiring placeholder"];
-    let (point, component) = (0..region.width() as usize)
+    let point = (0..region.width() as usize)
         .step_by(4)
         .flat_map(|x| {
             (0..region.height() as usize)
@@ -457,11 +456,11 @@ fn click_zone(world: &mut World) -> (Entity, usize) {
             if view.pick(point, region, true).is_some() {
                 return None;
             }
-            let pick = view.pick_zone(robot, point, region)?;
-            Some((output.origin + point * output.scale, pick.component))
+            view.over_zone(robot, point, region)
+                .then_some(output.origin + point * output.scale)
         })
         .expect("the zone cannot be reached in the Wiring view");
-    (press_mouse(world, point), component)
+    press_mouse(world, point)
 }
 fn workshop(world: &mut World, check: &mut Check) {
     match check.step {
@@ -565,9 +564,7 @@ fn workshop(world: &mut World, check: &mut Check) {
         }
         12 => {
             shot(world, "workshop-zone");
-            let (window, component) = click_zone(world);
-            check.release = Some(window);
-            check.zone = component;
+            check.release = Some(click_zone(world));
             check.wait = 5;
         }
         13 => {
@@ -581,14 +578,17 @@ fn workshop(world: &mut World, check: &mut Check) {
         }
         14 => {
             let editor = world.resource::<Editor>();
-            let opened = matches!(editor.dialog, Some(Dialog::Connection));
-            assert_eq!(opened, editor.zone_wiring, "a click on the zone");
-            assert!(!opened || editor.selected == Some(check.zone));
+            assert!(
+                !matches!(editor.dialog, Some(Dialog::Connection)),
+                "a SmartZone cannot be wired"
+            );
             shot(world, "workshop-zone-wiring");
             check.wait = 20;
         }
         _ => {
-            info!("PASS: Test Robot flame, experimental parts only after cheatbot2, zone wiring");
+            info!(
+                "PASS: Test Robot flame, experimental parts only after cheatbot2, no zone wiring"
+            );
             world.write_message(AppExit::Success);
         }
     }

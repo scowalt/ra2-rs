@@ -29,11 +29,8 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
 | `keyboard-arrows` | On iPad, **Keyboard Arrows** swaps Up and Down or Left and Right on a physical keyboard while you drive. Each pair must be wired backward, with one key per direction. | The robot gets the key you press, even if Up drives it backward. |
 | `quick-import` | Import Bot works with no slot selected and fills the first empty one. | The button is greyed out until a slot is selected. |
-| `ai-zones` | Guess AI SmartZones lets computer drivers use Workshop wiring and guess controls for zones without a script. | Only the robot's own AI script connects a zone to a control. |
-| `player-zones` | SmartZones also fire for robots that a person drives, in matches and in Test Robot. A click on one in Wiring wires it. | They fire only for robots that the computer drives. A click on one in Wiring does nothing. |
 
-In a multiplayer match the host's settings decide about `commentary` and `player-zones`, because the
-host's game runs the match and sends its sounds to the guests.
+In multiplayer the host decides whether `commentary` plays and sends the sounds to guests.
 
 On iPad, turn on **Options > Plugins > Keyboard Arrows** and select **OK** to correct reversed
 arrows. The touch stick still steers toward your finger either way. The switch never rewrites
@@ -62,28 +59,10 @@ default:
 | In the core | Default | Used by |
 | --- | --- | --- |
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
-| `gameplay::smart_zones::Zone::alternate`, another set of commands for this zone | none | `ai-zones`, `player-zones` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
 | `touch::HardwareKeys`, the physical keys held this frame | combine them with touch buttons as pressed | `keyboard-arrows` |
-| `editor::Editor::zone_wiring`, whether a click in Wiring reaches a SmartZone | it doesn't | `player-zones` |
 | `gamepad::Pads`, extra key and missing-device levels for this frame | no extra input | `auto-gamepad` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
-
-## SmartZones
-
-The two switches are independent. Cassius has a `flip` zone and a Flip control, but no entry in
-`AI/Bindings.py`. With `ai-zones` alone, only a computer driving Cassius gets an automatic flip.
-With `player-zones` alone, only a person does. You can always press Flip yourself. Only
-`player-zones` lets you edit a zone in Wiring. In multiplayer the host decides both switches.
-
-For its driver, either switch gives a valid `Activate` wire priority over a control with the
-zone's name, then the robot's script. If the script has no matching zone, the most common list
-of controls for that zone among AI classes wins. With both off, the computer uses the first
-exact robot name in `AI/Bindings.py` and only that script's zone and controls.
-
-Test `ai-zones` separately from the event plugins. Set `RA2_GAME_DIR` to a copy of the game with
-the Cassius and Firestorm packs. Run `cargo test --locked -p ra2-rs --lib ai_zones -- --ignored
---nocapture` to exercise both drivers and switch settings during a duel.
 
 ## Adding one
 

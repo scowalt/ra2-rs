@@ -389,7 +389,7 @@ pub(crate) fn controls(
     }
 }
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn apply(
+pub(super) fn apply(
     mut commands: Commands,
     mut net: ResMut<Multiplayer>,
     mut s: ResMut<battle::Session>,
@@ -529,7 +529,6 @@ pub(crate) fn apply(
                     fire: c[2] > 0.,
                 })
                 .collect();
-            robot.show_zones(net.is_local(state.slot as usize));
             robot.damage.health.numbers = state
                 .numbers
                 .iter()

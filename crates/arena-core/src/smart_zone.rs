@@ -10,7 +10,7 @@ fn title(name: &str) -> &str {
     name.strip_prefix("Name:").unwrap_or(name).trim()
 }
 /// The scripts press the first input of a named control.
-pub fn named<'a>(robot: &'a RobotDefinition, name: &'a str) -> impl Iterator<Item = Input> + 'a {
+fn named<'a>(robot: &'a RobotDefinition, name: &'a str) -> impl Iterator<Item = Input> + 'a {
     robot
         .controllers
         .iter()
