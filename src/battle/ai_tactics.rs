@@ -7,7 +7,8 @@
 //! Include trigger zones even when a trap is inactive if entering activates it;
 //! mark active or otherwise dangerous regions with `dangerous = true`.
 //! The caller supplies collision geometry and applies the returned direction to
-//! its drive controls. This is local steering, not global pathfinding.
+//! its drive controls. A decision to go somewhere names the destination instead:
+//! the way there comes from the arena (`arena_core::route`).
 
 use std::f32::consts::PI;
 
@@ -56,7 +57,6 @@ pub enum Tactic {
     Attack,
     Flank,
     Flee,
-    Avoid,
     Recover,
 }
 
@@ -64,6 +64,8 @@ pub enum Tactic {
 pub struct Decision {
     pub target: Option<u32>,
     pub tactic: Tactic,
+    /// Where to go. Without one the robot follows `direction`.
+    pub destination: Option<Point>,
     /// Desired world-space travel direction, normalized or zero.
     pub direction: Point,
 }
@@ -128,6 +130,7 @@ impl Tactics {
             return Decision {
                 target: None,
                 tactic: Tactic::Idle,
+                destination: None,
                 direction: [0.0, 0.0],
             };
         }
@@ -203,11 +206,8 @@ impl Tactics {
             self.own_damage = 0.0;
             self.enemy_damage = 0.0;
         }
-        let danger_here = world
-            .hazards
-            .iter()
-            .any(|h| h.dangerous && contains(expand(h.area, world.radius.max(0.0)), me.position));
-        let (mut tactic, desired) = if self.recovery_time > 0.0 {
+        let mut destination = None;
+        let (mut tactic, mut desired) = if self.recovery_time > 0.0 {
             let forward = unit(me.forward);
             let forward = if length(forward) > 0.0 {
                 forward
@@ -284,70 +284,43 @@ impl Tactics {
                 } else {
                     None
                 };
-                if let Some(aim) = candidate {
-                    let direction = unit(sub(aim, me.position));
-                    // Do not sacrifice closing distance to circle endlessly.
-                    if dot(direction, toward) >= 0.5 {
-                        (Tactic::Flank, direction)
-                    } else {
-                        (Tactic::Attack, toward)
-                    }
-                } else {
-                    (Tactic::Attack, toward)
-                }
+                // Do not sacrifice closing distance to circle endlessly.
+                let flank =
+                    candidate.filter(|aim| dot(unit(sub(*aim, me.position)), toward) >= 0.5);
+                let aim = flank.unwrap_or(enemy.position);
+                destination = Some(aim);
+                let tactic = flank.map_or(Tactic::Attack, |_| Tactic::Flank);
+                (tactic, unit(sub(aim, me.position)))
             }
         } else {
             (Tactic::Idle, [0.0, 0.0])
         };
 
-        let mut desired = desired;
         if let Some(hill) = objective {
             if !on_hill && self.recovery_time <= 0.0 {
                 let center = scale(add(hill.min, hill.max), 0.5);
+                destination = Some(center);
                 desired = unit(sub(center, me.position));
                 tactic = Tactic::Attack;
             } else if on_hill && target.is_none() && self.recovery_time <= 0.0 {
                 // Stay put rather than chasing opponents beyond the hill.
                 desired = [0.0, 0.0];
                 tactic = Tactic::Idle;
+            } else if on_hill {
+                // Fight without leaving the hill.
+                destination = None;
             }
         }
-        if danger_here {
-            // Escape even with no opponent; combine outward vectors from all zones.
-            let mut escape = [0.0, 0.0];
-            for h in world.hazards.iter().filter(|h| {
-                h.dangerous && contains(expand(h.area, world.radius.max(0.0)), me.position)
-            }) {
-                escape = add(
-                    escape,
-                    outward(expand(h.area, world.radius.max(0.0)), me.position),
-                );
-            }
-            if length(escape) > 0.0 {
-                desired = unit(escape);
-            }
-            tactic = Tactic::Avoid;
-        }
-        let direction = steer(
-            world,
-            desired,
-            if on_hill && !danger_here {
-                objective
-            } else {
-                None
-            },
-        );
-        if length(desired) > 0.0
-            && dot(direction, desired) < 0.98
-            && tactic != Tactic::Recover
-            && tactic != Tactic::Flee
-        {
-            tactic = Tactic::Avoid;
-        }
+        let direction = if destination.is_some() {
+            desired
+        } else {
+            steer(world, desired, objective.filter(|_| on_hill))
+        };
         self.last_direction = direction;
         Decision {
             target: target_id,
             tactic,
+            destination,
             direction,
         }
     }
@@ -584,38 +557,53 @@ mod tests {
         );
     }
     #[test]
-    fn avoids_obstacles_and_active_hazards_and_escapes_zone() {
+    fn a_robot_on_its_way_to_an_enemy_leaves_the_way_to_the_arena() {
         let me = robot(0, 0, 0.0, 0.0);
         let enemies = [robot(1, 1, 10.0, 0.0)];
         let rect = Rect {
             min: [1.0, -0.4],
             max: [2.0, 0.4],
         };
-        let d = Tactics::new(0).decide(&world(me, &enemies, &[rect], &[]), 0.1);
-        assert_eq!(d.tactic, Tactic::Avoid);
-        assert!(d.direction[1].abs() > 0.1);
         let hazard = [Hazard {
             area: rect,
             dangerous: true,
         }];
-        let d = Tactics::new(0).decide(&world(me, &enemies, &[], &hazard), 0.1);
-        assert_eq!(d.tactic, Tactic::Avoid);
-        let inside = robot(0, 0, 1.5, 0.0);
-        let d = Tactics::new(0).decide(&world(inside, &[], &[], &hazard), 0.1);
-        assert_eq!(d.tactic, Tactic::Avoid);
-        assert!(length(d.direction) > 0.9);
+        let d = Tactics::new(0).decide(&world(me, &enemies, &[rect], &hazard), 0.1);
+        assert_eq!(d.tactic, Tactic::Attack);
+        assert_eq!(d.destination, Some([10.0, 0.0]));
+        assert_eq!(d.direction, [1.0, 0.0]);
+    }
+    #[test]
+    fn a_fleeing_robot_avoids_obstacles_and_active_hazards() {
+        let mut me = robot(0, 0, 0.0, 0.0);
+        me.health = 0.1;
+        let enemies = [robot(1, 1, -3.0, 0.0)];
+        let rect = Rect {
+            min: [1.0, -0.4],
+            max: [2.0, 0.4],
+        };
+        let hazard = [Hazard {
+            area: rect,
+            dangerous: true,
+        }];
+        for w in [
+            world(me, &enemies, &[rect], &[]),
+            world(me, &enemies, &[], &hazard),
+        ] {
+            let d = Tactics::new(0).decide(&w, 0.1);
+            assert_eq!((d.tactic, d.destination), (Tactic::Flee, None));
+            assert!(d.direction[1].abs() > 0.1);
+        }
     }
     #[test]
     fn respects_bounds_and_no_target_is_idle() {
         let me = robot(0, 0, 0.0, 0.0);
-        let enemies = [robot(1, 1, 10.0, 0.0)];
-        let mut w = world(me, &enemies, &[], &[]);
+        let mut w = world(me, &[], &[], &[]);
         w.bounds = Some(Rect {
             min: [-5.0, -5.0],
             max: [1.0, 5.0],
         });
-        let d = Tactics::new(0).decide(&w, 0.1);
-        assert!(d.direction[0] <= 0.375 + 0.001);
+        assert!(steer(&w, [1.0, 0.0], None)[0] <= 0.375 + 0.001);
         assert_eq!(
             Tactics::new(0)
                 .decide(&world(me, &[], &[], &[]), 0.1)
@@ -751,10 +739,10 @@ mod tests {
             max: [7.0, 1.0],
         });
         let d = Tactics::new(0).decide(&w, 0.1);
-        assert!(d.direction[0] > 0.99);
+        assert_eq!(d.destination, Some([6.0, 0.0]));
         w.robots = &[];
         let d = Tactics::new(0).decide(&w, 0.1);
-        assert!(d.direction[0] > 0.99);
+        assert_eq!(d.destination, Some([6.0, 0.0]));
     }
     #[test]
     fn hill_holds_against_distant_enemies_and_fights_nearby_without_leaving() {
@@ -773,26 +761,7 @@ mod tests {
         let nearby = [robot(1, 1, 3.0, 0.0)];
         w.robots = &nearby;
         let d = Tactics::new(0).decide(&w, 0.1);
-        assert_eq!(d.target, Some(1));
+        assert_eq!((d.target, d.destination), (Some(1), None));
         assert!(contains(hill, add(me.position, scale(d.direction, 0.1))));
-    }
-    #[test]
-    fn hill_does_not_prevent_hazard_escape() {
-        let me = robot(0, 0, 0.95, 0.0);
-        let hazards = [Hazard {
-            area: Rect {
-                min: [0.0, -3.0],
-                max: [1.0, 3.0],
-            },
-            dangerous: true,
-        }];
-        let mut w = world(me, &[], &[], &hazards);
-        w.objective = Some(Rect {
-            min: [-1.0, -1.0],
-            max: [1.0, 1.0],
-        });
-        let d = Tactics::new(0).decide(&w, 0.1);
-        assert_eq!(d.tactic, Tactic::Avoid);
-        assert!(d.direction[0] > 0.9);
     }
 }

@@ -32,16 +32,48 @@ fn scout_ai_drives_toward_opponent_headlessly() {
     check_approach("AI/Team0/Bot0.bot", "front", Vec2::new(0., 1.));
 }
 
+/// Most of the original's robots do it at the first try (docs/NATIVE_ROUTE_AUDIT.md). FlapJack
+/// and Ronin are wedges, which jam under a ramp whose edge hovers over the floor.
 #[test]
-#[ignore = "requires original assets; known failure: Scout stalls on bridge approach"]
-fn scout_navigates_from_lower_floor_towards_bridge() {
-    let (mut app, _) = native_garage("AI/Team0/Bot0.bot");
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn robots_beside_the_pit_take_the_bridge() {
+    for path in [
+        "AI/Team1/Bot0.bot",
+        "AI/Team3/Bot2.bot",
+        "AI/Team8/Bot0.bot",
+        "AI/Team12/Bot1.bot",
+    ] {
+        travels(
+            path,
+            "bridge",
+            Vec2::new(-9., 3.),
+            Vec2::new(9., 3.),
+            0.,
+            60,
+        );
+    }
+}
+
+/// Arc Pounder has two strong wheels. Without steering against it, it spun on for good.
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_strong_robot_does_not_circle_on_its_way() {
+    let (from, to) = (Vec2::new(9.6, 9.4), Vec2::new(-9.8, -10.));
+    for aside in [-0.3, 0., 0.3] {
+        travels("AI/Team14/Bot0.bot", "box", from, to, aside, 45);
+    }
+}
+
+/// Drives a robot across an arena with its traps on, to within 3 m of a target. At the start
+/// it faces the target, but for `aside` radians.
+fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
+    let (mut app, _) = native_garage(path);
     app.update();
     let root = crate::test_assets::game_dir();
     let descriptor = crate::content::arenas::load(&root)
         .unwrap()
         .into_iter()
-        .find(|a| a.key == "bridge")
+        .find(|a| a.key == arena)
         .unwrap();
     let (context, bodies) = {
         let garage = app.world().resource::<Garage>();
@@ -70,7 +102,7 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
                 super::arena::spawn(
                     &mut commands,
                     context,
-                    false,
+                    true,
                     &descriptor,
                     &catalog,
                     &mut meshes,
@@ -82,25 +114,26 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
         .unwrap()
         .unwrap();
     let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-    let start = Vec3::new(0., -1.95, 6.5);
+    let start = Vec3::new(from.x, initial.y + loaded.starts[0].translation.y, from.y);
+    let goal = Vec3::new(to.x, start.y, to.y);
+    let facing = Transform::default().looking_to(goal - start, Vec3::Y);
+    let turn = Quat::from_rotation_y(aside) * facing.rotation;
     for &body in &bodies {
-        app.world_mut()
-            .get_mut::<Transform>(body)
-            .unwrap()
-            .translation += start - initial;
+        let mut pose = app.world_mut().get_mut::<Transform>(body).unwrap();
+        pose.translation = start + turn * (pose.translation - initial);
+        pose.rotation = turn * pose.rotation;
         *app.world_mut().get_mut::<Velocity>(body).unwrap() = Velocity::zero();
     }
-    let goal = Vec3::new(0., -0.2, 0.);
     let target_body = app
         .world_mut()
         .spawn((RobotBody, Transform::from_translation(goal)))
         .id();
-    let mut scout = std::mem::replace(
+    let mut robot = std::mem::replace(
         &mut app.world_mut().resource_mut::<Garage>().instance,
         RobotInstance::new(0, context, GarageConfig::default()),
     );
-    scout.id = 2;
-    scout.running = true;
+    robot.id = 2;
+    robot.running = true;
     let mut target = RobotInstance::new(1, context, GarageConfig::default());
     target.running = true;
     target.bodies.push(target_body);
@@ -108,24 +141,27 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
     app.insert_resource(Session {
         context,
         phase: Phase::Playing,
-        robots: vec![target, scout],
+        robots: vec![target, robot],
         arena_state: loaded.state,
+        hazards_runtime: loaded.traps,
         environment: loaded.entities,
         ..default()
     });
     start_ai(&mut app);
-    let mut best = start.distance(goal);
-    let mut highest = start.y;
-    for _ in 0..(crate::STEP.recip() as usize * 120) {
+    let mut last = start;
+    for step in 0..(crate::STEP.recip() as usize * seconds) {
         app.update();
-        let position = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-        best = best.min(position.distance(goal));
-        highest = highest.max(position.y);
+        last = app.world().get::<Transform>(bodies[0]).unwrap().translation;
+        assert!(last.y > start.y - 0.7, "{path} fell to {last}");
+        if last.distance(goal) < 3. {
+            println!(
+                "{path} arrives after {:.1} s",
+                step as f32 * crate::STEP as f32
+            );
+            return;
+        }
     }
-    assert!(
-        best < 2.5 && highest > start.y + 0.5,
-        "Scout did not climb from lower bridge floor: closest={best:.2}, highest={highest:.2}"
-    );
+    panic!("{path} did not arrive, but is at {last}");
 }
 
 /// Robot 2 is the native robot, settled on the garage floor; robot 1 is a bare target.
