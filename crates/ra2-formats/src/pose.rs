@@ -31,6 +31,48 @@ fn raw_meshes_overlap(a: &Object, b: &Object) -> bool {
     a_min.max(b_min).cmplt(a_max.min(b_max)).all()
 }
 
+/// Metres by which two meshes must lie closer without their transforms to count as baked.
+const BAKED_MARGIN: f32 = 0.05;
+
+/// Some fan exporters write the display mesh and the collision mesh in the body's own coordinates
+/// but keep the transforms of the editor's nodes. Applying those pulls the two apart, and the
+/// robot rests on a shape nobody can see (Storm II's side panels). Such a part is recognised by its
+/// two meshes, which lie on top of each other only without the transforms.
+fn seat_baked_meshes(model: &Model) -> Option<Model> {
+    let gap = |a: &mut dyn Iterator<Item = Vec3>, b: &mut dyn Iterator<Item = Vec3>| {
+        let bounds = |points: &mut dyn Iterator<Item = Vec3>| {
+            points.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(min, max), p| {
+                (min.min(p), max.max(p))
+            })
+        };
+        let (a_min, a_max) = bounds(a);
+        let (b_min, b_max) = bounds(b);
+        a_min.distance(b_min) + a_max.distance(b_max)
+    };
+    let mut seated: Option<Model> = None;
+    for body in model.all_bodies() {
+        let index = |name: &str| {
+            let named = |o: &Object| o.name.eq_ignore_ascii_case(name);
+            model.objects.iter().position(named)
+        };
+        let (Some(display), Some(proxy)) = (index(&body.name), index(&body.proxy)) else {
+            continue;
+        };
+        let (a, b) = (&model.objects[display], &model.objects[proxy]);
+        let raw = gap(
+            &mut a.vertices.iter().copied(),
+            &mut b.vertices.iter().copied(),
+        );
+        let placed = gap(&mut a.positions(), &mut b.positions());
+        if raw + BAKED_MARGIN < placed {
+            let objects = &mut seated.get_or_insert_with(|| model.clone()).objects;
+            objects[display].transform = body.transform;
+            objects[proxy].transform = body.transform;
+        }
+    }
+    seated
+}
+
 fn bind_local_hinge_outputs(model: &Model, master: &str) -> Option<Model> {
     // A hinge output can have a body-local mesh but sockets exported in
     // model space. Keep their offsets from the output origin when seating
@@ -86,6 +128,13 @@ fn bind_local_hinge_outputs(model: &Model, master: &str) -> Option<Model> {
 /// body rotation. Attachment records already describe connector-local frames.
 /// Preserve mesh scale and source vertices/UVs. Scene imports do not use this.
 pub fn bind_model(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
+    match seat_baked_meshes(model) {
+        Some(seated) => bind_to_master(&seated, definition).or(Some(seated)),
+        None => bind_to_master(model, definition),
+    }
+}
+
+fn bind_to_master(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
     let bodies = model.all_bodies();
     let master = if definition.value("master").is_empty() {
         model
@@ -109,9 +158,8 @@ pub fn bind_model(model: &Model, definition: &ComponentDefinition) -> Option<Mod
     let (_, rotation, translation) = master.transform.to_scale_rotation_translation();
     let frame = Mat4::from_rotation_translation(rotation.normalize(), translation);
     if frame.abs_diff_eq(Mat4::IDENTITY, 0.00001) {
-        // Some community exporters bake both meshes into the single rigid body's
-        // coordinates but retain the editor node transforms. Applying those again
-        // separates the display from its collision proxy (e.g. Hypno-Disc).
+        // The same export with nodes that differ too little for `seat_baked_meshes` to
+        // tell from the meshes alone (e.g. Hypno-Disc's teeth).
         if bodies.len() == 1
             && model.objects.len() == 2
             && master.transform.abs_diff_eq(Mat4::IDENTITY, 0.00001)
@@ -443,16 +491,16 @@ mod tests {
     fn component_geometry_uses_master_frame_without_changing_connectors_or_source_data() {
         let frame = Mat4::from_rotation_x(0.7) * Mat4::from_translation(Vec3::new(0.2, 0.3, 0.4));
         let mut model = model_with_master(frame);
-        for (name, local) in [
-            ("master", Mat4::IDENTITY),
-            ("proxy", Mat4::from_translation(Vec3::X)),
+        for (name, local, origin) in [
+            ("master", Mat4::IDENTITY, Vec3::ZERO),
+            ("proxy", Mat4::from_translation(Vec3::X), Vec3::X),
         ] {
             model.objects.push(Object {
                 name: name.into(),
                 visible: true,
                 parent: None,
                 transform: frame * local,
-                vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                vertices: [Vec3::ZERO, Vec3::X, Vec3::Y].map(|v| v - origin).into(),
                 faces: vec![],
                 material: 0,
                 uv_channels: Default::default(),
@@ -490,7 +538,7 @@ mod tests {
         let mut baked = model.clone();
         baked.bodies[0].transform = Mat4::IDENTITY;
         for mesh in &mut baked.objects {
-            mesh.vertices.push(Vec3::Z);
+            mesh.vertices = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
         }
         baked.objects[0].transform = Mat4::from_scale(Vec3::splat(0.55));
         baked.objects[1].transform = Mat4::from_scale(Vec3::splat(1.17));
@@ -501,10 +549,30 @@ mod tests {
         baked.objects[1].transform = baked.objects[0].transform;
         assert!(bind_model(&baked, &ComponentDefinition::parse("")).is_none());
 
+        // Only the collision node moved, in a part with a second body (the TWM3R motor).
+        let mut motor = baked.clone();
+        motor.bodies.push(Body {
+            name: "axle".into(),
+            ..motor.bodies[0].clone()
+        });
+        motor.objects[0].transform = Mat4::IDENTITY;
+        motor.objects[1].transform = Mat4::from_translation(Vec3::X * -0.18);
+        let bound = bind_model(&motor, &ComponentDefinition::parse("master=master")).unwrap();
+        assert_eq!(bound.objects[1].transform, Mat4::IDENTITY);
+
+        // Meshes that meet through their transforms keep them (the stock pole spike).
+        let mut pole = motor.clone();
+        for v in &mut pole.objects[1].vertices {
+            v.x += 0.18;
+        }
+        assert!(bind_model(&pole, &ComponentDefinition::parse("master=master")).is_none());
+
         // A stretched export must keep both its actual dimensions and sockets.
         let mut stretched = model.clone();
         stretched.bodies[0].transform = Mat4::from_scale(Vec3::new(1.0, 1.7704918, 1.0));
         stretched.objects[0].transform = stretched.bodies[0].transform;
+        stretched.objects[1].transform =
+            stretched.bodies[0].transform * Mat4::from_translation(Vec3::X);
         assert!(bind_model(&stretched, &ComponentDefinition::parse("master=master")).is_none());
     }
 
