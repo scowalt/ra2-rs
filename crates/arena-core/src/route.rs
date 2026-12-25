@@ -260,37 +260,91 @@ impl Routes {
     }
 }
 
-/// How hard a robot drives to the next point of its way: the slower, the more it still
-/// has to turn. Call it eight times a second, as the original does.
-#[derive(Clone, Debug)]
-pub struct Pace {
-    top_speed: f32,
-    full: f32,
-    boost: f32,
+/// How a robot is driven, as its line in `AI/Bindings.py` has it. Throttle and turn are
+/// shares of the full control, speeds are in metres and radians a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Handling {
+    pub radius: f32,
+    pub top_speed: f32,
+    pub throttle: f32,
+    pub turn_speed: f32,
+    pub turn: f32,
 }
-impl Pace {
-    /// `top_speed` in metres a second and `full` throttle, 1 for 100%, are from the binding.
-    pub fn new(top_speed: f32, full: f32) -> Self {
+impl Default for Handling {
+    fn default() -> Self {
         Self {
-            top_speed,
-            full,
-            boost: full,
+            radius: 1.,
+            top_speed: 4.,
+            throttle: 1.,
+            turn_speed: 2.5,
+            turn: 0.6,
+        }
+    }
+}
+
+/// The original's scripts run eight times a second.
+pub const TICK: f32 = 0.125;
+
+/// Drives a robot to a point. Ask it once a `TICK`, as the original does: it pushes
+/// harder every time the robot is still too slow.
+#[derive(Clone, Debug)]
+pub struct Driver {
+    pub handling: Handling,
+    throttle: f32,
+    turn: f32,
+}
+impl Driver {
+    pub fn new(handling: Handling) -> Self {
+        Self {
+            handling,
+            throttle: handling.throttle,
+            turn: handling.turn,
         }
     }
 
-    /// The throttle from 0 to 1. `heading` is the angle to the point and `speed` the one
-    /// that the robot drives forward at.
+    /// The throttle from 0 to 1 (`DriveToWaypoints`): the slower, the more the robot still
+    /// has to turn. `heading` is the angle to the point.
     pub fn throttle(&mut self, distance: f32, heading: f32, speed: f32) -> f32 {
+        let Handling {
+            top_speed,
+            throttle: full,
+            ..
+        } = self.handling;
         let heading = heading.abs();
-        if distance < speed.abs() && heading > 0.4 || speed >= self.top_speed {
-            self.boost = self.full;
+        if distance < speed.abs() && heading > 0.4 || speed >= top_speed {
+            self.throttle = full;
             return 0.;
         }
         let share = 0.5 - heading.min(0.4);
-        if speed < share * self.top_speed {
-            self.boost += self.full * 0.1;
+        if speed < share * top_speed {
+            self.throttle += full * 0.1;
         }
-        (share * self.boost).min(1.)
+        (share * self.throttle).min(1.)
+    }
+
+    /// The turn from -1 to 1 (`AimToHeading`), towards the side that `heading` has the sign
+    /// of. `turning` is the speed that the robot turns to that side at.
+    pub fn turn(&mut self, heading: f32, turning: f32) -> f32 {
+        let Handling {
+            turn_speed,
+            turn: full,
+            ..
+        } = self.handling;
+        if heading.abs() <= 0.05 || turning.abs() >= turn_speed {
+            self.turn = full;
+            return 0.;
+        }
+        let turning = turning * heading.signum();
+        if turning * TICK > heading.abs() {
+            // It would be past the point at the next tick: gently again.
+            self.turn = full;
+        }
+        let share = heading.abs().min(1.75) / 1.5;
+        // The original cuts the wanted speed down to a whole number.
+        if turning < (share * turn_speed).trunc() {
+            self.turn += full;
+        }
+        (share * self.turn).min(1.) * heading.signum()
     }
 }
 
@@ -417,14 +471,30 @@ mod tests {
 
     #[test]
     fn a_robot_slows_down_for_a_turn_and_pushes_when_it_is_held_up() {
-        let mut pace = Pace::new(4., 1.);
-        assert_eq!(pace.throttle(6., 0., 3.), 0.5);
-        assert!((pace.throttle(6., 0.3, 3.) - 0.2).abs() < 1e-6);
-        assert!((pace.throttle(6., -2., 3.) - 0.1).abs() < 1e-6);
-        assert_eq!(pace.throttle(2., 1., 3.), 0.);
-        assert_eq!(pace.throttle(6., 0., 4.), 0.);
-        let held: Vec<_> = (0..12).map(|_| pace.throttle(6., 0., 0.)).collect();
+        let mut driver = Driver::new(Handling::default());
+        assert_eq!(driver.throttle(6., 0., 3.), 0.5);
+        assert!((driver.throttle(6., 0.3, 3.) - 0.2).abs() < 1e-6);
+        assert!((driver.throttle(6., -2., 3.) - 0.1).abs() < 1e-6);
+        assert_eq!(driver.throttle(2., 1., 3.), 0.);
+        assert_eq!(driver.throttle(6., 0., 4.), 0.);
+        let held: Vec<_> = (0..12).map(|_| driver.throttle(6., 0., 0.)).collect();
         assert!((held[0] - 0.55).abs() < 1e-6 && held[11] == 1., "{held:?}");
+    }
+
+    #[test]
+    fn a_robot_turns_no_faster_than_it_may() {
+        let mut driver = Driver::new(Handling::default());
+        assert_eq!(driver.turn(0.04, 0.), 0.);
+        // Too slow to turn: more every time, up to the full control.
+        assert!((driver.turn(-0.75, 0.) + 0.6).abs() < 1e-6);
+        assert!((driver.turn(-0.75, 0.) + 0.9).abs() < 1e-6);
+        assert_eq!(driver.turn(-0.75, 0.), -1.);
+        // Fast enough: let go, and start gently again.
+        assert_eq!(driver.turn(1.5, 2.6), 0.);
+        assert!((driver.turn(1.5, 2.4) - 0.6).abs() < 1e-6);
+        // About to turn past the point: gently again as well.
+        assert_eq!([driver.turn(1.5, 0.), driver.turn(1.5, 0.)], [1., 1.]);
+        assert!((driver.turn(0.25, 2.4) - 0.1).abs() < 1e-6);
     }
 
     #[test]

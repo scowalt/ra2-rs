@@ -4,6 +4,7 @@ use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
 };
+use arena_core::route::{self, Driver, Handling};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::Velocity;
 use std::{collections::BTreeMap, f32::consts::PI};
@@ -14,18 +15,15 @@ pub(super) struct Brain {
     controls: ai_controls::AiControls,
     obstacles: Vec<ai_tactics::Rect>,
     scan_timer: f32,
-    /// How far to keep away from the arena's collision lines.
-    radius: f32,
-    /// The point of its way that the robot drives to, looked up as often as the original does.
-    leg: Option<Vec2>,
-    leg_timer: f32,
-    pace: arena_core::route::Pace,
-    /// `None` when the way is clear and it charges.
-    throttle: Option<f32>,
-    /// Whether the robot drives away from the edge of a tabletop, and for how long it
-    /// does not look again.
+    /// The original's scripts run eight times a second. This is the time to the next one.
+    tick: f32,
+    driver: Driver,
+    /// Throttle and turn since the last tick, for a robot that follows its way.
+    drive: Option<(f32, f32)>,
+    /// Whether the robot drives away from the edge of a tabletop, and for how many ticks
+    /// it does not look again.
     avoids_edge: bool,
-    edge_timer: f32,
+    looks_in: u8,
     stuck: StuckPolicy,
 }
 
@@ -214,8 +212,7 @@ pub(crate) fn update(
             brains.remove(&robot.id);
         }
         let brain = brains.entry(robot.id).or_insert_with(|| {
-            let [radius, top_speed, throttle] =
-                native_handling(&bindings(&catalog), &document.name);
+            let handling = native_handling(&bindings(&catalog), &document.name);
             Brain {
                 body,
                 tactics: ai_tactics::Tactics::new(robot.id as u64),
@@ -226,13 +223,11 @@ pub(crate) fn update(
                 )),
                 obstacles: Vec::new(),
                 scan_timer: 0.0,
-                radius,
-                leg: None,
-                leg_timer: 0.0,
-                pace: arena_core::route::Pace::new(top_speed, throttle / 100.0),
-                throttle: None,
+                tick: 0.0,
+                driver: Driver::new(handling),
+                drive: None,
                 avoids_edge: false,
-                edge_timer: 0.0,
+                looks_in: 0,
                 stuck: StuckPolicy::default(),
             }
         });
@@ -260,7 +255,7 @@ pub(crate) fn update(
         };
         let decision = brain.tactics.decide(&world, crate::STEP as f32);
         let forward = Vec2::from_array(me.forward).normalize_or_zero();
-        let mut direction = Vec2::from_array(decision.direction).normalize_or_zero();
+        let direction = Vec2::from_array(decision.direction).normalize_or_zero();
         let location = Vec2::from_array(me.position);
         let self_position = positions.get(&robot.id).copied().unwrap_or(Vec3::ZERO);
         let target = decision.target.and_then(|id| positions.get(&id).copied());
@@ -271,40 +266,52 @@ pub(crate) fn update(
             session.immobility_countdown[robot.id as usize - 1] > 0,
             crate::STEP as f32,
         );
-        let velocity = velocities.get(body).map_or(Vec2::ZERO, |v| v.linear.xz());
-        let mut throttle = None;
-        let mut charges = false;
-        brain.leg_timer -= crate::STEP as f32;
-        if let Some(to) = decision.destination {
-            if brain.leg_timer <= 0.0 {
-                brain.leg_timer = 0.125;
+        brain.tick -= crate::STEP as f32;
+        if brain.tick <= 0.0 {
+            brain.tick = route::TICK;
+            let script = SCRIPT_AXES.xz();
+            let velocity = velocities.get(body).copied().unwrap_or_default();
+            let ahead = velocity.linear.xz().project_onto(forward);
+            let turning = -velocity.angular.y;
+            let routes = &session.arena_state.routes;
+            let way = decision.destination.and_then(|to| {
                 let from = middles.get(&robot.id).copied().unwrap_or(self_position);
-                let end = Vec2::from_array(to);
                 let height = decision.target.and_then(|id| middles.get(&id));
-                let to = Vec3::new(to[0], height.map_or(from.y, |p| p.y), to[1]);
-                let next = session.arena_state.routes.next(
-                    from * SCRIPT_AXES,
-                    to * SCRIPT_AXES,
-                    brain.radius,
-                );
-                brain.leg = next.map(|p| p * SCRIPT_AXES.xz());
-                if let Some(leg) = brain.leg {
-                    let way = leg - location;
-                    let heading = forward.angle_to(way);
-                    let speed = velocity.dot(forward);
-                    let throttle = brain.pace.throttle(way.length(), heading, speed);
-                    let clear = leg.distance(end) < 0.01;
-                    let charge = clear && (way.length() < 3.0 || heading.abs() <= 0.35);
-                    brain.throttle = (!charge).then_some(throttle);
+                let end = Vec3::new(to[0], height.map_or(from.y, |p| p.y), to[1]);
+                let radius = brain.driver.handling.radius;
+                let next = routes.next(from * SCRIPT_AXES, end * SCRIPT_AXES, radius)? * script;
+                let way = next - location;
+                let heading = forward.angle_to(way);
+                let clear = next.distance(end.xz()) < 0.01;
+                let charges = clear && (way.length() < 3.0 || heading.abs() <= 0.35);
+                Some((way.length(), heading, charges))
+            });
+            if mode == arena_core::match_rules::Mode::TableTop
+                && let Some(edge) = routes.edge
+            {
+                let near = edge.near(location * script, ahead * script);
+                let charges = way.is_some_and(|(.., charges)| charges);
+                brain.looks_in = brain.looks_in.saturating_sub(1);
+                // The original looks once a second, and all the time while it charges.
+                if brain.looks_in == 0 || charges && near && !brain.avoids_edge {
+                    brain.looks_in = 8;
+                    brain.avoids_edge = near;
                 }
             }
-            if let Some(leg) = brain.leg {
-                direction = (leg - location).normalize_or_zero();
-                throttle = brain.throttle;
-                charges = throttle.is_none();
-            }
-        } else {
-            brain.leg_timer = 0.0;
+            brain.drive = if let Some(edge) = routes.edge.filter(|_| brain.avoids_edge) {
+                let (throttle, heading) = edge.avoid(location * script, forward * script);
+                Some((throttle, brain.driver.turn(heading, turning)))
+            } else {
+                way.map(|(distance, heading, charges)| {
+                    let speed = ahead.dot(forward);
+                    let throttle = if charges {
+                        1.0
+                    } else {
+                        brain.driver.throttle(distance, heading, speed)
+                    };
+                    (throttle, brain.driver.turn(heading, turning))
+                })
+            };
         }
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
@@ -315,38 +322,28 @@ pub(crate) fn update(
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
-        let mut intent = ai_controls::Intent {
-            forward: if direction == Vec2::ZERO {
-                0.0
-            } else if let Some(throttle) = throttle {
-                throttle
-            } else if dot < -0.5 && reverse_allowed {
-                -0.5
-            } else if dot < -0.5 {
-                0.0
-            } else {
-                dot.max(0.25)
-            } * f32::from(!waiting),
-            turn: if waiting { 0.0 } else { turn },
-            fire: false,
+        let follows = brain.avoids_edge || decision.destination.is_some() && !waiting;
+        let intent = if let Some((forward, turn)) = brain.drive.filter(|_| follows) {
+            ai_controls::Intent {
+                forward,
+                turn: -turn,
+                fire: false,
+            }
+        } else {
+            ai_controls::Intent {
+                forward: if direction == Vec2::ZERO {
+                    0.0
+                } else if dot < -0.5 && reverse_allowed {
+                    -0.5
+                } else if dot < -0.5 {
+                    0.0
+                } else {
+                    dot.max(0.25)
+                } * f32::from(!waiting),
+                turn: if waiting { 0.0 } else { turn },
+                fire: false,
+            }
         };
-        brain.edge_timer -= crate::STEP as f32;
-        if mode == arena_core::match_rules::Mode::TableTop
-            && let Some(edge) = session.arena_state.routes.edge
-        {
-            let script = SCRIPT_AXES.xz();
-            let near = edge.near(location * script, velocity.project_onto(forward) * script);
-            // The original looks once a second, and all the time while it charges.
-            if brain.edge_timer <= 0.0 || charges && near && !brain.avoids_edge {
-                brain.edge_timer = 1.0;
-                brain.avoids_edge = near;
-            }
-            if brain.avoids_edge {
-                let (ahead, turn) = edge.avoid(location * script, forward * script);
-                intent.forward = ahead;
-                intent.turn = (-turn / 1.5).clamp(-1.0, 1.0);
-            }
-        }
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
             && (rig.pneumatic.capacity <= 0.0 || rig.pneumatic.fraction() > 0.08);
         let (fire, spin_up) = weapon_intent(
@@ -459,15 +456,22 @@ fn native_nose(bindings: &str, robot_name: &str) -> Option<f32> {
     Some(nose.map_or(0.0, |nose| -radians(nose).unwrap_or(0.0)))
 }
 
-/// Radius, top speed and full throttle, with the defaults of `AI/__init__.py`.
-fn native_handling(bindings: &str, robot_name: &str) -> [f32; 3] {
+fn native_handling(bindings: &str, robot_name: &str) -> Handling {
     let binding = binding(bindings, robot_name).unwrap_or_default();
-    [("radius", 1.0), ("topspeed", 4.0), ("throttle", 100.0)].map(|(name, default)| {
+    let number = |name, default| {
         setting(binding, name)
             .and_then(|value| value.trim().parse().ok())
             .filter(|value: &f32| value.is_finite() && *value > 0.0)
             .unwrap_or(default)
-    })
+    };
+    let usual = Handling::default();
+    Handling {
+        radius: number("radius", usual.radius),
+        top_speed: number("topspeed", usual.top_speed),
+        throttle: number("throttle", usual.throttle * 100.0) / 100.0,
+        turn_speed: number("turnspeed", usual.turn_speed),
+        turn: number("turn", usual.turn * 100.0) / 100.0,
+    }
 }
 
 /// A Python angle as the bindings write it: `math.pi`, `-math.pi / 2` or a number.
@@ -487,7 +491,7 @@ fn radians(value: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{StuckPolicy, native_handling, native_nose, weapon_intent};
+    use super::{Handling, StuckPolicy, native_handling, native_nose, weapon_intent};
     use crate::battle::ai_tactics::Rect;
     use bevy::prelude::{Vec2, Vec3};
     use std::f32::consts::{FRAC_PI_2, PI};
@@ -511,16 +515,23 @@ mod tests {
     #[test]
     fn a_robot_is_driven_as_its_binding_asks_for() {
         let bindings = r#"
-    list.append( ("BEAR", "Chopper", { 'radius':1.4, 'topspeed' : 9.0, 'throttle': 110 }) )
+    list.append( ("BEAR", "Chopper", { 'radius':1.4, 'topspeed' : 9.0, 'throttle': 110, 'turnspeed': 1.0, 'turn' : 20 }) )
     #list.append( ("EMERGENCY", "Flipper", { 'radius':1.2 }) )
     list.append( ("EMERGENCY", "Flipper", { 'topspeed': 12.0, 'radius' : 1.5 }) )
     list.append( ("Scout", "Rammer") )
 "#;
-        let handling = |name| native_handling(bindings, name);
-        assert_eq!(handling("Bear"), [1.4, 9.0, 110.0]);
-        assert_eq!(handling("EMERGENCY"), [1.5, 12.0, 100.0]);
-        assert_eq!(handling("Scout"), [1.0, 4.0, 100.0]);
-        assert_eq!(handling("A new one"), [1.0, 4.0, 100.0]);
+        let usual = Handling::default();
+        let bear = Handling {
+            radius: 1.4,
+            top_speed: 9.0,
+            throttle: 1.1,
+            turn_speed: 1.0,
+            turn: 0.2,
+        };
+        assert_eq!(native_handling(bindings, "Bear"), bear);
+        assert_eq!(native_handling(bindings, "EMERGENCY").radius, 1.5);
+        assert_eq!(native_handling(bindings, "Scout"), usual);
+        assert_eq!(native_handling(bindings, "A new one"), usual);
     }
 
     #[test]
