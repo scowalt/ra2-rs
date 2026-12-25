@@ -292,6 +292,8 @@ pub struct Driver {
     pub handling: Handling,
     throttle: f32,
     turn: f32,
+    /// Ticks until it thinks again.
+    thinks_in: u8,
 }
 impl Driver {
     pub fn new(handling: Handling) -> Self {
@@ -299,7 +301,16 @@ impl Driver {
             handling,
             throttle: handling.throttle,
             turn: handling.turn,
+            thinks_in: 0,
         }
+    }
+
+    /// Whether the robot thinks at this tick (`Think`): once a second, or `now` because it
+    /// has to stop what it is doing. The original lets go of the controls for that tick.
+    pub fn thinks(&mut self, now: bool) -> bool {
+        let thinks = now || self.thinks_in == 0;
+        self.thinks_in = if thinks { 7 } else { self.thinks_in - 1 };
+        thinks
     }
 
     /// The throttle from 0 to 1 (`DriveToWaypoints`): the slower, the more the robot still
@@ -479,6 +490,16 @@ mod tests {
         assert_eq!(driver.throttle(6., 0., 4.), 0.);
         let held: Vec<_> = (0..12).map(|_| driver.throttle(6., 0., 0.)).collect();
         assert!((held[0] - 0.55).abs() < 1e-6 && held[11] == 1., "{held:?}");
+    }
+
+    #[test]
+    fn a_robot_thinks_once_a_second_and_when_it_has_to() {
+        let mut driver = Driver::new(Handling::default());
+        let mut ticks = |now: &[usize]| -> Vec<usize> {
+            (0..17).filter(|i| driver.thinks(now.contains(i))).collect()
+        };
+        assert_eq!(ticks(&[]), [0, 8, 16]);
+        assert_eq!(ticks(&[3]), [3, 11]);
     }
 
     #[test]

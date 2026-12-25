@@ -20,10 +20,8 @@ pub(super) struct Brain {
     driver: Driver,
     /// Throttle and turn since the last tick, for a robot that follows its way.
     drive: Option<(f32, f32)>,
-    /// Whether the robot drives away from the edge of a tabletop, and for how many ticks
-    /// it does not look again.
+    /// Whether the robot drives away from the edge of a tabletop.
     avoids_edge: bool,
-    looks_in: u8,
     stuck: StuckPolicy,
 }
 
@@ -227,7 +225,6 @@ pub(crate) fn update(
                 driver: Driver::new(handling),
                 drive: None,
                 avoids_edge: false,
-                looks_in: 0,
                 stuck: StuckPolicy::default(),
             }
         });
@@ -286,19 +283,10 @@ pub(crate) fn update(
                 let charges = clear && (way.length() < 3.0 || heading.abs() <= 0.35);
                 Some((way.length(), heading, charges))
             });
-            if mode == arena_core::match_rules::Mode::TableTop
-                && let Some(edge) = routes.edge
-            {
-                let near = edge.near(location * script, ahead * script);
-                let charges = way.is_some_and(|(.., charges)| charges);
-                brain.looks_in = brain.looks_in.saturating_sub(1);
-                // The original looks once a second, and all the time while it charges.
-                if brain.looks_in == 0 || charges && near && !brain.avoids_edge {
-                    brain.looks_in = 8;
-                    brain.avoids_edge = near;
-                }
-            }
-            brain.drive = if let Some(edge) = routes.edge.filter(|_| brain.avoids_edge) {
+            let edge = routes
+                .edge
+                .filter(|_| mode == arena_core::match_rules::Mode::TableTop);
+            brain.drive = if let Some(edge) = edge.filter(|_| brain.avoids_edge) {
                 let (throttle, heading) = edge.avoid(location * script, forward * script);
                 Some((throttle, brain.driver.turn(heading, turning)))
             } else {
@@ -312,6 +300,12 @@ pub(crate) fn update(
                     (throttle, brain.driver.turn(heading, turning))
                 })
             };
+            let near = edge.is_some_and(|edge| edge.near(location * script, ahead * script));
+            let charges = way.is_some_and(|(.., charges)| charges);
+            if brain.driver.thinks(near && charges && !brain.avoids_edge) {
+                brain.avoids_edge = near;
+                brain.drive = brain.drive.map(|_| (0.0, 0.0));
+            }
         }
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
