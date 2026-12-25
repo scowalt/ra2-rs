@@ -223,6 +223,36 @@ fn a_robot_at_the_edge_drives_straight_off_it_and_stops_a_slow_roll_over_it() {
 }
 
 #[test]
+fn a_stuck_robot_drives_away_from_a_drop_even_when_it_would_normally_rock_towards_it() {
+    let table = hall();
+    let at = Vec3::new(-19.85, 0.3, 0.);
+    let opponent = Vec3::new(-10., 0.3, 8.);
+    for forward in [Vec2::X, Vec2::NEG_X] {
+        let mut memory = memory();
+        for tick in 0..5 * SECOND {
+            let mut course = Course {
+                forward,
+                ..course(opponent.xz(), false)
+            };
+            memory.steer(
+                &mut course,
+                &table,
+                &[],
+                at,
+                Some(opponent),
+                Vec2::ZERO,
+                true,
+            );
+            assert_eq!(
+                (course.throttle * forward.x, course.turn),
+                (1., 0.),
+                "tick {tick}, facing {forward}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_robot_that_turns_beside_an_edge_does_not_creep_towards_it() {
     // The way leads along the edge, but the robot still looks over it.
     let at = Vec2::new(-19.4, 0.);
