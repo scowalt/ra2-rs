@@ -1909,7 +1909,7 @@ fn wheel_rotation_matches_travel_in_reverse_and_tank_turns() {
         let p = app.world().get::<Transform>(parent).unwrap();
         let c = app.world().get::<Transform>(child).unwrap();
         (
-            p.transform_point(joint.local_anchor1()),
+            c.transform_point(app.world().get::<tyres::Tyres>(child).unwrap().0[0].center),
             p.rotation * joint.local_basis1() * Vec3::X,
             drive::joint_position(p, c, joint, false),
             p.rotation,
@@ -3026,6 +3026,15 @@ fn a_robot_that_stands_on_its_hull_still_turns() {
     app.world_mut().resource_mut::<Garage>().running = false;
     app.update();
     assert_eq!(friction(&app), own, "a robot out of the match brakes fully");
+}
+
+#[test]
+#[ignore = "requires native SaberTooth, whose motors sit far inside its wheels"]
+fn wheels_push_at_their_own_centre_and_not_at_the_motor() {
+    // The original turns it 350 degrees in 1.25 s.
+    let robot = crate::test_assets::robot("AI/Team1/Bot1.bot");
+    let (_, turn) = key_handling(&robot, [30]);
+    assert!(turn > 150., "turned {turn:.0} deg");
 }
 
 #[test]

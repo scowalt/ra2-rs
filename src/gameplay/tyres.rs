@@ -296,12 +296,14 @@ pub(crate) fn contacts(
             let mut impulse = Vec3::ZERO;
             if let Some((data, motor, parent, radius, spec)) = drive {
                 // Native 4dbf90/4856f0 applies wheel forces to the host at the
-                // wheel anchor. Driving through the rotating low-poly proxy's
-                // instantaneous friction and inertia makes tank steering stall.
-                // Use the nonspinning joint frame. Authored tyre/axle axes can
-                // differ slightly; rotating that error with the tyre would make
-                // the traction direction precess once per wheel revolution.
-                point = parent.transform_point(data.local_anchor1());
+                // centre of the wheel (4dc075), not at the motor's joint, which
+                // can be so far inside that a turn has no leverage. Driving through
+                // the rotating low-poly proxy's instantaneous friction and inertia
+                // makes tank steering stall. Take the direction from the nonspinning
+                // joint frame. Authored tyre/axle axes can differ slightly; rotating
+                // that error with the tyre would make the traction direction precess
+                // once per wheel revolution.
+                point = pose.transform_point(tread.center);
                 let root = garage.bodies[0];
                 let Ok((_, Some(root_velocity), Some(root_properties))) = bodies.get(root) else {
                     continue;
