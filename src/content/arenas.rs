@@ -1,8 +1,9 @@
 //! Read-only declarations from original arena scripts. No Python runtime/eval.
 use arena_core::{
-    Vec3,
+    Vec2, Vec3,
     camera::{self, ArenaCameras, StaticCamera, WatchCamera},
     match_rules::Mode,
+    route::{Detour, Edge, Pov, Routes},
 };
 use std::{collections::BTreeMap, path::Path};
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +57,8 @@ pub(crate) struct Arena {
     pub cameras: ArenaCameras,
     pub presentation: super::introduction::Introduction,
     pub ambience: Vec<String>,
+    /// For the computer robots, with the hazards off and on.
+    pub routes: [Routes; 2],
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Call {
@@ -580,6 +583,79 @@ fn parse(key: &str, source: &str) -> Result<Arena, String> {
         cameras: cameras(key, source),
         presentation: super::introduction::Introduction::parse(source)?,
         ambience,
+        routes: [routes(source, false)?, routes(source, true)?],
+    })
+}
+/// `HazardsOn` draws the arena for the computer robots, partly under `if on:`.
+fn routes(source: &str, hazards: bool) -> Result<Routes, String> {
+    let mut inside = false;
+    let mut branch: Option<(usize, bool)> = None;
+    let mut wanted = vec![];
+    for line in source.lines() {
+        let text = line.trim();
+        let depth = line.len() - line.trim_start().len();
+        if text.starts_with("def ") {
+            inside = text.starts_with("def HazardsOn");
+            branch = None;
+        } else if !text.is_empty() && !text.starts_with('#') {
+            match (text, branch) {
+                ("if on:", None) => branch = Some((depth, true)),
+                ("else:", Some((at, _))) if at == depth => branch = Some((depth, false)),
+                (_, Some((at, _))) if depth <= at => branch = None,
+                _ => (),
+            }
+        }
+        wanted.push(inside && branch.is_none_or(|(_, on)| on == hazards));
+    }
+    let point = |s: &str| tuple::<2>(source, s).map(Vec2::from);
+    let wrong = |c: &Call| format!("Unsupported {}({})", c.name, c.args.join(", "));
+    let lines = calls(source, "self.AddCollisionLine")
+        .iter()
+        .filter(|c| wanted[c.line])
+        .map(|c| match c.args.as_slice() {
+            [a, b] => Ok([point(a)?, point(b)?]),
+            _ => Err(wrong(c)),
+        })
+        .collect::<Result<_, String>>()?;
+    let povs = calls(source, "self.AddPOV")
+        .iter()
+        .filter(|c| wanted[c.line])
+        .map(|c| {
+            let [id, at, links] = c.args.as_slice() else {
+                return Err(wrong(c));
+            };
+            let links = arguments(links.trim_matches(['(', ')']))
+                .iter()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().parse().map_err(|_| wrong(c)))
+                .collect::<Result<_, _>>()?;
+            let id = id.trim().parse().map_err(|_| wrong(c))?;
+            Ok((
+                id,
+                Pov {
+                    at: point(at)?,
+                    links,
+                },
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    let detour = match source.contains("def GetPath(") {
+        true if source.contains("def OnBridge(") => Detour::Bridge,
+        true if source.contains("def InHazard(") => Detour::HillTop,
+        true => return Err("Unsupported GetPath".into()),
+        false => Detour::None,
+    };
+    let edge = match source.contains("def DistanceToEdge(") {
+        true if source.contains("return (10 - distance,") => Some(Edge::Round(10.)),
+        true if source.contains("dist = 10.5 - location[0]") => Some(Edge::Square(10.5)),
+        true => return Err("Unsupported DistanceToEdge".into()),
+        false => None,
+    };
+    Ok(Routes {
+        lines,
+        povs,
+        detour,
+        edge,
     })
 }
 #[cfg(test)]
@@ -734,6 +810,59 @@ mod tests {
                     c.name
                 );
             }
+        }
+    }
+    #[test]
+    fn routes_follow_the_hazard_switch() {
+        let source = "
+    def HazardsOn(self, on):
+        if on:
+            self.saw = 1
+            # self.AddCollisionLine((9, 9), (9, 9))
+            self.AddCollisionLine((-1.6, .5), (1, 2))
+            self.AddPOV(0, (0, 10), (1, 3))
+        else:
+            self.AddCollisionLine((5, 5), (6, 6))
+
+        # walls
+        self.AddCollisionLine((-3, 4), (3, 4))
+        self.AddPOV(7, (-.5, -13), (4,))
+    def Tick(self):
+        self.AddCollisionLine((8, 8), (8, 8))
+";
+        let line = |a: [f32; 2], b: [f32; 2]| [Vec2::from(a), Vec2::from(b)];
+        let wall = line([-3., 4.], [3., 4.]);
+        let [off, on] = [false, true].map(|on| routes(source, on).unwrap());
+        assert_eq!(off.lines, [line([5., 5.], [6., 6.]), wall]);
+        assert_eq!(on.lines, [line([-1.6, 0.5], [1., 2.]), wall]);
+        assert_eq!(off.povs.keys().copied().collect::<Vec<_>>(), [7]);
+        assert_eq!(on.povs[&0].links, [1, 3]);
+        assert_eq!(on.povs[&7].at, Vec2::new(-0.5, -13.));
+        assert_eq!(on.povs[&7].links, [4]);
+        assert_eq!(on.detour, Detour::None);
+    }
+    #[test]
+    #[ignore = "requires installed original game"]
+    fn every_native_arena_has_walls_and_routes_for_the_computer() {
+        for arena in load(&crate::test_assets::game_dir()).unwrap() {
+            let [off, on] = &arena.routes;
+            assert!(off.lines.len() >= 4 && on.lines.len() >= 4, "{}", arena.key);
+            assert!(!on.povs.is_empty(), "{}", arena.key);
+            for pov in on.povs.values() {
+                assert!(pov.links.iter().all(|id| on.povs.contains_key(id)));
+            }
+            let detour = match arena.key.as_str() {
+                "bridge" => Detour::Bridge,
+                "hilltop" => Detour::HillTop,
+                _ => Detour::None,
+            };
+            assert_eq!([off.detour, on.detour], [detour; 2], "{}", arena.key);
+            let edge = match arena.key.as_str() {
+                "flextop" => Some(Edge::Round(10.)),
+                "clawtop" => Some(Edge::Square(10.5)),
+                _ => None,
+            };
+            assert_eq!([off.edge, on.edge], [edge; 2], "{}", arena.key);
         }
     }
     #[test]

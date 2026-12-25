@@ -10,6 +10,7 @@ pub mod effects;
 pub mod mechanism;
 pub mod repair;
 pub mod robot;
+pub mod route;
 pub mod smart_zone;
 use std::collections::BTreeMap;
 

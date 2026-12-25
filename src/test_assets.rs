@@ -1,5 +1,4 @@
 //! Set RA2_GAME_DIR to an original installation, or put RobotArena2 beside this checkout.
-//! The stock run includes Scout's known bridge failure.
 //! cargo test --lib -- --ignored --skip community
 //! Private saves: cargo test --lib --features anusai-tests anusai -- --ignored
 use arena_core::robot::RobotDefinition;
