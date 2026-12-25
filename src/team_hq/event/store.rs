@@ -44,14 +44,14 @@ pub fn encode(run: &EventRun) -> String {
         Stage::Eliminated { round } => format!("eliminated {round}"),
         Stage::Won => "won".into(),
     };
+    // `in_match` is always 0. Earlier builds wrote 1 during a match.
     let mut text = format!(
-        "{HEADER}\nevent {}\nslot {}\nbots {}\ntotal_rounds {}\nseed {}\nstage {stage}\nin_match {}\nwins {}\nlosses {}\npoints {}\nbest {}\nkills {}\nfastest {}\n",
+        "{HEADER}\nevent {}\nslot {}\nbots {}\ntotal_rounds {}\nseed {}\nstage {stage}\nin_match 0\nwins {}\nlosses {}\npoints {}\nbest {}\nkills {}\nfastest {}\n",
         run.event,
         run.slot,
         run.bots,
         run.total_rounds,
         run.seed,
-        u8::from(run.in_match),
         run.tally.wins,
         run.tally.losses,
         run.tally.points,
@@ -123,7 +123,7 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
     let total_rounds = number(field("total_rounds")?, "rounds")? as usize;
     let seed = number(field("seed")?, "seed")?;
     let stage = field("stage")?;
-    let in_match = number(field("in_match")?, "match flag")? == 1;
+    field("in_match")?;
     let tally = Tally {
         wins: number(field("wins")?, "wins")? as u32,
         losses: number(field("losses")?, "losses")? as u32,
@@ -196,7 +196,7 @@ pub fn decode(text: &str) -> Result<EventRun, String> {
         seed,
         rounds,
         stage,
-        in_match,
+        in_match: false,
         tally,
         wear,
         bench,
@@ -238,7 +238,7 @@ fn validate(run: &EventRun) -> Result<(), String> {
     if run.rounds.len() != rounds || !run.rounds.iter().enumerate().all(fits) {
         return invalid();
     }
-    let between_rounds = matches!(run.stage, Stage::Round { round: 1.. }) && !run.in_match;
+    let between_rounds = matches!(run.stage, Stage::Round { round: 1.. });
     if run
         .bench
         .is_some_and(|seconds| !between_rounds || seconds > BENCH_SECONDS)
@@ -284,16 +284,17 @@ mod tests {
     fn every_stage_round_trips() {
         let mut run = started();
         assert_eq!(decode(&encode(&run)).unwrap(), run);
-        run.begin_match().unwrap();
-        assert!(decode(&encode(&run)).unwrap().in_match);
         run.finish_match(MatchResult::Won {
             points: 31,
             kills: 1,
             seconds: 87.25,
         });
         assert_eq!(decode(&encode(&run)).unwrap(), run);
-        run.begin_match().unwrap();
-        run.abandon_match();
+        run.finish_match(MatchResult::Lost {
+            points: 0,
+            kills: 0,
+            winner: None,
+        });
         let lost = decode(&encode(&run)).unwrap();
         assert_eq!(lost, run);
         assert!(matches!(lost.stage, Stage::Eliminated { .. }));
@@ -323,6 +324,12 @@ mod tests {
             run.tally.points = 10;
             assert_eq!(decode(&encode(&run)).unwrap().tally.points, each);
         }
+    }
+
+    #[test]
+    fn a_match_that_an_earlier_build_left_open_is_played_again() {
+        let text = encode(&started()).replace("in_match 0", "in_match 1");
+        assert_eq!(decode(&text).unwrap(), started());
     }
 
     #[test]
@@ -360,8 +367,6 @@ mod tests {
         assert_eq!(decode(&encode(&run)).unwrap(), run);
         run.bench = None;
         assert_eq!(decode(&encode(&run)).unwrap(), run);
-        run.begin_match().unwrap();
-        assert_eq!(decode(&encode(&run)).unwrap(), run);
     }
 
     #[test]
@@ -386,7 +391,6 @@ mod tests {
             ("bench 1800", "bench -1"),
             ("bench 1800", "bench 1800 1"),
             ("bench 1800", "bench"),
-            ("in_match 0", "in_match 1"),
             ("part 3 0.5 0", "part 3 1.5 0"),
             ("part 3 0.5 0", "part 3 -0.5 0"),
             ("part 3 0.5 0", "part 3 0.5 -1"),

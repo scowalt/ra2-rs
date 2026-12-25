@@ -122,6 +122,10 @@ impl Workshop {
         self.dirty = true;
         true
     }
+    /// Takes the last edit back for good: `redo` doesn't bring it again.
+    pub fn discard(&mut self) -> bool {
+        self.undo() && self.redo.pop().is_some()
+    }
     pub fn redo(&mut self) -> bool {
         let Some(after) = self.redo.pop() else {
             return false;
@@ -213,5 +217,8 @@ mod tests {
         assert_eq!(doc.robot.name, "New Robot");
         assert!(doc.redo());
         assert_eq!(doc.robot.name, "Fixture");
+        assert!(doc.discard());
+        assert_eq!(doc.robot.name, "New Robot");
+        assert!(!doc.redo() && !doc.discard());
     }
 }

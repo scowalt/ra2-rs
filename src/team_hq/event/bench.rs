@@ -24,11 +24,15 @@ use ra2_formats::{components::normalize, gib::Widget};
 use std::{collections::BTreeMap, sync::Arc};
 
 const VIEW: &str = "repairs 3d placeholder";
-const LIST: &str = "repairs list";
+pub(super) const LIST: &str = "repairs list";
 /// Layer 12 holds the prize of the results window.
 const LAYER: usize = 13;
 /// How solid the original leaves the parts around the picked one (`0x4d5e62`).
 const GHOST: f32 = 0.2;
+/// Where the original's camera starts, level in front of the robot's origin (`0x48cc3e`).
+const DISTANCE: f32 = 5.;
+/// Closest and farthest zoom (`0x4d6141`).
+const RANGE: [f32; 2] = [2., 11.];
 
 #[derive(Resource)]
 pub struct Bench {
@@ -44,8 +48,6 @@ pub struct Bench {
     yaw: f32,
     pitch: f32,
     distance: f32,
-    /// Closest and farthest zoom for this robot's size.
-    range: [f32; 2],
 }
 
 pub fn setup(
@@ -103,10 +105,9 @@ pub fn setup(
         paint: vec![],
         picked: None,
         focus: Vec3::ZERO,
-        yaw: 0.65,
-        pitch: 0.5,
-        distance: 4.,
-        range: [2., 8.],
+        yaw: 0.,
+        pitch: 0.,
+        distance: DISTANCE,
     });
 }
 
@@ -139,10 +140,8 @@ pub fn view(
         .filter(|run| page == Page::Event && run.bench.is_some())
         .map(|run| {
             let mut wear = run.wear.clone();
-            // Picking a part shows where it belongs, also when it was knocked off.
-            if event.selected.is_some() {
-                wear.parts.retain(|_, part| !part.destroyed());
-            }
+            // The bench shows the whole robot, also the parts that were knocked off.
+            wear.parts.retain(|_, part| !part.destroyed());
             (event.team, run.slot, wear)
         });
     if let Ok((mut camera, _)) = cameras.get_mut(bench.camera) {
@@ -167,13 +166,12 @@ pub fn view(
                     &mut meshes,
                     &mut materials,
                     &mut images,
-                )?;
-                if same_robot {
-                    Ok(())
-                } else {
-                    bench.frame(&robot, &catalog)
-                }
+                )
             });
+            if !same_robot {
+                bench.focus = bench.robot.origin.transform_point3(Vec3::ZERO);
+                (bench.yaw, bench.pitch, bench.distance) = (0., 0., DISTANCE);
+            }
             if let Err(error) = result {
                 bench.robot.clear(&mut commands);
                 event.message = Some(error);
@@ -182,7 +180,8 @@ pub fn view(
         }
         bench.shown = wanted;
     } else {
-        bench.pick(event.selected, &objects, &mut materials);
+        let picked = event.picked().map(|repair| repair.component);
+        bench.pick(picked, &objects, &mut materials);
     }
     if bench.shown.is_none() {
         return;
@@ -194,7 +193,7 @@ pub fn view(
                 bench.pitch = (bench.pitch + delta.y * 0.012).clamp(-1.4, 1.4);
             }
             UiEvent::Wheel { name, delta } if name == VIEW => {
-                let [near, far] = bench.range;
+                let [near, far] = RANGE;
                 bench.distance = (bench.distance * (1. - delta * 0.08)).clamp(near, far);
             }
             _ => {}
@@ -266,19 +265,10 @@ impl Bench {
         }
         self.picked = part;
     }
-    /// Centres the camera on the whole design, so the view does not jump as parts come back.
-    fn frame(&mut self, robot: &RobotDefinition, catalog: &Catalog) -> Result<(), String> {
-        let (min, max) = catalog.freeze(robot)?.assembly.bounds;
-        self.focus = self.robot.origin.transform_point3((min + max) * 0.5);
-        // Far enough for the bounding sphere to fit the 45 degree view from every side.
-        self.distance = (max - min).length() * 1.3;
-        self.range = [self.distance * 0.4, self.distance * 2.];
-        Ok(())
-    }
 }
 
 fn clock(seconds: u32) -> String {
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
 fn part_name(robot: &RobotDefinition, catalog: &Catalog, component: usize) -> String {
@@ -331,15 +321,16 @@ pub fn window(
     patch(&mut window, LIST, "ColumnWidths", "204 88");
     patch(&mut window, LIST, "CellWrap", "false");
     let robot = super::flow::robot(&hq.root, event.team, run.slot);
+    let picked = event.picked().map(|repair| repair.component);
     let mut cells = vec![];
-    for repair in run.wear.repairs() {
+    for (row, repair) in run.wear.repairs().into_iter().enumerate() {
         let name = robot
             .as_ref()
             .map(|robot| part_name(robot, catalog, repair.component))
             .unwrap_or_default();
         let cell = Cell {
-            key: format!("repair:{}", repair.component),
-            selected: event.selected == Some(repair.component),
+            key: format!("repair:{row}"),
+            selected: picked == Some(repair.component),
             ..default()
         };
         cells.push(if repair.knocked_off {
@@ -360,9 +351,6 @@ pub fn window(
     }
     state.cells.insert(LIST.into(), cells);
     state.viewports.insert(VIEW.into());
-    if event.selected.is_none() {
-        state.disabled.insert("repair button".into());
-    }
     Some(window)
 }
 
@@ -379,6 +367,11 @@ mod tests {
     use bevy_rapier3d::prelude::*;
     use ra2_formats::teams::Teams;
     use std::{collections::BTreeSet, path::Path, time::Duration};
+
+    #[test]
+    fn times_have_two_digits_for_the_minutes() {
+        assert_eq!([1800, 420, 27].map(clock), ["30:00", "07:00", "00:27"]);
+    }
 
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -472,7 +465,7 @@ mod tests {
         let context = app
             .world_mut()
             .spawn((
-                RapierContextSimulation::default(),
+                arena_runtime::physics::simulation(),
                 RapierConfiguration::new(1.),
             ))
             .id();
@@ -619,8 +612,12 @@ mod tests {
         assert!(!dents.is_empty(), "The chassis hit left no dent");
 
         app.world_mut().resource_mut::<Session>().phase = Phase::Finished(Some(0));
-        on_event(&mut app, flow::capture).unwrap();
-        // The game is closed here and the event resumed from Event.txt.
+        on_event(&mut app, |hq, data, event, session| {
+            flow::capture(event, session);
+            flow::leave(hq, data, event)
+        })
+        .unwrap();
+        // The player left for the main menu here and the event is resumed from Event.txt.
         let saved = store::load(&root, 0).unwrap().unwrap();
         app.world_mut().resource_mut::<Event>().show(0, saved);
         let run = app.world().resource::<Event>().run.as_ref().unwrap();
@@ -646,13 +643,17 @@ mod tests {
         assert_eq!(part_name(&design, catalog, 0), "Chassis");
         assert!(part_name(&design, catalog, lost).contains("Wheel"));
 
-        app.world_mut().resource_mut::<Event>().selected = Some(repaired);
-        on_event(&mut app, |hq, data, event, _| flow::repair(hq, data, event)).unwrap();
-        app.world_mut().resource_mut::<Event>().selected = Some(lost);
-        assert_eq!(
-            on_event(&mut app, |hq, data, event, _| flow::repair(hq, data, event)),
-            Err("There is not enough time left for this repair".into())
-        );
+        app.world_mut().resource_mut::<Event>().row = 1;
+        // The second repair is the lost wheel's. It does not fit the clock and does nothing.
+        for left in [600, 600] {
+            on_event(&mut app, |_, _, event, _| {
+                assert!(event.picked().unwrap().knocked_off);
+                flow::repair(event);
+                event.row = 0;
+            });
+            let run = app.world().resource::<Event>().run.as_ref().unwrap();
+            assert_eq!(run.bench, Some(left));
+        }
         on_event(&mut app, |hq, data, event, _| {
             flow::finish_repairs(hq, data, event)
         })
@@ -719,7 +720,9 @@ mod tests {
 
         // The next win puts the leftover damage and anything new on a fresh half hour.
         app.world_mut().resource_mut::<Session>().phase = Phase::Finished(Some(0));
-        on_event(&mut app, flow::capture).unwrap();
+        on_event(&mut app, |_, _, event, session| {
+            flow::capture(event, session)
+        });
         let run = app.world().resource::<Event>().run.as_ref().unwrap();
         assert_eq!(
             (run.stage, run.bench),

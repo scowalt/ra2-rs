@@ -21,6 +21,8 @@ pub(super) const JOINT_SOFTNESS: SpringCoefficients<f32> = SpringCoefficients {
     natural_frequency: 300.,
     damping_ratio: 1.,
 };
+/// How far above its place a robot spawns, to drop onto the ground.
+pub(crate) const DROP: f32 = 0.12;
 struct Paint<'a>(&'a [u8]);
 impl TextureSource for Paint<'_> {
     fn read(&self, _: &str) -> Result<TextureBytes, String> {
@@ -73,7 +75,7 @@ pub(crate) fn robot(
     let mut placement = garage
         .placement
         .ok_or("Robot ground placement was not set")?;
-    placement.translation.y += -assembly.bounds.0.y + 0.12;
+    placement.translation.y += -assembly.bounds.0.y + DROP;
     let placement = placement.to_matrix();
     garage.origin = placement * Mat4::from_rotation_y(robot.heading);
     let rest = ra2_formats::pose::body_frames(&rig)?;

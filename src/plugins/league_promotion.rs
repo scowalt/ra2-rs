@@ -10,13 +10,12 @@ use crate::{
     },
 };
 use bevy::prelude::*;
-use ra2_formats::{
-    league::{Finish, GOLDEN_SAWBLADE},
-    season::Season,
-};
+use ra2_formats::{league::GOLDEN_SAWBLADE, season::Season};
 use std::sync::Arc;
 
 pub(super) const ID: &str = "league-promotion";
+/// The text in the original's golden_sawblade.gib.
+pub(super) const MESSAGE: &str = "New [DisplayBox]";
 
 pub(super) fn add(app: &mut App) {
     app.add_systems(
@@ -25,7 +24,7 @@ pub(super) fn add(app: &mut App) {
             ID,
             (
                 standings.after(team_hq::sync),
-                season_results.after(event::ui::bind),
+                golden_sawblade.after(event::ui::bind),
             )
                 .before(legacy_ui::Paint),
         ),
@@ -92,28 +91,31 @@ fn standings(hq: Res<Headquarters>, mut ui: ResMut<State>) {
     ui.revision += 1;
 }
 
-/// The message of the season results names the league that a first place leads to.
-fn season_results(hq: Res<Headquarters>, event: Res<Event>, mut ui: ResMut<State>) {
-    if event.ceremony != Some(Ceremony::Standings) {
+/// The Golden Sawblade's window names the league that it leads to.
+fn golden_sawblade(hq: Res<Headquarters>, event: Res<Event>, mut ui: ResMut<State>) {
+    if event.ceremony != Some(Ceremony::GoldenSawblade) {
         return;
     }
-    let Some(season) = hq.teams.records[event.team].season() else {
-        return;
-    };
-    let Some(next) = League::of(&season)
-        .next()
-        .filter(|_| Finish::of(season.place()) == Finish::Champion)
+    let Some(next) = hq.teams.records[event.team]
+        .season()
+        .and_then(|season| League::of(&season).next())
     else {
         return;
     };
-    let promotion = format!(" Next season you move up to the {} League.", next.name());
-    let Some(message) = ui.values.get_mut("message") else {
+    if ui.values.contains_key(MESSAGE) {
+        return;
+    }
+    let window = ui.root.as_ref().and_then(|window| window.find(MESSAGE));
+    // In the last part of the text, so that it wraps with it.
+    let Some(words) = window.and_then(|w| w.value("Display").strip_suffix("</text>")) else {
         return;
     };
-    if !message.contains(&promotion) {
-        *message = message.replace("</text>", &format!("{promotion}</text>"));
-        ui.revision += 1;
-    }
+    let message = format!(
+        "{words} Next season you move up to the {} League.</text>",
+        next.name()
+    );
+    ui.values.insert(MESSAGE.into(), message);
+    ui.revision += 1;
 }
 
 #[cfg(test)]
@@ -123,7 +125,10 @@ mod tests {
         battle::Session,
         editor::catalog::Catalog,
         frontend::{Navigation, Page},
-        legacy_ui::assets::LegacyAssets,
+        legacy_ui::{
+            assets::LegacyAssets,
+            controls::{node, set},
+        },
         plugins::tests::install,
         settings::EngineSettings,
         team_hq::event::flow_tests::{Sandbox, data},
@@ -134,6 +139,9 @@ mod tests {
         season.points = 100;
         season.opponents.fill(if win { 0 } else { 200 });
         season.close(vec![]);
+        if win {
+            season.prizes.push(GOLDEN_SAWBLADE.into());
+        }
     }
 
     #[test]
@@ -158,7 +166,7 @@ mod tests {
         );
     }
 
-    /// Team HQ and the season results of a team with this many Golden Sawblades.
+    /// Team HQ and the season end of a team with this many Golden Sawblades.
     fn game(name: &str, titles: usize, assets: LegacyAssets, enabled: bool) -> (Sandbox, App) {
         let sandbox = Sandbox::new(&format!("league-{name}-{titles}-{enabled}"));
         let mut hq = sandbox.hq(25);
@@ -171,7 +179,7 @@ mod tests {
         hq.teams.records[0].set_season(&season).unwrap();
         std::fs::write(sandbox.0.join("Teams/Teams.txt"), hq.teams.encode()).unwrap();
         let mut event = Event::default();
-        event.end_season(0);
+        event.end_season(0, Ceremony::GoldenSawblade);
         let mut app = App::new();
         app.insert_resource(hq)
             .insert_resource(event)
@@ -191,56 +199,63 @@ mod tests {
     fn shown(app: &mut App, page: Page, name: &str) -> String {
         app.world_mut().resource_mut::<Navigation>().page = page;
         app.update();
-        app.world().resource::<State>().values[name].clone()
+        let state = app.world().resource::<State>();
+        state.values.get(name).cloned().unwrap_or_default()
+    }
+
+    /// The Golden Sawblade's window with a heading and a text, like the original's.
+    fn window() -> LegacyAssets {
+        let mut text = node("DisplayBox", MESSAGE, [0.; 4], vec![]);
+        set(
+            &mut text,
+            "Display",
+            "<text a>Title\\n</text><text b>Words.</text>",
+        );
+        let mut assets = LegacyAssets::default();
+        assets
+            .widgets
+            .insert("teamhq/golden_sawblade.gib".into(), Arc::new(text));
+        assets
     }
 
     #[test]
-    fn the_league_tab_and_the_season_results_name_the_league_only_with_the_plugin() {
+    fn the_league_tab_and_the_golden_sawblade_name_the_league_only_with_the_plugin() {
         for (titles, league, next) in [
             (0, "AMATEUR", Some("Semi-Professional")),
             (1, "SEMI-PROFESSIONAL", Some("Professional")),
             (2, "PROFESSIONAL", None),
         ] {
-            let (_sandbox, mut app) = game("text", titles, default(), true);
+            let (_sandbox, mut app) = game("text", titles, window(), true);
             let heading = shown(&mut app, Page::TeamHQ, "competition level");
             assert_eq!(heading, format!("{league} LEAGUE STANDINGS"));
-            let message = shown(&mut app, Page::Event, "message");
+            let message = shown(&mut app, Page::Event, MESSAGE);
             let promotion = next.map_or(String::new(), |next| {
-                format!(" Next season you move up to the {next} League.")
+                format!(
+                    "<text a>Title\\n</text><text b>Words. \
+                     Next season you move up to the {next} League.</text>"
+                )
             });
-            let ending = format!("than you this season.{promotion}</text>");
-            assert!(message.ends_with(&ending), "{message}");
-            assert_eq!(shown(&mut app, Page::Event, "message"), message);
+            assert_eq!(message, promotion);
+            assert_eq!(shown(&mut app, Page::Event, MESSAGE), message);
 
             // Switching it off takes effect on the page that is open.
             let mut settings = app.world_mut().resource_mut::<EngineSettings>();
             settings.plugins.clear();
-            let message = shown(&mut app, Page::Event, "message");
-            assert!(
-                message.ends_with("than you this season.</text>"),
-                "{message}"
-            );
+            assert_eq!(shown(&mut app, Page::Event, MESSAGE), "");
 
-            let (_sandbox, mut app) = game("text", titles, default(), false);
-            shown(&mut app, Page::TeamHQ, "season");
-            let state = app.world().resource::<State>();
-            assert!(!state.values.contains_key("competition level"));
-            let message = shown(&mut app, Page::Event, "message");
-            assert!(
-                message.ends_with("than you this season.</text>"),
-                "{message}"
-            );
+            let (_sandbox, mut app) = game("text", titles, window(), false);
+            assert_eq!(shown(&mut app, Page::TeamHQ, "competition level"), "");
+            assert_eq!(shown(&mut app, Page::Event, MESSAGE), "");
         }
     }
 
     #[test]
     fn a_season_that_is_not_won_promises_nothing() {
         let (_sandbox, mut app) = game("lost", 0, default(), true);
-        let mut hq = app.world_mut().resource_mut::<Headquarters>();
-        let mut season = hq.teams.records[0].season().unwrap();
-        season.opponents.fill(200);
-        hq.teams.records[0].set_season(&season).unwrap();
+        let mut event = app.world_mut().resource_mut::<Event>();
+        event.end_season(0, Ceremony::Standings);
         assert!(!shown(&mut app, Page::Event, "message").contains("move up"));
+        assert_eq!(shown(&mut app, Page::Event, MESSAGE), "");
     }
 
     #[test]

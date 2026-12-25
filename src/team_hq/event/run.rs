@@ -97,7 +97,8 @@ pub struct EventRun {
 }
 
 impl EventRun {
-    /// `ai_bots[team]` is the robot slot each AI team sends, and every AI team enters.
+    /// `ai_bots[team]` is the robot slot each AI team sends, and every AI team enters. The player
+    /// always has the first place of the bracket (original 0x4696bf).
     pub fn start(
         event: usize,
         slot: usize,
@@ -112,8 +113,8 @@ impl EventRun {
         let mut field: Vec<_> = std::iter::once(Entrant::Player)
             .chain(ai_bots.iter().map(|&(team, bot)| Entrant::Ai { team, bot }))
             .collect();
-        for i in (1..field.len()).rev() {
-            field.swap(i, mix(seed ^ mix(i as u64)) as usize % (i + 1));
+        for i in (2..field.len()).rev() {
+            field.swap(i, 1 + mix(seed ^ mix(i as u64)) as usize % i);
         }
         Ok(Self {
             event,
@@ -156,11 +157,11 @@ impl EventRun {
             .unwrap_or_default()
     }
     pub fn heading(&self) -> String {
-        match self.stage {
-            Stage::Round { round } if round + 1 == self.total_rounds => "FINAL MATCH".into(),
-            Stage::Round { round } => format!("ROUND {}", round + 1),
-            Stage::Eliminated { round } => format!("ELIMINATED IN ROUND {}", round + 1),
-            Stage::Won => "EVENT WON".into(),
+        let round = self.rounds_won().min(self.total_rounds - 1) + 1;
+        if round == self.total_rounds {
+            "Final Match".into()
+        } else {
+            format!("Round {round}")
         }
     }
     pub fn begin_match(&mut self) -> Result<(), String> {
@@ -171,29 +172,15 @@ impl EventRun {
         self.bench = None;
         Ok(())
     }
-    /// A repair is all or nothing: one that needs more time than the clock shows is refused.
-    pub fn repair(&mut self, component: usize) -> Result<(), String> {
-        let remaining = self.bench.as_mut().ok_or("The repair bench is closed")?;
-        let repair = self
-            .wear
-            .repairs()
-            .into_iter()
-            .find(|repair| repair.component == component)
-            .ok_or("Select a part to repair")?;
-        *remaining = remaining
-            .checked_sub(repair.seconds)
-            .ok_or("There is not enough time left for this repair")?;
-        self.wear.repair(component);
-        Ok(())
-    }
-    /// A match left unfinished, or interrupted by quitting the game, counts as a loss.
-    pub fn abandon_match(&mut self) {
-        if self.in_match {
-            self.finish_match(MatchResult::Lost {
-                points: 0,
-                kills: 0,
-                winner: None,
-            });
+    /// A repair is all or nothing: one that needs more time than the clock shows does nothing.
+    pub fn repair(&mut self, component: usize) {
+        let repairs = self.wear.repairs();
+        if let Some(remaining) = &mut self.bench
+            && let Some(repair) = repairs.iter().find(|r| r.component == component)
+            && let Some(left) = remaining.checked_sub(repair.seconds)
+        {
+            *remaining = left;
+            self.wear.repair(component);
         }
     }
     pub fn finish_match(&mut self, result: MatchResult) {
@@ -369,6 +356,10 @@ mod tests {
         assert_eq!(run.opponents().len(), 1);
         assert_ne!(run.rounds[0], self::run(2, 4, 100).rounds[0]);
         assert_eq!(run.rounds[0], self::run(2, 4, 99).rounds[0]);
+        for seed in 0..50 {
+            let field = self::run(4, 2, seed).rounds[0].groups.concat();
+            assert_eq!(field[0], Entrant::Player);
+        }
     }
 
     #[test]
@@ -389,9 +380,9 @@ mod tests {
             assert_eq!(
                 run.heading(),
                 if round == 3 {
-                    "FINAL MATCH".into()
+                    "Final Match".into()
                 } else {
-                    format!("ROUND {}", round + 1)
+                    format!("Round {}", round + 1)
                 }
             );
             run.begin_match().unwrap();
@@ -432,7 +423,7 @@ mod tests {
         run.finish_match(win());
         assert_eq!(run.stage, Stage::Round { round: 1 });
         assert_eq!(run.round().unwrap().groups.len(), 1);
-        assert_eq!(run.heading(), "FINAL MATCH");
+        assert_eq!(run.heading(), "Final Match");
         assert!(run.round().unwrap().groups[0].contains(&Entrant::Player));
         run.begin_match().unwrap();
         run.finish_match(win());
@@ -469,7 +460,7 @@ mod tests {
         let beaten_by = round.winners[round.player_group().unwrap()].unwrap();
         assert!(matches!(beaten_by, Entrant::Ai { .. }));
         assert!(round.groups[round.player_group().unwrap()].contains(&beaten_by));
-        assert_eq!(run.heading(), "ELIMINATED IN ROUND 2");
+        assert_eq!(run.heading(), "Round 2");
         run.finish_match(win());
         assert_eq!(run.stage, Stage::Eliminated { round: 1 });
     }
@@ -496,18 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn an_abandoned_match_is_a_loss_and_an_idle_run_is_untouched() {
-        let mut idle = run(2, 4, 5);
-        idle.abandon_match();
-        assert_eq!(idle.stage, Stage::Round { round: 0 });
-        let mut started = run(2, 4, 5);
-        started.begin_match().unwrap();
-        started.abandon_match();
-        assert_eq!(started.stage, Stage::Eliminated { round: 0 });
-        assert_eq!(started.tally.losses, 1);
-    }
-
-    #[test]
     fn every_round_won_but_the_last_opens_the_bench_until_the_next_match() {
         let mut run = run(2, 4, 5);
         for _ in 0..3 {
@@ -524,19 +503,16 @@ mod tests {
     #[test]
     fn repairs_spend_the_clock_and_one_that_does_not_fit_changes_nothing() {
         let mut run = run(2, 4, 5);
-        assert!(run.repair(1).is_err());
         run.finish_match(win());
         run.wear.parts = direct([(0, 0.75), (1, 0.), (4, 0.25)]);
-        run.repair(1).unwrap();
+        run.repair(1);
         assert_eq!(run.bench, Some(600));
         let before = run.clone();
-        assert_eq!(
-            run.repair(4),
-            Err("There is not enough time left for this repair".into())
-        );
-        assert!(run.repair(1).is_err() && run.repair(9).is_err());
+        for part in [4, 1, 9] {
+            run.repair(part);
+        }
         assert_eq!(run, before);
-        run.repair(0).unwrap();
+        run.repair(0);
         assert_eq!(run.bench, Some(300));
         assert_eq!(run.wear.parts, direct([(4, 0.25)]));
         run.forfeit();
@@ -704,13 +680,6 @@ mod tests {
                     played.finish_match(lose);
                     forfeited.forfeit();
                     ends.push(forfeited);
-                    let mut abandoned = run(bots, rounds, 80 + wins as u64);
-                    for _ in 0..wins {
-                        abandoned.finish_match(win());
-                    }
-                    abandoned.begin_match().unwrap();
-                    abandoned.abandon_match();
-                    ends.push(abandoned);
                 }
                 ends.push(played);
             }

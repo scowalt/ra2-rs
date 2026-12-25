@@ -193,9 +193,25 @@ fn remove_selected(editor: &mut Editor) -> Result<(), String> {
     Ok(())
 }
 
+const NAME_BOX: &str = "bot name textbox";
 /// Typed as the robot's name, this reveals the experimental parts, as in the
 /// original workshop.
 const EXPERIMENTAL_NAME: &str = "cheatbot2";
+/// Once the player has left the name box. The original compares the whole name there, and gives
+/// the robot its old name back.
+fn finish_naming(editor: &mut Editor, sounds: &mut crate::ui_sound::Sounds) {
+    let Some(former) = editor.former_name.take() else {
+        return;
+    };
+    if editor.document.robot.name != EXPERIMENTAL_NAME {
+        return;
+    }
+    while editor.document.robot.name != former && editor.document.discard() {}
+    editor.document.robot.name = former;
+    editor.experimental = true;
+    editor.ui_revision += 1;
+    sounds.play("Sounds/announcers/Misc_SinisterLaugh2.wav");
+}
 /// `kind` is the control being wired: 1 analog, 2 switch, 4 button. Both native
 /// flamethrower strings stay available, so existing wiring opens unchanged.
 pub fn actions(class: &str, kind: u32) -> &'static [&'static str] {
@@ -1144,7 +1160,7 @@ fn activate(
                 } else {
                     view.pick(point, *rect, true)
                         .or_else(|| {
-                            (editor.mode == Mode::Wiring)
+                            (editor.mode == Mode::Wiring && editor.zone_wiring)
                                 .then(|| view.pick_zone(&editor.document.robot, point, *rect))?
                         })
                         .or_else(|| view.pick(point, *rect, false))
@@ -1188,9 +1204,10 @@ fn activate(
 fn value(editor: &mut Editor, name: &str, text: &str) -> Result<(), String> {
     let scalar = text.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
     match name {
-        "bot name textbox" => {
+        NAME_BOX => {
             let name = text.to_string();
-            editor.experimental |= name.trim().eq_ignore_ascii_case(EXPERIMENTAL_NAME);
+            let former = editor.document.robot.name.clone();
+            editor.former_name.get_or_insert(former);
             editor.document.edit("Robot name", |r| {
                 r.name = name;
                 Ok(())
@@ -1603,6 +1620,11 @@ pub(super) fn input(
     }
     super::fit_map::suggest::update(&mut editor, &catalog, &view);
     for event in std::mem::take(&mut events.0) {
+        if ui.focused != NAME_BOX
+            && !matches!(&event, UiEvent::Value { name, .. } if name == NAME_BOX)
+        {
+            finish_naming(&mut editor, &mut sounds);
+        }
         // A shown proposal is an ordinary movable preview. Grabbing it exits
         // suggestion browsing without cancelling or committing the current pose.
         if matches!(&event,UiEvent::Press{name,button:MouseButton::Left,..} if name=="3d component placeholder")
@@ -1970,6 +1992,9 @@ pub(super) fn input(
         }
         editor.ui_revision += 1;
     }
+    if ui.focused != NAME_BOX {
+        finish_naming(&mut editor, &mut sounds);
+    }
 }
 
 /// Native input slots are shared by the garage, battles, the network and Wiring action preview.
@@ -2002,6 +2027,129 @@ pub fn samples(
 #[cfg(test)]
 mod slot_tests {
     use super::*;
+
+    /// The workshop's input with a robot that has a SmartZone in front of the camera and a button
+    /// picked in the grid.
+    fn workshop() -> App {
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_resource::<crate::Options>()
+            .add_systems(Startup, super::super::viewport::setup);
+        app.update();
+        let output = Output::new(default(), Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+        app.insert_resource(output)
+            .insert_resource(Navigation {
+                page: Page::Workshop,
+                back: Page::Main,
+            })
+            .insert_resource(Draft(default()))
+            .init_resource::<Editor>()
+            .init_resource::<Events>()
+            .init_resource::<legacy_ui::State>()
+            .init_resource::<Catalog>()
+            .init_resource::<LegacyAssets>()
+            .init_resource::<EngineSettings>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<crate::ui_sound::Sounds>()
+            .init_resource::<super::super::fit_map::Cache>()
+            .add_systems(Update, input);
+        let world = app.world_mut();
+        let mut output = world.resource_mut::<Output>();
+        let region = Rect::new(0., 0., 100., 100.);
+        output
+            .regions
+            .insert("3d component placeholder".into(), region);
+        let mut editor = world.resource_mut::<Editor>();
+        let robot = &mut editor.document.robot;
+        let mut zone = robot.components[0].clone();
+        zone.class = "SmartZone".into();
+        robot.components.push(zone);
+        robot.controllers.push(Controller {
+            name: "Fire".into(),
+            position: [0, 0],
+            kind: 4,
+            keys: vec![vec![]],
+        });
+        editor.selected_controller = Some(0);
+        editor.mode = Mode::Wiring;
+        let mut view = world.resource_mut::<View>();
+        view.pose = Transform::from_xyz(0., 0., 5.);
+        view.assembly = Some(RobotAssembly {
+            name: String::new(),
+            parts: vec![AssemblyPart {
+                component: 1,
+                model: "zone".into(),
+                transform: Mat4::IDENTITY,
+                mass: 0.,
+                visible: false,
+            }],
+            mass: 0.,
+            bounds: (Vec3::NEG_ONE, Vec3::ONE),
+        });
+        let cube = Object {
+            name: "zone".into(),
+            visible: true,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: vec![Vec3::NEG_ONE, Vec3::ONE],
+            faces: vec![],
+            material: 0,
+            uv_channels: default(),
+        };
+        let model = Model {
+            objects: vec![cube],
+            ..default()
+        };
+        view.models
+            .insert("zone".into(), std::sync::Arc::new(model));
+        app
+    }
+
+    #[test]
+    fn a_click_reaches_a_zone_in_wiring_only_when_it_may() {
+        for allowed in [false, true] {
+            let mut app = workshop();
+            app.world_mut().resource_mut::<Editor>().zone_wiring = allowed;
+            let click = UiEvent::Activate {
+                name: "3d component placeholder".into(),
+                owner: String::new(),
+                point: Vec2::splat(50.),
+                double: false,
+            };
+            app.world_mut().resource_mut::<Events>().0.push(click);
+            app.update();
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(matches!(editor.dialog, Some(Dialog::Connection)), allowed);
+            assert_eq!(editor.selected, allowed.then_some(1));
+        }
+    }
+
+    #[test]
+    fn the_cheat_name_counts_when_its_last_letters_and_enter_share_a_frame() {
+        let mut app = workshop();
+        let typed = |app: &mut App, names: &[&str], focused: &str| {
+            let world = app.world_mut();
+            world.resource_mut::<legacy_ui::State>().focused = focused.into();
+            let values = names.iter().map(|name| UiEvent::Value {
+                name: NAME_BOX.into(),
+                value: name.to_string(),
+            });
+            let mut events = world.resource_mut::<Events>();
+            events.0.extend(values);
+            if focused.is_empty() {
+                events.0.push(UiEvent::Submit(NAME_BOX.into()));
+            }
+            app.update();
+            let editor = app.world().resource::<Editor>();
+            (editor.document.robot.name.clone(), editor.experimental)
+        };
+        assert_eq!(typed(&mut app, &["cheatb"], NAME_BOX).0, "cheatb");
+        let entered = typed(&mut app, &["cheatbot", "cheatbot2"], "");
+        assert_eq!(entered, ("New Robot".into(), true));
+        assert!(!app.world_mut().resource_mut::<Editor>().document.redo());
+    }
 
     #[test]
     fn auto_position_commits_immediately_and_escape_only_drops_focus() {
@@ -2438,19 +2586,19 @@ mod slot_tests {
     #[test]
     fn the_cheat_name_reveals_experimental_parts_for_the_session() {
         use super::super::catalog::ComponentAsset;
-        let asset = |hidden: &str| ComponentAsset {
+        let asset = |(hidden, sort): (&str, &str)| ComponentAsset {
             key: format!("components/part{hidden}.txt"),
             reference: String::new(),
             definition: ra2_formats::components::ComponentDefinition::parse(&format!(
-                "type=mechanics\nhidden={hidden}"
+                "type=mechanics\nhidden={hidden}\nsort={sort}"
             )),
             model: std::sync::Arc::new(Model::default()),
             source: Default::default(),
             preview: String::new(),
         };
         let catalog = Catalog {
-            components: ["", "0", "1", "2"]
-                .map(|h| (asset(h).key.clone(), asset(h)))
+            components: [("", "1"), ("0", "2"), ("1", ""), ("2", "")]
+                .map(|part| (asset(part).key.clone(), asset(part)))
                 .into(),
             ..Default::default()
         };
@@ -2458,13 +2606,32 @@ mod slot_tests {
         let mut editor = Editor::default();
         assert_eq!(offered(&editor), 2);
         assert_eq!(catalog.browser("mechanics").len(), 2);
-        value(&mut editor, "bot name textbox", "cheatbot").unwrap();
-        assert_eq!(offered(&editor), 2);
-        value(&mut editor, "bot name textbox", " CheatBot2").unwrap();
+        let mut sounds = crate::ui_sound::Sounds::default();
+        let mut enter = |editor: &mut Editor, name: &str| {
+            for end in 1..=name.len() {
+                value(editor, NAME_BOX, &name[..end]).unwrap();
+            }
+            finish_naming(editor, &mut sounds);
+        };
+        for name in ["Razer", "CheatBot2", " cheatbot2", "cheatbot22", "Walrus"] {
+            enter(&mut editor, name);
+            assert_eq!(offered(&editor), 2, "{name}");
+            assert_eq!(editor.document.robot.name, name);
+        }
+        enter(&mut editor, "cheatbot2");
         assert_eq!(offered(&editor), 3, "hidden = 1 stays hidden");
-        value(&mut editor, "bot name textbox", "Razer").unwrap();
+        assert_eq!(
+            catalog.browse("mechanics", true)[0].key,
+            "components/part2.txt"
+        );
+        assert_eq!(editor.document.robot.name, "Walrus");
+        enter(&mut editor, "Razer");
         assert_eq!(offered(&editor), 3);
         assert_eq!(editor.document.robot.name, "Razer");
+        assert_eq!(
+            sounds.waiting(),
+            ["sounds/announcers/misc_sinisterlaugh2.wav"]
+        );
     }
     #[test]
     fn exporting_and_importing_designs_keep_team_slot_save_state() {
