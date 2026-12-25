@@ -8,9 +8,9 @@ use crate::{
         ai_tactics::{Rect, Tactic},
         arena::{Kind, Zone},
     },
-    gameplay::{RobotBody, damage::BodyParts, tyres::Tyres},
+    gameplay::{RobotBody, RobotInstance, damage::BodyParts, tyres::Tyres},
 };
-use arena_core::match_rules::Mode;
+use arena_core::{match_rules::Mode, mechanism::ActuatorKind};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::Velocity;
 use floors::Floors;
@@ -88,6 +88,7 @@ impl Ground {
 struct Memory {
     body: Entity,
     radius: f32,
+    front_axle: f32,
     looks_in: f32,
     detour: Option<Vec2>,
     heat: f32,
@@ -123,15 +124,13 @@ fn steer(
         .as_ref()
         .filter(|_| session.mode == Mode::KingOfHill);
     let robot = |id: u32| session.robots.iter().find(|robot| robot.id == id);
-    let place = |id: u32| {
-        let pose = poses.get(*robot(id)?.bodies.first()?).ok()?;
-        Some(pose.translation)
-    };
+    let chassis = |id: u32| poses.get(*robot(id)?.bodies.first()?).ok();
     for course in &mut courses.0 {
-        let (Some(robot), Some(at)) = (robot(course.robot), place(course.robot)) else {
+        let (Some(robot), Some(pose)) = (robot(course.robot), chassis(course.robot)) else {
             continue;
         };
         let body = robot.bodies[0];
+        let at = pose.translation;
         let known = memories.get(&robot.id).is_some_and(|m| m.body == body);
         if !known {
             let radius = reach(&robot.bodies, &robot.damage.bodies, &poses).clamp(0.8, 1.8);
@@ -140,6 +139,7 @@ fn steer(
                 Memory {
                     body,
                     radius,
+                    front_axle: front_axle(robot, pose, course.forward),
                     looks_in: 0.0,
                     detour: None,
                     heat: 0.0,
@@ -153,7 +153,7 @@ fn steer(
         let Some(memory) = memories.get_mut(&robot.id) else {
             continue;
         };
-        let target = course.target.and_then(place);
+        let target = course.target.and_then(chassis).map(|p| p.translation);
         let goal = match (course.destination, hill, target) {
             (Some(_), Some(hill), _) => Some(((hill.min + hill.max) * 0.5).with_y(hill.min.y)),
             (Some(_), None, target) => target,
@@ -204,22 +204,23 @@ impl Memory {
         let trapped = traps.iter().any(|&trap| inside(trap, location, SINGED));
         self.heat = if trapped { self.heat + step } else { 0.0 };
         let leaves = self.heat > ENDURANCE;
+        let forward = course.forward;
+        let pivot = at + Vec3::new(forward.x, 0., forward.y) * self.front_axle;
         self.looks_in -= step;
         if self.looks_in <= 0.0 {
             self.looks_in = 0.25;
             self.detour = if leaves {
-                floors.refuge(at, radius, traps)
+                floors.refuge(pivot, radius, traps)
             } else {
-                goal.and_then(|goal| floors.detour(at, goal, radius, traps))
+                goal.and_then(|goal| floors.detour(pivot, goal, radius, traps))
             };
         }
         let detour = self
             .detour
             .filter(|_| course.tactic != Tactic::Recover && (leaves || goal.is_some()));
-        let forward = course.forward;
         let falls = |by: Vec2| !floors.carries(at, location + by, BRINK);
         let (way, to_go) = if let Some(next) = detour {
-            (next - location).normalize_and_length()
+            (next - pivot.xz()).normalize_and_length()
         } else {
             let staged = course
                 .destination
@@ -340,6 +341,25 @@ fn follow(forward: Vec2, way: Vec2, to_go: f32, velocity: Vec2, slowest: f32) ->
     };
     let throttle = (pace - velocity.dot(forward)) * 2.0;
     (throttle.clamp(-1.0, 1.0), turn * slowest.signum())
+}
+
+fn front_axle(robot: &RobotInstance, pose: &Transform, forward: Vec2) -> f32 {
+    let Some(rig) = &robot.rig else {
+        return 0.;
+    };
+    let nose = pose.rotation.inverse() * Vec3::new(forward.x, 0., forward.y);
+    let mut total = 0.;
+    let mut count = 0;
+    for joint in &rig.joints {
+        if joint.parent == 0
+            && joint.kind == ActuatorKind::Passive
+            && !robot.damage.bodies[joint.child].wheels.is_empty()
+        {
+            total += joint.anchor.dot(nose);
+            count += 1;
+        }
+    }
+    (total / count.max(1) as f32).max(0.)
 }
 
 fn reach(

@@ -2,10 +2,7 @@ use super::*;
 use crate::{
     battle::{Phase, ai_tests::parked_match, arena},
     config::GarageConfig,
-    gameplay::{
-        RobotInstance,
-        tyres::{Tread, Tyres},
-    },
+    gameplay::tyres::{Tread, Tyres},
     plugins::tests::install,
 };
 
@@ -130,6 +127,7 @@ fn memory() -> Memory {
     Memory {
         body: Entity::PLACEHOLDER,
         radius: 1.,
+        front_axle: 0.,
         looks_in: 0.,
         detour: None,
         heat: 0.,
