@@ -269,9 +269,11 @@ impl Memory {
         } else {
             0.0
         };
-        let rolls_off =
-            |point: Vec3| !floors.carries(point, point.xz() + velocity * REACTION, BRINK);
-        if velocity.length() > 0.3 && (rolls_off(at) || wheels.into_iter().any(rolls_off)) {
+        let travel = velocity * REACTION;
+        let loses_support = |wheel: Vec3| {
+            !floors.carries(at, wheel.xz() + travel, 0.) && floors.carries(at, wheel.xz(), 0.)
+        };
+        if velocity.length() > 0.3 && (falls(travel) || wheels.into_iter().any(loses_support)) {
             throttle = -velocity.normalize().dot(forward);
             turn *= 1.0 - throttle.abs();
         } else if floors.brink(at, BRINK) && falls(forward * AHEAD) != falls(-forward * AHEAD) {

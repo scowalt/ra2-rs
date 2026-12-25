@@ -147,6 +147,24 @@ fn hall() -> Floors {
 }
 
 #[test]
+fn a_wheel_already_over_the_edge_does_not_stop_the_robot_driving_back_on() {
+    let mut course = course(Vec2::X, false);
+    let at = Vec3::new(-19., 0.3, 0.);
+    let wheel = Vec3::new(-20.3, 0.2, 0.);
+    memory().steer(
+        &mut course,
+        &hall(),
+        &[],
+        at,
+        Some(Vec3::ZERO),
+        Vec2::X * 0.5,
+        [wheel],
+        false,
+    );
+    assert!(course.throttle > 0., "braked while returning to the floor");
+}
+
+#[test]
 fn a_robot_turning_to_face_an_opponent_on_the_hill_holds_its_ground() {
     let mut course = Course {
         tactic: Tactic::Face,
