@@ -29,6 +29,10 @@ const LIST: &str = "repairs list";
 const LAYER: usize = 13;
 /// How solid the original leaves the parts around the picked one (`0x4d5e62`).
 const GHOST: f32 = 0.2;
+/// Where the original's camera starts, level in front of the robot's origin (`0x48cc3e`).
+const DISTANCE: f32 = 5.;
+/// Closest and farthest zoom (`0x4d6141`).
+const RANGE: [f32; 2] = [2., 11.];
 
 #[derive(Resource)]
 pub struct Bench {
@@ -44,8 +48,6 @@ pub struct Bench {
     yaw: f32,
     pitch: f32,
     distance: f32,
-    /// Closest and farthest zoom for this robot's size.
-    range: [f32; 2],
 }
 
 pub fn setup(
@@ -103,10 +105,9 @@ pub fn setup(
         paint: vec![],
         picked: None,
         focus: Vec3::ZERO,
-        yaw: 0.65,
-        pitch: 0.5,
-        distance: 4.,
-        range: [2., 8.],
+        yaw: 0.,
+        pitch: 0.,
+        distance: DISTANCE,
     });
 }
 
@@ -165,13 +166,12 @@ pub fn view(
                     &mut meshes,
                     &mut materials,
                     &mut images,
-                )?;
-                if same_robot {
-                    Ok(())
-                } else {
-                    bench.frame(&robot, &catalog)
-                }
+                )
             });
+            if !same_robot {
+                bench.focus = bench.robot.origin.transform_point3(Vec3::ZERO);
+                (bench.yaw, bench.pitch, bench.distance) = (0., 0., DISTANCE);
+            }
             if let Err(error) = result {
                 bench.robot.clear(&mut commands);
                 event.message = Some(error);
@@ -193,7 +193,7 @@ pub fn view(
                 bench.pitch = (bench.pitch + delta.y * 0.012).clamp(-1.4, 1.4);
             }
             UiEvent::Wheel { name, delta } if name == VIEW => {
-                let [near, far] = bench.range;
+                let [near, far] = RANGE;
                 bench.distance = (bench.distance * (1. - delta * 0.08)).clamp(near, far);
             }
             _ => {}
@@ -264,15 +264,6 @@ impl Bench {
             }
         }
         self.picked = part;
-    }
-    /// Centres the camera on the whole design, so the view does not jump as parts come back.
-    fn frame(&mut self, robot: &RobotDefinition, catalog: &Catalog) -> Result<(), String> {
-        let (min, max) = catalog.freeze(robot)?.assembly.bounds;
-        self.focus = self.robot.origin.transform_point3((min + max) * 0.5);
-        // Far enough for the bounding sphere to fit the 45 degree view from every side.
-        self.distance = (max - min).length() * 1.3;
-        self.range = [self.distance * 0.4, self.distance * 2.];
-        Ok(())
     }
 }
 
