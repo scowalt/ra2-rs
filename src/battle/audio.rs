@@ -4,6 +4,8 @@ use arena_core::{device::DeviceKind, mechanism::ActuatorKind};
 use bevy::audio::{SpatialScale, Volume};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) const VOICE_VOLUME: f32 = 0.7;
+/// Every arena loops this from the end of the match until the player leaves it.
+const END_MUSIC: &str = "Sounds/intro_music/hopp_club.wav";
 #[derive(Resource, Default)]
 pub(super) struct Bank {
     sources: BTreeMap<String, Option<Handle<crate::ui_sound::Pcm>>>,
@@ -91,6 +93,19 @@ fn settings(spatial: bool, looping: bool, volume: f32) -> PlaybackSettings {
         }
     }
 }
+/// The song of this moment of the match and how loud it is, from 0 to 1.
+fn music(session: &Session) -> Option<(String, f32)> {
+    let show = &session.presentation;
+    match session.phase {
+        Phase::Introduction(age) => Some((
+            show.music.clone()?,
+            (age / 0.25).clamp(0., 1.)
+                * ((show.duration - age) / show.fade_out.max(0.01)).clamp(0., 1.),
+        )),
+        Phase::Finished(_) => Some((END_MUSIC.into(), 1.)),
+        _ => None,
+    }
+}
 fn choose<'a>(paths: &'a str, sequence: usize) -> Option<&'a str> {
     let paths = paths
         .split(',')
@@ -141,15 +156,8 @@ fn play(
     let audible = matches!(nav.page, Page::Match | Page::Results);
     let running = nav.page == Page::Match && matches!(session.phase, Phase::Playing);
     let intro = matches!(session.phase, Phase::Introduction(_));
-    let intro_volume = if let Phase::Introduction(age) = session.phase {
-        (age / 0.25).clamp(0., 1.)
-            * ((session.presentation.duration - age) / session.presentation.fade_out.max(0.01))
-                .clamp(0., 1.)
-            * 0.2
-            * levels.music
-    } else {
-        0.
-    };
+    let music = music(&session);
+    let music_volume = music.as_ref().map_or(0., |(_, fade)| fade * 0.2) * game_volume;
     if !audible {
         for (e, _, _) in &voices {
             commands.entity(e).despawn();
@@ -165,8 +173,10 @@ fn play(
             (0, usize::MAX),
             ("Sounds/crowd/LoudCheer_Loop.wav".into(), Vec3::ZERO),
         );
-        if intro && let Some(music) = &session.presentation.music {
-            desired.insert((0, usize::MAX - 1), (music.clone(), Vec3::ZERO));
+        if let Some((song, _)) = music {
+            // Two songs never share a voice, even when a match ends in its introduction.
+            let part = usize::MAX - if intro { 1 } else { 2 };
+            desired.insert((0, part), (song, Vec3::ZERO));
         }
     }
     let mut events = if audible {
@@ -310,8 +320,8 @@ fn play(
         if let Some((_, position)) = desired.remove(&(motor.0, motor.1)) {
             pose.translation = position;
             let volume = Volume::Linear(if motor.0 == 0 {
-                if motor.1 == usize::MAX - 1 {
-                    intro_volume
+                if motor.1 < usize::MAX {
+                    music_volume
                 } else {
                     0.08 * game_volume
                 }
@@ -342,8 +352,8 @@ fn play(
                     id != 0,
                     true,
                     if id == 0 {
-                        if part == usize::MAX - 1 {
-                            intro_volume
+                        if part < usize::MAX {
+                            music_volume
                         } else {
                             0.08 * game_volume
                         }
@@ -397,6 +407,26 @@ fn play(
 mod tests {
     use super::*;
     use arena_core::camera::{ArenaCameras, Selector, WatchCamera};
+
+    #[test]
+    fn a_song_plays_during_the_introduction_and_from_the_end_of_the_match() {
+        let mut session = Session::default();
+        session.presentation.music = Some("intro.wav".into());
+        session.presentation.duration = 10.;
+        for (phase, song) in [
+            (Phase::Setup, None),
+            (Phase::Introduction(5.), Some("intro.wav")),
+            (Phase::Countdown(1.), None),
+            (Phase::Playing, None),
+            (
+                Phase::Finished(None),
+                Some("Sounds/intro_music/hopp_club.wav"),
+            ),
+        ] {
+            session.phase = phase;
+            assert_eq!(music(&session), song.map(|song| (song.to_string(), 1.)));
+        }
+    }
 
     #[test]
     fn a_distant_arena_camera_still_hears_the_robot() {
