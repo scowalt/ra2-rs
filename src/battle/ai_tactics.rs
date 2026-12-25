@@ -311,16 +311,17 @@ impl Tactics {
                 destination = Some(center);
                 desired = unit(to_center);
                 tactic = Tactic::Attack;
-            } else if on_hill && target.is_none() && self.recovery_time <= 0.0 {
-                if world.counting_out {
-                    // Like the original's Unstuck tactic: back up for 2 s, then go
-                    // forward for 2 s, and carry on from there at the next countdown.
-                    let back = self.unstuck_time % 4.0 < 2.0;
-                    self.unstuck_time += dt;
-                    desired = scale(unit(me.forward), if back { -1.0 } else { 1.0 });
-                    tactic = Tactic::Recover;
-                    hold = false;
-                } else if length(to_center) > 2.0 {
+            } else if world.counting_out && self.recovery_time <= 0.0 {
+                // Like the original's Unstuck tactic, which comes before any fight: back up
+                // for 2 s, then go forward for 2 s, and carry on from there next time.
+                let back = self.unstuck_time % 4.0 < 2.0;
+                self.unstuck_time += dt;
+                destination = None;
+                desired = scale(unit(me.forward), if back { -1.0 } else { 1.0 });
+                tactic = Tactic::Recover;
+                hold = false;
+            } else if target.is_none() && self.recovery_time <= 0.0 {
+                if length(to_center) > 2.0 {
                     // Like the original's Reign tactic: the edge is not far enough in.
                     desired = unit(to_center);
                     tactic = Tactic::Attack;
@@ -830,6 +831,12 @@ mod tests {
         assert!(drive(true, 0.125) > 0.99);
         assert!(drive(true, 1.875) > 0.99);
         assert!(drive(true, 0.125) < -0.99);
+        // An enemy close by does not keep it from moving.
+        let close = [robot(1, 1, 3.0, 0.0)];
+        w.robots = &close;
+        let d = Tactics::new(0).decide(&w, 0.125);
+        assert_eq!((d.target, d.destination), (Some(1), None));
+        assert!(d.direction[0] < -0.99);
     }
     #[test]
     fn hill_is_held_near_its_middle_not_at_its_edge() {
