@@ -395,6 +395,11 @@ pub(crate) fn bind(
                     .insert(format!("result slot {}", i + 1), Arc::new(cell));
             }
         }
+        if !s.network {
+            // The original has only Continue here (0x487dff). Leaving another way would drop the
+            // result of an event match.
+            visible(&mut results, "Quit Session button", false);
+        }
         if s.network
             && let Some(line) = spectator_line(&assets, network.spectators().map(|(_, name)| name))
         {
@@ -489,6 +494,8 @@ mod tests {
                 600,
             );
             assert!(frame.regions.contains_key("result0/points"));
+            let button = |name| frame.hits.iter().any(|hit| hit.name == name);
+            assert!(button("continue button") && !button("Quit Session button"));
         }
         assert_eq!(app.world().resource::<Session>().score, [40., 15., 0., 0.]);
     }

@@ -1,5 +1,5 @@
 //! Native season data as the Team HQ tabs show it. Field order verified against 1.12 reader 0x4fabf0.
-use super::event::{Availability, EventCatalogue, EventRun};
+use super::event::{Availability, EventCatalogue, EventRun, SeasonMessages};
 use super::*;
 use ra2_formats::season::Season;
 #[derive(Default)]
@@ -44,6 +44,8 @@ pub struct NativeData {
     pub opponents: Vec<Team>,
     pub opponent_ids: Vec<usize>,
     pub events: EventCatalogue,
+    /// The original's words for the end of a season, when its executable is installed.
+    pub season_messages: Option<SeasonMessages>,
 }
 impl NativeData {
     pub fn load(root: &Path) -> Self {
@@ -55,6 +57,7 @@ impl NativeData {
             opponents,
             opponent_ids,
             events: EventCatalogue::load(root),
+            season_messages: SeasonMessages::load(root),
         }
     }
     pub fn opponent(&self, id: usize) -> Option<&Team> {
@@ -62,21 +65,22 @@ impl NativeData {
         self.opponents.get(at)
     }
 }
-/// The player's team and the AI teams in order of points, one `blank` cell each.
+/// The player's team and the AI teams in order of points, one `blank` cell each. The original
+/// doesn't mark the player's.
 pub fn standings(team: &Team, season: &Season, data: &NativeData, blank: &Widget) -> Vec<Cell> {
-    let mut standings: Vec<_> = std::iter::once((team, season.points, true))
+    let mut standings: Vec<_> = std::iter::once((team, season.points))
         .chain(
             data.opponents
                 .iter()
                 .zip(&season.opponents)
-                .map(|(team, &points)| (team, points, false)),
+                .map(|(team, &points)| (team, points)),
         )
         .collect();
     standings.sort_by_key(|a| std::cmp::Reverse(a.1));
     standings
         .into_iter()
         .enumerate()
-        .map(|(rank, (team, points, player))| {
+        .map(|(rank, (team, points))| {
             let mut cell = blank.clone();
             for (name, value) in [
                 ("league team name", team.name()),
@@ -89,7 +93,6 @@ pub fn standings(team: &Team, season: &Season, data: &NativeData, blank: &Widget
             patch_image(&mut cell, "league team logo", &team.logo());
             Cell {
                 key: format!("standings:{rank}"),
-                selected: player,
                 template: Some(Arc::new(cell)),
                 ..default()
             }
@@ -195,12 +198,10 @@ pub fn bind(
         && let Some(data) = data
     {
         let blank = assets.widget("teamhq/league_cell.gib").ok();
-        let mut rows = blank.map_or(vec![], |blank| standings(team, &season, data, &blank));
-        // The original doesn't mark the player's row.
-        for row in &mut rows {
-            row.selected = false;
-        }
-        ui.cells.insert("league grid".into(), rows);
+        ui.cells.insert(
+            "league grid".into(),
+            blank.map_or(vec![], |blank| standings(team, &season, data, &blank)),
+        );
     }
     if hq.tab == 2
         && let Some(data) = data

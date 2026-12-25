@@ -29,9 +29,9 @@ struct Scores {
     opponents: Vec<u32>,
 }
 
-/// The component the player lost in the first match.
+/// What the forfeited event is worth, because it leaves no results window to read.
 #[derive(Resource)]
-struct Lost(usize);
+struct Forfeited(super::run::EventRun);
 
 #[derive(Resource)]
 struct Baseline {
@@ -172,6 +172,11 @@ fn shown(world: &World, name: &str) -> String {
     });
     text
 }
+/// The run as a crash would leave it.
+fn saved(world: &World) -> super::run::EventRun {
+    let root = &world.resource::<Headquarters>().root;
+    super::store::load(root, 0).unwrap().expect("a saved event")
+}
 /// The Event Size option as the player sets it: from the current page, through the Options window.
 fn set_event_size(size: usize) -> Vec<Step> {
     let mut steps = vec![];
@@ -190,13 +195,12 @@ fn set_event_size(size: usize) -> Vec<Step> {
 /// The AI scores in Teams.txt must be exactly what the finished events earned the AI teams, the
 /// whole bracket must be scored, and the rank must follow the League tab's rule.
 fn expect_scores(world: &mut World) {
-    let run = world
-        .resource::<Event>()
-        .finished
-        .as_ref()
-        .unwrap()
-        .run
-        .clone();
+    let done = world.resource::<Event>().finished.as_ref().unwrap();
+    let run = done.run.clone();
+    assert_eq!(shown(world, "team points"), run.tally.points.to_string());
+    expect_settled(world, run);
+}
+fn expect_settled(world: &mut World, run: super::run::EventRun) {
     let full: u32 = (0..run.total_rounds)
         .map(|r| (super::run::FIELD / run.bots.pow(r as u32 + 1)) as u32)
         .sum::<u32>()
@@ -205,7 +209,6 @@ fn expect_scores(world: &mut World) {
     let won = run.rounds_won() as u32 * round_points(run.total_rounds);
     assert_eq!(earned.values().sum::<u32>() + won, full);
     assert!(run.tally.points >= won);
-    assert_eq!(shown(world, "team points"), run.tally.points.to_string());
     assert_eq!(run.rounds.len(), run.total_rounds);
     let ids = world
         .resource::<crate::team_hq::data::NativeData>()
@@ -347,6 +350,46 @@ fn repairs(world: &World) -> Vec<(String, String)> {
         .collect()
 }
 
+fn picked_row(world: &World) -> Option<usize> {
+    let cells = &world.resource::<legacy_ui::State>().cells["repairs list"];
+    cells.chunks(2).position(|row| row[0].selected)
+}
+
+/// Pauses the running match and ends it there: the opponent wins it, whatever the score.
+fn end_match(shot: &'static str) -> Vec<Step> {
+    let mut steps = vec![];
+    steps.extend(click("play button"));
+    steps.push(until("the match scene", |w| page(w) == Page::Match));
+    steps.push(act(|w| {
+        let mut s = w.resource_mut::<Session>();
+        if matches!(s.phase, Phase::Introduction(_)) {
+            s.begin_countdown();
+        }
+    }));
+    steps.push(until("play to begin", |w| {
+        w.resource::<Session>().phase == Phase::Playing
+    }));
+    steps.push(Step::Wait(20));
+    steps.push(act(|w| {
+        w.resource_mut::<Session>().score[0] = 2000.;
+        w.resource_mut::<Navigation>().page = Page::Pause;
+    }));
+    steps.extend(click("end match button"));
+    steps.push(on_page(Page::Results));
+    steps.extend(look(shot));
+    steps.push(act(|w| {
+        let s = w.resource::<Session>();
+        assert_eq!(s.winners, [false, true, false, false]);
+        assert!(s.score[0] >= 2000.);
+    }));
+    steps.extend(click("continue button"));
+    steps.push(on_page(Page::Event));
+    steps.push(until("the results window", |w| {
+        w.resource::<Event>().finished.is_some()
+    }));
+    steps
+}
+
 fn script() -> Vec<Step> {
     let mut s = vec![];
     s.push(act(|w| {
@@ -409,7 +452,7 @@ fn script() -> Vec<Step> {
         assert_eq!(run.stage, Stage::Round { round: 1 });
         assert_eq!(run.tally.wins, 1);
         assert_eq!(run.tally.kills, 1);
-        assert!(!run.in_match);
+        assert_eq!(saved(w).stage, Stage::Round { round: 0 });
     }));
     s.extend(click("continue button"));
     s.push(on_page(Page::Event));
@@ -420,39 +463,23 @@ fn script() -> Vec<Step> {
         let rows = repairs(w);
         assert_eq!(rows.len(), 3, "{rows:?}");
         assert_eq!(rows[0].1, "20:00", "the knocked-off wheel comes first");
-        assert_eq!(rows[1], ("Chassis".into(), "5:00".into()));
+        assert_eq!(rows[1], ("Chassis".into(), "05:00".into()));
         assert_eq!(rows[2].1, "10:00");
-        let ui = w.resource::<legacy_ui::State>();
-        assert!(ui.disabled.contains("repair button"));
+        assert_eq!(picked_row(w), Some(0));
     }));
     s.extend(click("Help button"));
     s.extend(look("5c-repairs-help"));
     s.push(act(|w| assert!(w.resource::<Event>().help)));
     s.extend(click("close button"));
 
-    // Leaving for the main menu and coming back does not give the clock back.
-    s.push(act(|w| {
-        let lost = *run_of(w)
-            .wear
-            .parts
-            .iter()
-            .find(|(_, part)| part.destroyed())
-            .unwrap()
-            .0;
-        w.insert_resource(Lost(lost));
-    }));
-    s.push(Step::Run(Arc::new(|w| {
-        let name = format!("repair:{}", w.resource::<Lost>().0);
-        press(w, &name).expect("the lost wheel is listed");
-    })));
-    s.push(Step::Run(Arc::new(release)));
-    s.push(Step::Wait(14));
-    s.extend(look("5d-repair-selected"));
+    // Nothing is written until the player leaves the bench. Coming back does not give the clock
+    // back.
     s.extend(click("repair button"));
     s.extend(look("5e-wheel-repaired"));
     s.push(act(|w| {
         assert_eq!(shown(w, "repair time"), "10:00");
-        assert_eq!(repairs(w).len(), 2);
+        assert_eq!((repairs(w).len(), picked_row(w)), (2, Some(0)));
+        assert_eq!(saved(w).stage, Stage::Round { round: 0 });
     }));
     s.extend(click("MainMenu button"));
     s.push(on_page(Page::Main));
@@ -463,33 +490,31 @@ fn script() -> Vec<Step> {
     s.extend(click("event:0"));
     s.push(on_page(Page::Event));
     s.push(Step::Wait(8));
-    s.extend(click("repair:0"));
+    s.push(act(|w| {
+        assert_eq!(shown(w, "repair time"), "10:00");
+        assert_eq!(repairs(w)[0].0, "Chassis");
+    }));
     s.extend(click("repair button"));
     s.extend(look("5f-chassis-repaired"));
     s.push(act(|w| {
-        assert_eq!(shown(w, "repair time"), "5:00");
+        assert_eq!(shown(w, "repair time"), "05:00");
         let rows = repairs(w);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].1, "10:00");
     }));
-    s.push(Step::Run(Arc::new(|w| {
-        let last = *run_of(w).wear.parts.keys().next().unwrap();
-        press(w, &format!("repair:{last}")).expect("the worn wheel is listed");
-    })));
-    s.push(Step::Run(Arc::new(release)));
-    s.push(Step::Wait(14));
     s.extend(click("repair button"));
     s.extend(look("5g-not-enough-time"));
     s.push(act(|w| {
-        assert!(w.resource::<Event>().message.is_some());
+        assert_eq!(w.resource::<Event>().message, None);
         assert_eq!(run_of(w).bench, Some(300));
+        assert_eq!(repairs(w).len(), 1);
     }));
-    s.extend(click("ok button"));
     s.extend(click("finished button"));
     s.extend(look("6-bracket-round-2"));
     s.push(act(|w| {
         let run = run_of(w);
-        assert_eq!(run.heading(), "ROUND 2");
+        assert_eq!(run.heading(), "Round 2");
+        assert_eq!(saved(w), run);
         assert_eq!(run.rounds[0].winners.iter().flatten().count(), 8);
         assert!(
             run.rounds[1]
@@ -555,30 +580,22 @@ fn script() -> Vec<Step> {
         assert_eq!(run_of(w).wear.parts.len(), 1);
     }));
 
-    s.extend(click("forfeit button"));
-    s.extend(look("10-forfeit-confirm"));
-    s.extend(click("yes button"));
-    s.push(until("the results window", |w| {
-        w.resource::<Event>().finished.is_some()
-    }));
-    s.extend(look("11-event-results"));
     s.push(act(|w| {
-        expect_showcase(w, true, 1);
-        expect_scores(w);
-        let done = w.resource::<Event>().finished.as_ref().unwrap();
-        assert_eq!(done.run.stage, Stage::Eliminated { round: 1 });
-        assert_eq!(done.team, "The Rookies");
-        assert!(
-            done.prize.text.contains("won the first round"),
-            "{}",
-            done.prize.text
-        );
-        let ui = w.resource::<legacy_ui::State>();
-        assert_eq!(ui.values["prize description"], done.prize.text);
-        assert_eq!(shown(w, "rounds won"), "1/4");
-        let best = done.run.tally.best_match;
-        assert_eq!(done.run.tally.points, 40 + best / 200);
-        let fastest = done.run.tally.fastest_win.unwrap();
+        let mut run = run_of(w);
+        run.forfeit();
+        w.insert_resource(Forfeited(run));
+    }));
+    s.extend(click("forfeit button"));
+    s.push(on_page(Page::TeamHQ));
+    s.extend(look("12-events-after-forfeit"));
+    s.push(act(|w| {
+        expect_showcase(w, false, 0);
+        assert!(w.resource::<Event>().finished.is_none());
+        let run = w.remove_resource::<Forfeited>().unwrap().0;
+        let best = run.tally.best_match;
+        assert_eq!(run.tally.points, 40 + best / 200);
+        let fastest = run.tally.fastest_win.unwrap();
+        expect_settled(w, run);
         let s = season(w);
         assert_eq!(
             (s.total_events, s.wins, s.losses, s.events_won, s.kills),
@@ -593,12 +610,6 @@ fn script() -> Vec<Step> {
         assert_eq!(teams(w).records[0].robot_in_event(), None);
         let root = &w.resource::<Headquarters>().root;
         assert!(!root.join("Teams/Team0/Event.txt").exists());
-    }));
-    s.extend(click("continue button"));
-    s.push(on_page(Page::TeamHQ));
-    s.extend(look("12-events-after-forfeit"));
-    s.push(act(|w| {
-        expect_showcase(w, false, 0);
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["events remaining"], "Events Remaining: 8");
         assert_eq!(
@@ -727,8 +738,7 @@ fn script() -> Vec<Step> {
     s.extend(look("19-match-lost"));
     s.push(act(|w| {
         assert_eq!(w.resource::<Session>().winners, [false, true, false, false]);
-        let done = w.resource::<Event>().finished.as_ref().unwrap();
-        assert_eq!(done.run.stage, Stage::Eliminated { round: 0 });
+        assert_eq!(run_of(w).stage, Stage::Eliminated { round: 0 });
     }));
     s.extend(click("continue button"));
     s.push(on_page(Page::Event));
@@ -771,30 +781,8 @@ fn script() -> Vec<Step> {
         assert_eq!((run.tally.wins, run.tally.kills), (1, 1));
         assert_eq!(run.tally.points, 40 + run.tally.best_match / 200);
     }));
-    s.extend(click("play button"));
-    s.push(until("the match scene", |w| page(w) == Page::Match));
-    s.push(act(|w| {
-        let mut s = w.resource_mut::<Session>();
-        if matches!(s.phase, Phase::Introduction(_)) {
-            s.begin_countdown();
-        }
-    }));
-    s.push(until("play to begin", |w| {
-        w.resource::<Session>().phase == Phase::Playing
-    }));
-    s.push(Step::Wait(20));
-    s.push(act(|w| {
-        let s = w.resource::<Session>();
-        assert_eq!(s.mode, arena_core::match_rules::Mode::KingOfHill);
-        assert_eq!(s.robots.len(), 2);
-        w.resource_mut::<Navigation>().page = Page::Pause;
-    }));
-    s.extend(click("end match button"));
-    s.push(on_page(Page::Event));
-    s.push(until("the results window", |w| {
-        w.resource::<Event>().finished.is_some()
-    }));
-    s.extend(look("21-end-match-forfeits-the-round"));
+    s.extend(end_match("20e-end-match"));
+    s.extend(look("21-end-match-event-results"));
     s.push(act(|w| {
         expect_scores(w);
         let done = w.resource::<Event>().finished.as_ref().unwrap();
@@ -802,6 +790,8 @@ fn script() -> Vec<Step> {
         assert_eq!(done.run.ai_points().values().sum::<u32>(), 14 * 40);
         assert_eq!((done.run.tally.wins, done.run.tally.losses), (1, 1));
         assert_eq!(shown(w, "rounds won"), "1/4");
+        // The match points count: ten team points for each of the two rounds after it.
+        assert!(done.run.tally.points >= 40 + 20);
         assert!(
             done.prize.text.contains("first round"),
             "{}",
@@ -851,16 +841,16 @@ fn script() -> Vec<Step> {
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["events remaining"], "Events Remaining: 4");
     }));
-    s.extend(two_season_ends());
+    s.extend(season_ends());
     s.push(act(|w| {
-        info!("PASS: competition events from the Events tab through bracket, matches, resume, forfeit, prizes, two season ends and Teams.txt");
+        info!("PASS: competition events from the Events tab through bracket, matches, resume, forfeit, End Match, prizes, three season ends and Teams.txt");
         w.write_message(AppExit::Success);
     }));
     s
 }
 
-/// Forfeits the next open event of the season up to its results window.
-fn forfeit_next_event() -> Vec<Step> {
+/// Enters the next open event of the season.
+fn enter_next_event() -> Vec<Step> {
     let mut s = click("events button").to_vec();
     s.push(act(|w| {
         let season = season(w);
@@ -872,24 +862,18 @@ fn forfeit_next_event() -> Vec<Step> {
             .expect("an open event");
         press(w, &format!("event:{open}")).expect("the event's cell");
     }));
-    s.push(act(|w| {
-        let window = w.query::<(Entity, &Window)>().single(w).unwrap().0;
-        w.write_message(MouseButtonInput {
-            button: MouseButton::Left,
-            state: ButtonState::Released,
-            window,
-        });
-    }));
+    s.push(Step::Run(Arc::new(release)));
     s.push(Step::Wait(14));
     s.extend(click("robot:0"));
     s.extend(click("enter event button"));
     s.push(on_page(Page::Event));
     s.push(Step::Wait(8));
+    s
+}
+fn forfeit_next_event() -> Vec<Step> {
+    let mut s = enter_next_event();
     s.extend(click("forfeit button"));
-    s.extend(click("yes button"));
-    s.push(until("the results window", |w| {
-        w.resource::<Event>().finished.is_some()
-    }));
+    s.push(on_page(Page::TeamHQ));
     s.push(Step::Wait(8));
     s
 }
@@ -908,17 +892,13 @@ fn set_scores(points: u32, opponents: impl Fn(u32) -> u32 + Send + Sync + 'stati
         std::fs::write(root.join("Teams/Teams.txt"), db.encode()).unwrap();
     }));
     s.push(Step::Wait(8));
-    s.extend(open_team_hq());
-    s.push(on_page(Page::TeamHQ));
-    s
-}
-fn open_team_hq() -> Vec<Step> {
-    let mut s = vec![act(|w| {
+    s.push(act(|w| {
         w.resource_mut::<Navigation>().page = Page::TeamSelect
-    })];
+    }));
     s.push(Step::Wait(8));
     s.extend(click("team:0"));
     s.extend(click("continue button"));
+    s.push(on_page(Page::TeamHQ));
     s
 }
 fn grid_names(world: &World) -> Vec<(String, String, String, bool)> {
@@ -946,18 +926,16 @@ fn grid_names(world: &World) -> Vec<(String, String, String, bool)> {
         .collect()
 }
 
-/// Ends the first season in sixteenth place, after leaving and reopening Team HQ on the way, and
-/// the second one in first place.
-fn two_season_ends() -> Vec<Step> {
+/// Ends the first season in sixteenth place, the second one in first place, and the third one in
+/// first place with a forfeit.
+fn season_ends() -> Vec<Step> {
     let mut s = vec![];
     for _ in 0..3 {
         s.extend(forfeit_next_event());
-        s.extend(click("continue button"));
-        s.push(on_page(Page::TeamHQ));
-        s.push(Step::Wait(8));
     }
     s.extend(set_scores(110, |i| 1000 + i));
-    s.extend(forfeit_next_event());
+    s.extend(enter_next_event());
+    s.extend(end_match("24a-last-event-ended"));
     s.push(act(|w| {
         let s = season(w);
         assert_eq!((s.seasons_played, s.completed.len()), (0, 9));
@@ -971,12 +949,17 @@ fn two_season_ends() -> Vec<Step> {
         assert_eq!(rows.len(), 16);
         let last = &rows[15];
         assert_eq!(
-            (last.0.as_str(), last.1.as_str(), last.2.as_str(), last.3),
-            ("16", "The Rookies", "110", true)
+            (last.0.as_str(), last.1.as_str(), &last.2),
+            ("16", "The Rookies", &season(w).points.to_string())
         );
-        assert_eq!(rows.iter().filter(|r| r.3).count(), 1);
+        assert!(rows.iter().all(|row| !row.3));
         let ui = w.resource::<legacy_ui::State>();
-        assert!(ui.values["message"].contains("16th"));
+        // The original's words need the original's executable.
+        let data = w.resource::<crate::team_hq::data::NativeData>();
+        assert_eq!(
+            ui.values["message"].contains("16th"),
+            data.season_messages.is_none()
+        );
     }));
     for _ in 0..12 {
         s.extend(click("Down"));
@@ -990,14 +973,8 @@ fn two_season_ends() -> Vec<Step> {
             w.resource::<legacy_ui::State>().scroll["results grid"],
             limit
         );
-        // The game is closed on the results: the season is still open on disk.
         assert_eq!(season(w).seasons_played, 0);
-        w.insert_resource(Event::default());
     }));
-    s.extend(open_team_hq());
-    s.push(on_page(Page::Event));
-    s.extend(look("26-season-results-reopened"));
-    s.push(act(|w| assert_eq!(grid_names(w).len(), 16)));
     s.extend(click("continue button"));
     s.push(on_page(Page::TeamHQ));
     s.extend(look("27-second-season-schedule"));
@@ -1024,24 +1001,10 @@ fn two_season_ends() -> Vec<Step> {
 
     for _ in 0..8 {
         s.extend(forfeit_next_event());
-        s.extend(click("continue button"));
-        s.push(on_page(Page::TeamHQ));
-        s.push(Step::Wait(8));
     }
     s.extend(set_scores(5000, |i| i * 10));
-    s.extend(forfeit_next_event());
-    s.extend(click("continue button"));
-    s.extend(look("28-season-results-first-place"));
-    s.push(act(|w| {
-        let rows = grid_names(w);
-        assert_eq!((rows[0].0.as_str(), rows[0].3), ("1", true));
-        assert_eq!(
-            (rows[0].1.as_str(), rows[0].2.as_str()),
-            ("The Rookies", "5000")
-        );
-        let ui = w.resource::<legacy_ui::State>();
-        assert!(ui.values["message"].contains("First place"));
-    }));
+    s.extend(enter_next_event());
+    s.extend(end_match("28-last-event-ended"));
     s.extend(click("continue button"));
     s.extend(look("29-golden-sawblade"));
     s.push(act(|w| {
@@ -1073,6 +1036,21 @@ fn two_season_ends() -> Vec<Step> {
     s.push(act(|w| {
         let ui = w.resource::<legacy_ui::State>();
         assert_eq!(ui.values["season"], "Season 3");
+    }));
+
+    for _ in 0..8 {
+        s.extend(forfeit_next_event());
+    }
+    s.extend(set_scores(5000, |i| i * 10));
+    s.extend(forfeit_next_event());
+    s.extend(look("32-last-event-forfeited"));
+    s.push(act(|w| {
+        assert_eq!(page(w), Page::TeamHQ);
+        let s = season(w);
+        assert_eq!((s.seasons_played, s.total_events), (3, 27));
+        assert_eq!(s.prizes.len(), 3, "no sawblade for a forfeited event");
+        let ui = w.resource::<legacy_ui::State>();
+        assert_eq!(ui.values["schedule title"], "Event Schedule - Season 4");
     }));
     s
 }

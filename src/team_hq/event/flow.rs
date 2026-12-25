@@ -12,7 +12,7 @@ use crate::{
     frontend::{Navigation, Page},
     team_hq::{Dialog, Headquarters, data::NativeData, robot_path},
 };
-use arena_core::{match_rules::Mode, robot::RobotDefinition};
+use arena_core::{match_rules::Mode, repair::Repair, robot::RobotDefinition};
 use bevy::prelude::*;
 use ra2_formats::teams::Team;
 use std::path::{Path, PathBuf};
@@ -43,11 +43,11 @@ pub struct Event {
     pub run: Option<EventRun>,
     pub finished: Option<Finished>,
     pub ceremony: Option<Ceremony>,
-    pub forfeiting: bool,
+    /// The run holds something that its file does not. A won round is one until the bench closes.
     pub unsaved: bool,
     pub help: bool,
-    /// The component picked on the repair bench.
-    pub selected: Option<usize>,
+    /// The row picked on the repair bench. It stays when a repair takes its part off the list.
+    pub row: usize,
     pub message: Option<String>,
     pub revision: u64,
     exhibition: Option<Exhibition>,
@@ -61,16 +61,21 @@ impl Event {
             ..Self::default()
         };
     }
-    pub fn end_season(&mut self, team: usize) {
+    pub fn end_season(&mut self, team: usize, ceremony: Ceremony) {
         *self = Self {
             team,
-            ceremony: Some(Ceremony::Standings),
+            ceremony: Some(ceremony),
             revision: self.revision + 1,
             ..Self::default()
         };
     }
     pub fn touch(&mut self) {
         self.revision += 1;
+    }
+    /// The repair in the picked row, or in the last one when the list has become shorter.
+    pub fn picked(&self) -> Option<Repair> {
+        let repairs = self.run.as_ref()?.wear.repairs();
+        repairs.get(self.row).or(repairs.last()).copied()
     }
 }
 
@@ -233,42 +238,40 @@ pub fn open_cell(
     }
 }
 
-/// An unfinished match when the page opens is a loss: it was left or the game was closed.
-/// A match that could not start is not: `failed_to_start` replays it without penalty. A result
-/// that is only in memory, or a finished run whose settlement failed, is saved or settled again.
-pub fn arrive(
-    hq: &mut Headquarters,
-    data: &NativeData,
-    event: &mut Event,
-    failed_to_start: bool,
-) -> Result<(), String> {
-    if event.finished.is_some() {
-        return Ok(());
-    }
-    let unsaved = event.unsaved;
-    let Some(run) = event.run.as_mut() else {
-        return Ok(());
-    };
-    if run.in_match && !unsaved {
-        if failed_to_start {
-            run.in_match = false;
-        } else {
-            run.abandon_match();
-        }
-    } else if !run.finished() && !unsaved {
+/// Settles a run whose last match is played, after the match results or when an earlier settlement
+/// failed.
+pub fn arrive(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Result<(), String> {
+    if !event.run.as_ref().is_some_and(|run| run.finished()) {
         return Ok(());
     }
     event.touch();
     save_or_settle(hq, data, event)
 }
 
-/// Leaving for Team HQ must not strand a result that exists only in memory.
+/// Leaving the page must not strand a result that exists only in memory. An open bench is saved
+/// with its clock, so it opens again where it was (original 0x4d71a0).
 pub fn leave(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Result<(), String> {
     if event.unsaved || event.run.as_ref().is_some_and(|run| run.finished()) {
         save_or_settle(hq, data, event)
     } else {
         Ok(())
     }
+}
+
+/// Closing the program during an event match loses it, like End Match, and the loss is settled
+/// before the program is gone. A game that is killed never comes here and replays the round.
+pub fn quit(
+    hq: &mut Headquarters,
+    data: &NativeData,
+    event: &mut Event,
+    session: &mut Session,
+) -> Result<(), String> {
+    let playing = event.run.as_ref().is_some_and(|run| run.in_match);
+    if playing && session.after_match == Page::Event {
+        session.concede();
+        capture(event, session);
+    }
+    leave(hq, data, event)
 }
 
 /// The applied result reaches the sidecar before Teams.txt is written, so a failed settlement is
@@ -310,7 +313,6 @@ pub fn save_or_settle(
         run,
     });
     event.run = None;
-    event.forfeiting = false;
     event.unsaved = false;
     event.touch();
     Ok(())
@@ -378,10 +380,6 @@ pub fn play(
     let run = event.run.as_mut().ok_or("No event is in progress")?;
     run.begin_match()?;
     let wear = run.wear.clone();
-    if let Err(error) = store::save(&hq.root, team, run) {
-        run.in_match = false;
-        return Err(error);
-    }
     event.exhibition.get_or_insert(saved);
     session.network = false;
     session.authority = true;
@@ -403,17 +401,18 @@ pub fn play(
     Ok(())
 }
 
-/// Reads who won from the finished match so the bracket advances even if the player leaves the results.
-pub fn finish_match(session: &Session) -> MatchResult {
-    let Phase::Finished(winner) = session.phase else {
-        return MatchResult::Lost {
-            points: 0,
-            kills: 0,
-            winner: None,
-        };
+/// Reads who won from the finished match so the bracket advances even if the player leaves the
+/// results. Nothing is written yet. Until the player leaves the match results, or closes the bench after a
+/// win, a killed game goes back to the start of the round.
+pub fn capture(event: &mut Event, session: &Session) {
+    let (Some(run), Phase::Finished(winner)) = (
+        event.run.as_mut().filter(|run| run.in_match),
+        &session.phase,
+    ) else {
+        return;
     };
     let points = session.score[0].max(0.) as u32;
-    match winner {
+    run.finish_match(match *winner {
         None => MatchResult::Draw,
         Some(0) => MatchResult::Won {
             points,
@@ -427,36 +426,24 @@ pub fn finish_match(session: &Session) -> MatchResult {
             kills: 0,
             winner: Some(slot - 1),
         },
-    }
-}
-
-pub fn capture(
-    hq: &mut Headquarters,
-    data: &NativeData,
-    event: &mut Event,
-    session: &Session,
-) -> Result<(), String> {
-    let Some(run) = event.run.as_mut().filter(|run| run.in_match) else {
-        return Ok(());
-    };
-    run.finish_match(finish_match(session));
+    });
     // A drawn round is replayed as if it never happened, so only a won one leaves its damage.
     if run.bench.is_some()
         && let Some(robot) = session.robots.iter().find(|robot| robot.id == 1)
     {
         run.wear = robot.worn();
     }
+    event.row = 0;
+    event.unsaved = true;
     event.touch();
-    save_or_settle(hq, data, event)
 }
 
-/// The result reaches the sidecar at once, so leaving the game never gives time back.
-pub fn repair(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Result<(), String> {
-    let component = event.selected.ok_or("Select a part to repair")?;
-    let run = event.run.as_mut().ok_or("No event is in progress")?;
-    run.repair(component)?;
-    event.selected = None;
-    save_or_settle(hq, data, event)
+pub fn repair(event: &mut Event) {
+    let picked = event.picked();
+    if let (Some(repair), Some(run)) = (picked, event.run.as_mut()) {
+        run.repair(repair.component);
+        event.unsaved = true;
+    }
 }
 
 pub fn finish_repairs(
@@ -464,7 +451,6 @@ pub fn finish_repairs(
     data: &NativeData,
     event: &mut Event,
 ) -> Result<(), String> {
-    event.selected = None;
     event.run.as_mut().ok_or("No event is in progress")?.bench = None;
     save_or_settle(hq, data, event)
 }
@@ -574,6 +560,7 @@ pub(crate) mod tests {
             opponents: (0..15).map(|_| Team::empty()).collect(),
             opponent_ids: (0..15).collect(),
             events: EventCatalogue::new(events(count, 2, 4), &events(count, 4, 2)),
+            season_messages: None,
         }
     }
     pub fn enter_event(hq: &mut Headquarters, id: usize) -> Event {
@@ -604,7 +591,6 @@ pub(crate) mod tests {
     ) -> Result<(), String> {
         let run = event.run.as_mut().unwrap();
         run.begin_match().unwrap();
-        store::save(&hq.root, 0, run).unwrap();
         run.finish_match(win());
         save_or_settle(hq, data, event)
     }
@@ -635,7 +621,7 @@ pub(crate) mod tests {
         let run = hq.active_event(0).expect("the finished run is still saved");
         let mut reopened = Event::default();
         reopened.show(0, run);
-        arrive(&mut hq, &data, &mut reopened, false).unwrap();
+        arrive(&mut hq, &data, &mut reopened).unwrap();
         let done = reopened.finished.as_ref().unwrap();
         assert_eq!(done.run.stage, Stage::Won);
         let season = sandbox.season();
@@ -662,10 +648,9 @@ pub(crate) mod tests {
         })
         .into()
     }
-    fn fight(event: &mut Event, hq: &Headquarters, winner: Option<usize>, left: &[f32]) -> Session {
-        let run = event.run.as_mut().unwrap();
-        run.begin_match().unwrap();
-        store::save(&hq.root, 0, run).unwrap();
+    /// Plays a match to its results window.
+    fn fight(event: &mut Event, winner: Option<usize>, left: &[f32]) {
+        event.run.as_mut().unwrap().begin_match().unwrap();
         let mut robot =
             crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, Default::default());
         robot.damage.health.parts = left
@@ -676,64 +661,153 @@ pub(crate) mod tests {
                 part
             })
             .collect();
-        Session {
+        let session = Session {
             phase: Phase::Finished(winner),
             robots: vec![robot],
+            ..default()
+        };
+        capture(event, &session);
+    }
+    /// The event as the next start of the game finds it after a crash.
+    fn killed(hq: &mut Headquarters, data: &NativeData) -> Event {
+        let mut event = Event::default();
+        event.show(0, hq.active_event(0).unwrap());
+        arrive(hq, data, &mut event).unwrap();
+        event
+    }
+
+    #[test]
+    fn a_won_round_and_its_repairs_are_saved_when_the_bench_closes() {
+        let sandbox = Sandbox::new("repairs");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        let start = event.run.clone();
+        let file = || std::fs::read(store::path(&sandbox.0, 0)).unwrap();
+        let entered = file();
+
+        fight(&mut event, Some(0), &[0.5, 0., 1., 0.25]);
+        arrive(&mut hq, &data, &mut event).unwrap();
+        let run = event.run.as_ref().unwrap();
+        assert_eq!(run.bench, Some(1800));
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (1, 0.), (3, 0.25)]));
+        assert_eq!(event.picked().unwrap().component, 1);
+        repair(&mut event);
+        assert_eq!(file(), entered);
+        assert_eq!(killed(&mut hq, &data).run, start);
+
+        // Main Menu saves the open bench with its clock.
+        leave(&mut hq, &data, &mut event).unwrap();
+        let mut event = killed(&mut hq, &data);
+        assert_eq!(event.run.as_ref().unwrap().bench, Some(600));
+        event.row = 1;
+        assert_eq!(event.picked().unwrap().component, 3);
+        repair(&mut event);
+        assert_eq!(event.run.as_ref().unwrap().bench, Some(600));
+
+        finish_repairs(&mut hq, &data, &mut event).unwrap();
+        let mut event = killed(&mut hq, &data);
+        let run = event.run.as_ref().unwrap();
+        assert_eq!((run.stage, run.bench), (Stage::Round { round: 1 }, None));
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
+
+        // A drawn round is replayed with the damage the robot entered it with.
+        fight(&mut event, None, &[0.1, 0., 0., 0.]);
+        arrive(&mut hq, &data, &mut event).unwrap();
+        let run = event.run.as_ref().unwrap();
+        assert_eq!((run.stage, run.bench), (Stage::Round { round: 1 }, None));
+        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
+    }
+
+    #[test]
+    fn a_game_killed_in_a_match_or_on_its_results_replays_the_round() {
+        let sandbox = Sandbox::new("killed");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        let start = event.run.clone();
+        event.run.as_mut().unwrap().begin_match().unwrap();
+        assert_eq!(killed(&mut hq, &data).run, start);
+        fight(&mut event, Some(1), &[0.]);
+        assert_eq!(killed(&mut hq, &data).run, start);
+        assert_eq!(sandbox.season().total_events, 0);
+    }
+
+    /// A match the player leads by far. The third slot has the most points of the opponents that
+    /// are still in it.
+    fn leading() -> Session {
+        let robot =
+            |id| crate::gameplay::RobotInstance::new(id, Entity::PLACEHOLDER, Default::default());
+        Session {
+            mode: Mode::BattleRoyal,
+            phase: Phase::Playing,
+            robots: (1..=4).map(robot).collect(),
+            score: [2000., 70., 110., 300.],
+            eliminated: [false, false, false, true],
+            after_match: Page::Event,
             ..default()
         }
     }
 
     #[test]
-    fn damage_and_the_repair_clock_survive_leaving_the_game_at_every_step() {
-        let sandbox = Sandbox::new("repairs");
+    fn quitting_during_a_match_loses_it_and_settles_the_event_before_the_program_closes() {
+        let sandbox = Sandbox::new("quit");
         let data = data(9);
         let mut hq = sandbox.hq(9);
         let mut event = enter_event(&mut hq, 0);
-        let restart = |hq: &mut Headquarters| {
-            let mut event = Event::default();
-            event.show(0, hq.active_event(0).unwrap());
-            arrive(hq, &data, &mut event, false).unwrap();
-            event
-        };
+        play_round(&mut hq, &data, &mut event).unwrap();
+        let run = event.run.as_mut().unwrap();
+        run.begin_match().unwrap();
+        let opponents = run.opponents();
+        let mut session = leading();
+        quit(&mut hq, &data, &mut event, &mut session).unwrap();
+        assert_eq!(session.winners, [false, false, true, false]);
 
-        let session = fight(&mut event, &hq, Some(0), &[0.5, 0., 1., 0.25]);
-        capture(&mut hq, &data, &mut event, &session).unwrap();
-        let mut event = restart(&mut hq);
-        let run = event.run.as_ref().unwrap();
-        assert_eq!(run.bench, Some(1800));
-        assert_eq!(run.wear.parts, direct([(0, 0.5), (1, 0.), (3, 0.25)]));
+        let season = sandbox.season();
+        assert_eq!((season.total_events, season.wins, season.losses), (1, 1, 1));
+        assert_eq!(season.completed, [0]);
+        // The match points count: 2000 are ten team points for each of the two rounds left.
+        assert_eq!((season.points, season.highest_score), (40 + 20, 2000));
+        let run = &event.finished.as_ref().unwrap().run;
+        let winner = run.rounds[1].winners[0].unwrap();
+        assert!(opponents.contains(&winner));
+        assert!(!store::path(&sandbox.0, 0).exists());
+    }
 
-        event.selected = Some(1);
-        repair(&mut hq, &data, &mut event).unwrap();
-        assert_eq!(event.selected, None);
-        let mut event = restart(&mut hq);
-        assert_eq!(event.run.as_ref().unwrap().bench, Some(600));
+    #[test]
+    fn quitting_on_the_bench_keeps_the_won_round() {
+        let sandbox = Sandbox::new("quit-bench");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        fight(&mut event, Some(0), &[0.5]);
+        quit(&mut hq, &data, &mut event, &mut leading()).unwrap();
+        assert_eq!(sandbox.saved_run().bench, Some(1800));
+        assert_eq!(sandbox.saved_run().tally.wins, 1);
+    }
 
-        event.selected = Some(3);
-        assert!(repair(&mut hq, &data, &mut event).is_err());
-        finish_repairs(&mut hq, &data, &mut event).unwrap();
-        let mut event = restart(&mut hq);
-        let run = event.run.as_ref().unwrap();
-        assert_eq!((run.bench, run.in_match), (None, false));
-        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
-
-        // A drawn round is replayed with the damage the robot entered it with.
-        let session = fight(&mut event, &hq, None, &[0.1, 0., 0., 0.]);
-        capture(&mut hq, &data, &mut event, &session).unwrap();
-        let mut event = restart(&mut hq);
-        let run = event.run.as_ref().unwrap();
-        assert_eq!((run.stage, run.bench), (Stage::Round { round: 1 }, None));
-        assert_eq!(run.wear.parts, direct([(0, 0.5), (3, 0.25)]));
-
-        let session = fight(&mut event, &hq, Some(0), &[0.25, 1., 0., 0.75]);
-        capture(&mut hq, &data, &mut event, &session).unwrap();
-        for part in [2, 3] {
-            event.selected = Some(part);
-            repair(&mut hq, &data, &mut event).unwrap();
+    #[test]
+    fn the_bench_opens_on_its_first_row_and_repairs_leave_the_row_picked() {
+        let sandbox = Sandbox::new("rows");
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        event.row = 2;
+        fight(&mut event, Some(0), &[0.9, 0.9, 0.9, 0.9, 0.1]);
+        let picked = |event: &Event| event.picked().map(|repair| repair.component);
+        assert_eq!(picked(&event), Some(0));
+        event.row = 1;
+        for next in [2, 3, 4] {
+            repair(&mut event);
+            assert_eq!(picked(&event), Some(next));
         }
-        let run = restart(&mut hq).run.unwrap();
-        assert_eq!(run.bench, Some(300));
-        assert_eq!(run.wear.parts, direct([(0, 0.25)]));
+        // The last row takes 18 of the 24 minutes left, and the row above it becomes the last.
+        repair(&mut event);
+        assert_eq!(picked(&event), Some(0));
+        repair(&mut event);
+        assert_eq!(picked(&event), None);
+        assert_eq!(event.run.as_ref().unwrap().bench, Some(240));
+        repair(&mut event);
+        assert_eq!(event.message, None);
     }
 
     #[test]
@@ -816,42 +890,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_round_won_while_the_sidecar_cannot_be_saved_is_kept_and_never_scored_as_abandoned() {
+    fn a_won_round_that_cannot_be_saved_is_kept_and_never_scored_as_lost() {
         let sandbox = Sandbox::new("sidecar");
         let data = data(9);
         let mut hq = sandbox.hq(9);
         let mut event = enter_event(&mut hq, 0);
-        let run = event.run.as_mut().unwrap();
-        run.begin_match().unwrap();
-        store::save(&sandbox.0, 0, run).unwrap();
+        fight(&mut event, Some(0), &[1.]);
         sandbox.block("Teams/Team0/Event.tmp");
-        run.finish_match(win());
-        assert!(save_or_settle(&mut hq, &data, &mut event).is_err());
+        assert!(finish_repairs(&mut hq, &data, &mut event).is_err());
         assert!(event.unsaved);
 
         assert!(leave(&mut hq, &data, &mut event).is_err());
         let mut nav = nav();
         open_cell(&mut hq, &data, 0, &mut event, &mut nav).unwrap();
         assert_eq!(nav.page, Page::Event);
-        assert!(arrive(&mut hq, &data, &mut event, false).is_err());
-        let run = event.run.as_ref().unwrap();
-        assert_eq!(
-            (run.stage, run.tally.wins, run.tally.losses),
-            (Stage::Round { round: 1 }, 1, 0)
-        );
-
+        arrive(&mut hq, &data, &mut event).unwrap();
         sandbox.unblock("Teams/Team0/Event.tmp");
         leave(&mut hq, &data, &mut event).unwrap();
         assert!(!event.unsaved);
-        let mut restarted = Event::default();
-        restarted.show(0, hq.active_event(0).unwrap());
-        arrive(&mut hq, &data, &mut restarted, false).unwrap();
-        let run = restarted.run.as_ref().unwrap();
+        let run = killed(&mut hq, &data).run.unwrap();
         assert_eq!(
             (run.stage, run.tally.wins, run.tally.losses),
             (Stage::Round { round: 1 }, 1, 0)
         );
-        assert!(!run.in_match);
     }
 
     #[test]

@@ -28,12 +28,7 @@ fn call(
     if nav.page == Page::TeamHQ {
         *called = None;
     }
-    // A match that was left still has to be scored as a loss.
-    let Some(run) = event
-        .run
-        .as_ref()
-        .filter(|run| nav.page == Page::Event && !run.in_match)
-    else {
+    let Some(run) = event.run.as_ref().filter(|_| nav.page == Page::Event) else {
         return;
     };
     if called.replace(run.rounds_won()) == Some(run.rounds_won()) {
@@ -124,15 +119,11 @@ mod tests {
     fn a_two_round_event_goes_straight_to_the_final() {
         let sandbox = Sandbox::new("round-calls-four");
         let mut hq = sandbox.hq(9);
-        let mut event = enter_sized(&mut hq, 3, 4, 2);
+        let event = enter_sized(&mut hq, 3, 4, 2);
         let mut open = bracket(true);
         assert_eq!(
             open(Page::Event, &event),
             ["Event_Round1", "Event_HeadToFinal"]
         );
-        // The game was closed during the match, which is scored before anything is said.
-        open(Page::TeamHQ, &event);
-        event.run.as_mut().unwrap().in_match = true;
-        assert!(open(Page::Event, &event).is_empty());
     }
 }
