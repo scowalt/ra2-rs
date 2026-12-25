@@ -12,6 +12,10 @@ still differs from the original in places. Those are faults to correct there, no
 
 The settings file stores the ids in `plugins`. An id that a build does not know is kept and ignored.
 
+**Automatic Gamepad** applies to your own controls, even as a guest. For example, if you wired
+Fire to the right trigger, the trigger still fires. The plugin skips it when assigning keys.
+Switching the plugin off leaves Wiring and the saved robot unchanged.
+
 ## What there is
 
 | Plugin id | What it adds | The original |
@@ -19,6 +23,7 @@ The settings file stores the ids in `plugins`. An id that a build does not know 
 | `commentary` | The announcer remarks on hits, traps, flips, stalls and knockouts. | The announcer is silent between "Begin" and "End". |
 | `round-calls` | The announcer opens each round when the bracket appears. | The bracket is silent. |
 | `cut-fades` | Introductions dip to black at camera cuts and where the match camera takes over. | Hard cuts. Only the opening fades from black. |
+| `auto-gamepad` | The left stick drives. Free pad inputs press the robot's other keys. If a saved pad is missing, any connected pad can take its place. | Wiring assigns each input to a key or to a particular control on a particular joystick. A missing joystick gives no input. |
 | `repair-all` | A Repair All button on the repair bench. | Repair Item and Finished. |
 | `turning-prize` | The prize turns in the event results window. | It stands still. |
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
@@ -47,6 +52,7 @@ default:
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
 | `editor::Editor::zone_wiring`, whether a click in Wiring reaches a SmartZone | it doesn't | `player-zones` |
+| `gamepad::Pads`, extra key and missing-device levels for this frame | no extra input | `auto-gamepad` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
 
 ## Adding one
@@ -61,9 +67,13 @@ default:
 5. Add it to the table above, with what the original does.
 
 `tools/event-check.sh` plays competition events in the real game and also checks that the behaviour
-of each plugin except `player-zones` shows up exactly when the plugin is on. Name the plugins in `RA2_PLUGINS`:
+of each event plugin shows up exactly when the plugin is on. Name the plugins in `RA2_PLUGINS`:
 
 ```sh
 tools/event-check.sh logs/event
 RA2_PLUGINS=round-calls,repair-all,turning-prize,league-promotion tools/event-check.sh logs/event-plugins
 ```
+
+To check Automatic Gamepad, set `RA2_GAME_DIR` to a game installation and run
+`cargo test --locked --lib auto_gamepad -- --include-ignored`. The tests feed Bevy pad readings
+to Test Robot, battle controls, the multiplayer host and client prediction.

@@ -69,10 +69,11 @@ impl Preview {
         commands: &mut Commands,
         robot: &RobotDefinition,
         keys: &ButtonInput<KeyCode>,
+        pads: Option<&crate::gamepad::Pads>,
         enabled: bool,
         dt: f32,
     ) {
-        let samples = controls::samples(robot, keys, enabled);
+        let samples = controls::samples(robot, keys, pads, enabled);
         let inputs = self.controls.evaluate(robot, &samples);
         let dt = dt.clamp(0., 0.05);
         for (i, j) in self.rig.joints.iter().enumerate() {
@@ -176,6 +177,7 @@ mod tests {
                     &mut Commands::new(&mut queue, &world),
                     &robot,
                     &keys,
+                    None,
                     true,
                     1. / 120.,
                 );
@@ -216,6 +218,7 @@ mod tests {
                     &mut Commands::new(&mut queue, &world),
                     &robot,
                     &keys,
+                    None,
                     true,
                     1. / 120.,
                 );

@@ -323,6 +323,7 @@ pub(crate) fn controls(
     mut s: ResMut<battle::Session>,
     nav: Res<Navigation>,
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Option<Res<crate::gamepad::Pads>>,
     time: Res<Time<Real>>,
     mut input: ResMut<AuthoritativeInputs>,
 ) {
@@ -350,9 +351,12 @@ pub(crate) fn controls(
             continue;
         };
         if Some(slot) == local {
-            crate::gamepad::demand(doc, r.rig.as_ref());
-            let samples =
-                crate::editor::controls::samples(doc, &keys, nav.page == Page::Match && r.running);
+            let samples = crate::editor::controls::samples(
+                doc,
+                &keys,
+                pads.as_deref(),
+                nav.page == Page::Match && r.running,
+            );
             r.commands = r.controls.evaluate(doc, &samples);
             continue;
         }

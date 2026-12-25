@@ -477,6 +477,7 @@ pub(crate) fn lifecycle(
     catalog: Res<crate::editor::catalog::Catalog>,
     config: Res<crate::config::Config>,
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Option<Res<crate::gamepad::Pads>>,
     mut cameras: Query<(&mut Camera, &mut Transform), With<MatchCamera>>,
     poses: Query<&Transform, (With<RobotBody>, Without<MatchCamera>)>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -630,8 +631,7 @@ pub(crate) fn lifecycle(
         && let Some(robot) = &player.document
     {
         crate::touch::demand(robot, player.rig.as_ref(), player.bodies.first().copied());
-        crate::gamepad::demand(robot, player.rig.as_ref());
-        let input = crate::editor::controls::samples(robot, &keys, true);
+        let input = crate::editor::controls::samples(robot, &keys, pads.as_deref(), true);
         let mut next = player.controls.evaluate(robot, &input);
         for (n, old) in next.iter_mut().zip(&player.commands) {
             n.fire |= old.fire;

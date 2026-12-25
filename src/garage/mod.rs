@@ -168,6 +168,7 @@ fn update(
     mut output: ResMut<legacy_ui::Output>,
     mut ui: ResMut<legacy_ui::State>,
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Option<Res<crate::gamepad::Pads>>,
     time: Res<Time<Real>>,
     mut cameras: Query<(&mut Camera, &mut Transform), With<GarageCamera>>,
     bodies: Query<(&Transform, &Velocity), (With<GarageBody>, Without<GarageCamera>)>,
@@ -326,8 +327,7 @@ fn update(
     } = &mut garage.instance
     {
         crate::touch::demand(robot, rig.as_ref(), bodies.first().copied());
-        crate::gamepad::demand(robot, rig.as_ref());
-        let samples = crate::editor::controls::samples(robot, &keys, true);
+        let samples = crate::editor::controls::samples(robot, &keys, pads.as_deref(), true);
         let mut next = controls.evaluate(robot, &samples);
         for (n, p) in next.iter_mut().zip(previous.iter()) {
             n.fire |= p.fire;
