@@ -1,6 +1,3 @@
-//! Computer robots know the floors of an arena: they go round a pit or over its bridge, brake
-//! before an edge, find their way out of a pit and don't stay in a trap. The original's robots
-//! know only the lines and points of the arena script, and drive into pits.
 mod floors;
 
 use super::while_on;
@@ -225,7 +222,6 @@ impl Memory {
             let (way, to_go) = to.map_or((course.direction, OUTLOOK), |to| {
                 (to - location).normalize_and_length()
             });
-            // It meets an opponent before it is where the opponent is, so one at an edge is no danger.
             let clear = if goal.is_some() && staged.is_none() {
                 (to_go - radius).max(0.0)
             } else {
@@ -262,7 +258,6 @@ impl Memory {
             self.stuck_at = location;
         }
         let stuck = counting_out || self.stalled > PATIENCE;
-        // Once begun, it goes back and forward until it is a metre away.
         let freeing = self.freeing > 0.0 && self.freeing < 4.0;
         self.freeing = if (stuck || freeing)
             && location.distance(self.stuck_at) < 1.0
@@ -276,6 +271,9 @@ impl Memory {
             throttle = -velocity.normalize().dot(forward);
             // A turn takes the power from half of the wheels.
             turn *= 1.0 - throttle.abs();
+        } else if floors.brink(at, BRINK) && falls(forward * AHEAD) != falls(-forward * AHEAD) {
+            throttle = if falls(forward * AHEAD) { -1.0 } else { 1.0 };
+            turn = 0.0;
         } else if self.freeing > 0.0 {
             // Like the original: 2 s back, 2 s forward, with more and more power. First straight
             // on, because a turn can give all of it to a wheel that hangs over an edge. When
@@ -286,7 +284,6 @@ impl Memory {
             } else {
                 1.0
             };
-            // It may rock towards an edge, but not roll over it.
             let rolls = velocity.dot(forward) * first > 0.2;
             let side = if rolls && falls(forward * first * AHEAD) {
                 -first
@@ -295,10 +292,6 @@ impl Memory {
             };
             throttle = side * power;
             turn = [0.0, 1.0, -1.0][(self.freeing / 4.0) as usize % 3];
-        } else if floors.brink(at, BRINK) && falls(forward * AHEAD) != falls(-forward * AHEAD) {
-            // Like the original on a tabletop: straight off the edge with full power.
-            throttle = if falls(forward * AHEAD) { -1.0 } else { 1.0 };
-            turn = 0.0;
         } else if throttle != 0.0 && falls(forward * throttle.signum() * AHEAD) {
             let back = -throttle.signum();
             throttle = if !falls(forward * back * AHEAD) {

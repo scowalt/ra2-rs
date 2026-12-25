@@ -100,7 +100,7 @@ const REGISTRY: &[Registered] = &[
         item: PluginItem {
             id: smart_driving::ID,
             name: "Smart Driving",
-            description: "Computer robots keep out of pits and off table edges",
+            description: "Robots steer around pits and brake near edges",
         },
         add: smart_driving::add,
     },
