@@ -50,6 +50,11 @@ fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: 
             ..default()
         };
         let mut robot = RobotInstance::new(id, context, GarageConfig::default());
+        robot
+            .damage
+            .health
+            .parts
+            .push(arena_core::health::PartHealth::new(100., true));
         let at = Transform::from_translation(at);
         let wheels = [-0.35, 0.35].map(|z| Tread {
             component: 0,
@@ -125,7 +130,6 @@ fn memory() -> Memory {
     Memory {
         body: Entity::PLACEHOLDER,
         radius: 1.,
-        drive_wheel_reach: BRINK,
         looks_in: 0.,
         detour: None,
         heat: 0.,
@@ -161,6 +165,7 @@ fn a_robot_turning_to_face_an_opponent_on_the_hill_holds_its_ground() {
             Vec3::Y * 0.3,
             None,
             Vec2::ZERO,
+            [],
             false,
         );
         assert_eq!((course.throttle, course.turn), (0., -0.75));
@@ -176,7 +181,16 @@ fn a_car_backs_away_with_its_wheels_the_other_way_until_it_is_in_line() {
         let mut course = course(goal, true);
         let goal = Vec3::new(goal.x, 0.3, goal.y);
         let at = Vec3::Y * 0.3;
-        memory.steer(&mut course, &floors, &[], at, Some(goal), Vec2::ZERO, false);
+        memory.steer(
+            &mut course,
+            &floors,
+            &[],
+            at,
+            Some(goal),
+            Vec2::ZERO,
+            [],
+            false,
+        );
         (course.throttle, course.turn)
     };
     let (forwards, left) = drive(-0.8);
@@ -199,7 +213,16 @@ fn a_robot_that_stands_backs_off_and_goes_forward_until_it_is_free() {
             let mut course = course(goal.xz(), false);
             let at = Vec3::new(x, 0.3, 0.);
             let velocity = Vec2::X * speed;
-            memory.steer(&mut course, &floors, &[], at, Some(goal), velocity, false);
+            memory.steer(
+                &mut course,
+                &floors,
+                &[],
+                at,
+                Some(goal),
+                velocity,
+                [],
+                false,
+            );
             last = (course.throttle, course.turn);
         }
         last
@@ -229,7 +252,16 @@ fn a_robot_that_frees_itself_rocks_towards_an_edge_but_does_not_roll_over_it() {
             course.forward = Vec2::X;
             let at = Vec3::new(-19.2, 0.3, 0.);
             let velocity = Vec2::X * speed;
-            memory.steer(&mut course, &table, &[], at, Some(goal), velocity, false);
+            memory.steer(
+                &mut course,
+                &table,
+                &[],
+                at,
+                Some(goal),
+                velocity,
+                [],
+                false,
+            );
             last = course.throttle;
         }
         last
@@ -244,7 +276,16 @@ fn in_the_hall(at: Vec2, forward: Vec2, goal: Vec2, velocity: Vec2) -> (f32, f32
         ..course(goal, false)
     };
     let [at, goal] = [at, goal].map(|p| Vec3::new(p.x, 0.3, p.y));
-    memory().steer(&mut course, &hall(), &[], at, Some(goal), velocity, false);
+    memory().steer(
+        &mut course,
+        &hall(),
+        &[],
+        at,
+        Some(goal),
+        velocity,
+        [],
+        false,
+    );
     (course.throttle, course.turn)
 }
 
@@ -281,6 +322,7 @@ fn a_stuck_robot_drives_away_from_a_drop_even_when_it_would_normally_rock_toward
                 at,
                 Some(opponent),
                 Vec2::ZERO,
+                [],
                 true,
             );
             assert_eq!(
@@ -329,6 +371,7 @@ fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
                 at,
                 Some(goal),
                 Vec2::X,
+                [],
                 false,
             );
         }
