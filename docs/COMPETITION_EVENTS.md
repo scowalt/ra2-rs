@@ -273,7 +273,7 @@ the rules in this table (`ra2_formats::league`):
 
 A season ends with one window. **Continue** in the results window of the ninth event opens
 `golden_sawblade.gib` for first place, or `season_results.gib` for any other place, with the final
-standings (`sresults_cell.gib`, one row for each of the sixteen teams, the player's selected). The
+standings (`sresults_cell.gib`, one row for each of the sixteen teams, none marked). The
 next **Continue** writes the trophy, the counter, the best rank, the cleared points and the new
 schedule to Teams.txt in one step (`team_hq/event/season_end.rs`).
 
@@ -292,8 +292,13 @@ place for a league, and the League tab only says "LEAGUE STANDINGS". With the [p
 team up one league, and no team is relegated. The league is counted from the prize list, so Teams.txt
 needs no extra field.
 
-One part differs from the original: **the first season of a new team** offers the first nine events of
-the catalogue. The original draws that schedule at random too.
+These parts differ from the original:
+
+* **The first season of a new team** offers the first nine events of the catalogue. The original
+  draws that schedule at random too.
+* **The message and the best rank** follow the final place, the one that the standings show. The
+  original works out the place only when Team HQ opens (`0x5004e4`), so after a ninth event that was
+  played it uses the place from before that event.
 
 The table was read in `RA2CF.exe` from a fan-made edition (SHA-256
 `1637233da9370366d09463bfc36f3648a94967c56dce8066d4df022bf582ad5e`). The 1.12 executable has the

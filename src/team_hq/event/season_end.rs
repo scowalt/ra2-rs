@@ -125,9 +125,12 @@ pub fn bind(
     let Some(blank) = widget(assets, "teamhq/sresults_cell.gib") else {
         return;
     };
-    state
-        .cells
-        .insert(GRID.into(), data::standings(team, &season, data, &blank));
+    let mut rows = data::standings(team, &season, data, &blank);
+    // The original doesn't mark the player's row.
+    for row in &mut rows {
+        row.selected = false;
+    }
+    state.cells.insert(GRID.into(), rows);
 }
 
 #[cfg(test)]
@@ -222,6 +225,20 @@ mod tests {
     }
 
     #[test]
+    fn the_standings_do_not_mark_the_players_row() {
+        let sandbox = Sandbox::new("season-row");
+        let hq = sandbox.hq(9);
+        let mut assets = LegacyAssets::default();
+        let row = crate::legacy_ui::controls::node("Group", "row", [0.; 4], vec![]);
+        let file = "teamhq/sresults_cell.gib";
+        assets.widgets.insert(file.into(), Arc::new(row));
+        let state = shown(&hq, &data(9), Ceremony::Standings, &assets);
+        let rows = &state.cells[GRID];
+        assert_eq!(rows.len(), 16);
+        assert!(rows.iter().all(|row| !row.selected));
+    }
+
+    #[test]
     fn the_original_words_replace_ours_when_they_are_installed() {
         let sandbox = Sandbox::new("season-words");
         let mut hq = sandbox.hq(9);
@@ -299,8 +316,7 @@ mod tests {
         assert_eq!(state.values["message"], words);
         let rows = &state.cells[GRID];
         assert_eq!(rows.len(), 16);
-        assert_eq!(rows.iter().filter(|r| r.selected).count(), 1);
-        assert!(rows[lost as usize - 1].selected);
+        assert!(rows.iter().all(|row| !row.selected));
         let mut names: Vec<_> = data.opponents.iter().map(|t| t.name()).collect();
         names.push(hq.teams.records[0].name());
         let mut last = u32::MAX;

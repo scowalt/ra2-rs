@@ -940,10 +940,10 @@ fn season_ends() -> Vec<Step> {
         assert_eq!(rows.len(), 16);
         let last = &rows[15];
         assert_eq!(
-            (last.0.as_str(), last.1.as_str(), &last.2, last.3),
-            ("16", "The Rookies", &season(w).points.to_string(), true)
+            (last.0.as_str(), last.1.as_str(), &last.2),
+            ("16", "The Rookies", &season(w).points.to_string())
         );
-        assert_eq!(rows.iter().filter(|r| r.3).count(), 1);
+        assert!(rows.iter().all(|row| !row.3));
         let ui = w.resource::<legacy_ui::State>();
         // The original's words need the original's executable.
         let data = w.resource::<crate::team_hq::data::NativeData>();
