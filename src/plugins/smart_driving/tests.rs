@@ -1,0 +1,271 @@
+use super::*;
+use crate::{
+    battle::{Phase, ai_tests::parked_match, arena},
+    config::GarageConfig,
+    gameplay::RobotInstance,
+    plugins::tests::install,
+};
+
+const SECOND: usize = 120;
+/// Lower than this a chassis is in the pit of Bridge of Doom.
+const PIT: f32 = -1.3;
+
+/// Robot 2 looks along x and is on its way to robot 1.
+fn course(to: Vec2, steers: bool) -> Course {
+    Course {
+        robot: 2,
+        forward: Vec2::X,
+        steers,
+        tactic: Tactic::Attack,
+        target: Some(1),
+        destination: Some(to),
+        direction: to.normalize(),
+        waiting: false,
+        throttle: 1.,
+        turn: 0.125,
+    }
+}
+
+/// Two banks with a pit between x = -3 and 3. The computer's robot 2 is on the western one, on
+/// its way east.
+fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, enabled: bool) -> Course {
+    let mut app = App::new();
+    let world = app.world_mut();
+    let context = world.spawn_empty().id();
+    let floor = world.spawn(Transform::default()).id();
+    let mut arena_state = arena::State::default();
+    let corner = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+    for [low, high, y] in [[-12., -3., 0.], [3., 12., 0.], [-3., 3., -1.5]] {
+        let points = [(low, -9.), (high, -9.), (high, 9.), (low, 9.)];
+        let points = points.map(|(x, z)| corner(x, y, z));
+        let faces = [[0, 1, 2], [0, 2, 3]];
+        arena_state
+            .ai_obstacles
+            .add_mesh(floor, &points, faces.into_iter());
+    }
+    let there = Vec3::new(8., 0.3, 0.);
+    let robots = [(1, there, Vec2::ZERO), (2, at, velocity)].map(|(id, at, velocity)| {
+        let linear = Vec3::new(velocity.x, 0., velocity.y);
+        let moving = Velocity {
+            linear,
+            ..default()
+        };
+        let mut robot = RobotInstance::new(id, context, GarageConfig::default());
+        let at = Transform::from_translation(at);
+        robot.bodies.push(world.spawn((RobotBody, at, moving)).id());
+        robot
+    });
+    app.insert_resource(Session {
+        phase: Phase::Playing,
+        robots: robots.into(),
+        arena_state,
+        ..default()
+    })
+    .insert_resource(Courses(vec![Course {
+        forward,
+        ..course(there.xz(), false)
+    }]));
+    install(&mut app, ID, enabled);
+    app.world_mut().run_schedule(FixedUpdate);
+    app.world_mut().resource_mut::<Courses>().0.remove(0)
+}
+
+#[test]
+fn a_robot_brakes_before_a_pit_only_while_the_plugin_is_on() {
+    let edge = Vec3::new(-3.6, 0.3, 0.);
+    let away = Vec3::new(-10., 0.3, 0.);
+    let fast = Vec2::X * 3.;
+    let on = beside_a_pit(edge, Vec2::X, fast, true);
+    assert!(on.throttle < 0., "throttle {}", on.throttle);
+    // It rolls backwards towards the edge.
+    let on = beside_a_pit(edge, Vec2::NEG_X, fast, true);
+    assert_eq!(on.throttle, 1.);
+    let on = beside_a_pit(away, Vec2::X, Vec2::ZERO, true);
+    assert!(on.throttle > 0.);
+    for at in [edge, away] {
+        let off = beside_a_pit(at, Vec2::X, fast, false);
+        assert_eq!((off.throttle, off.turn), (1., 0.125));
+    }
+}
+
+#[test]
+fn a_robot_slows_down_for_the_next_turn_and_turns_before_it_drives_on() {
+    let ahead = Vec2::NEG_Y;
+    let rolling = ahead * 4.;
+    assert_eq!(follow(ahead, ahead, 8., rolling, 0.4), (1., 0.));
+    assert_eq!(follow(ahead, ahead, 1., rolling, 0.4), (-1., 0.));
+    let (throttle, turn) = follow(ahead, Vec2::NEG_X, 8., rolling, 0.4);
+    assert_eq!((throttle, turn.abs()), (-1., 1.));
+    let (throttle, other) = follow(ahead, Vec2::X, 8., Vec2::ZERO, 0.4);
+    assert!(throttle > 0. && throttle < 1., "{throttle}");
+    assert_eq!(other, -turn);
+}
+
+fn memory() -> Memory {
+    Memory {
+        body: Entity::PLACEHOLDER,
+        radius: 1.,
+        looks_in: 0.,
+        detour: None,
+        heat: 0.,
+        stalled: 0.,
+        freeing: 0.,
+        stuck_at: Vec2::ZERO,
+        backs: false,
+    }
+}
+
+fn hall() -> Floors {
+    let corners = [[-20., 20.], [20., 20.], [20., -20.], [-20., -20.]];
+    let [a, b, c, d] = corners.map(|[x, z]| Vec3::new(x, 0., z));
+    Floors::new(&[[a, b, c], [a, c, d]]).unwrap()
+}
+
+#[test]
+fn a_car_backs_away_with_its_wheels_the_other_way_until_it_is_in_line() {
+    let floors = hall();
+    let mut memory = memory();
+    // The opponent moves round to the front of a car that looks along x.
+    let mut drive = |aside: f32| {
+        let goal = Vec2::from_angle(aside) * 8.;
+        let mut course = course(goal, true);
+        let goal = Vec3::new(goal.x, 0.3, goal.y);
+        let at = Vec3::Y * 0.3;
+        memory.steer(&mut course, &floors, &[], at, Some(goal), Vec2::ZERO, false);
+        (course.throttle, course.turn)
+    };
+    let (forwards, left) = drive(-0.8);
+    assert!(forwards > 0. && left == 1., "{forwards} {left}");
+    let (backwards, right) = drive(-1.8);
+    assert!(backwards < 0. && right == -1., "{backwards} {right}");
+    assert!(drive(-0.5).0 < 0., "gives up half way");
+    assert!(drive(-0.2).0 > 0.);
+    assert!(drive(-0.8).0 > 0.);
+}
+
+#[test]
+fn a_robot_that_stands_backs_off_and_goes_forward_until_it_is_free() {
+    let floors = hall();
+    let mut memory = memory();
+    let goal = Vec3::new(8., 0.3, 3.);
+    let mut drive = |x: f32, speed: f32, seconds: f32| {
+        let mut last = (0., 0.);
+        for _ in 0..(seconds * SECOND as f32) as usize {
+            let mut course = course(goal.xz(), false);
+            let at = Vec3::new(x, 0.3, 0.);
+            let velocity = Vec2::X * speed;
+            memory.steer(&mut course, &floors, &[], at, Some(goal), velocity, false);
+            last = (course.throttle, course.turn);
+        }
+        last
+    };
+    assert!(drive(0., 0., 1.).0 > 0.);
+    let (gently, turn) = drive(0., 0., 1.);
+    assert!(
+        gently < -0.5 && gently > -0.8 && turn == 0.,
+        "{gently} {turn}"
+    );
+    assert_eq!(drive(-0.5, 0., 0.9), (-1., 0.));
+    assert!(drive(-0.5, 0., 1.).0 > 0.5);
+    // A metre away it goes on its way.
+    assert!(drive(1.1, 1., 0.1).1 != 0.);
+}
+
+#[test]
+fn a_robot_that_frees_itself_rocks_towards_an_edge_but_does_not_roll_over_it() {
+    // It stands with its back to the edge and wants to go on.
+    let table = hall();
+    let mut memory = memory();
+    let goal = Vec3::new(0., 0.3, 0.);
+    let mut drive = |speed: f32, seconds: f32| {
+        let mut last = 0.;
+        for _ in 0..(seconds * SECOND as f32) as usize {
+            let mut course = course(goal.xz(), false);
+            course.forward = Vec2::X;
+            let at = Vec3::new(-19.2, 0.3, 0.);
+            let velocity = Vec2::X * speed;
+            memory.steer(&mut course, &table, &[], at, Some(goal), velocity, false);
+            last = course.throttle;
+        }
+        last
+    };
+    assert!(drive(0., 2.) < 0., "does not rock");
+    assert!(drive(-0.5, 0.1) > 0., "rolls on");
+}
+
+/// A match on Bridge of Doom with the plugin on. `watch` gets the seconds and the places of the
+/// parked robot and of the computer's, and says when the test is over.
+fn on_the_bridge(
+    path: &str,
+    start: Vec3,
+    opponent: Vec3,
+    mut watch: impl FnMut(f32, Vec3, Vec3) -> bool,
+) {
+    let (mut app, bodies) = parked_match("bridge", path, start, opponent);
+    install(&mut app, ID, true);
+    for step in 0..60 * SECOND {
+        // A parked robot is a target, not a contestant.
+        app.world_mut().resource_mut::<Session>().immobility[0] = default();
+        app.update();
+        let [opponent, me] = bodies.map(|b| app.world().get::<Transform>(b).unwrap().translation);
+        if watch(step as f32 / SECOND as f32, opponent, me) {
+            return;
+        }
+    }
+    panic!("{path} takes more than a minute");
+}
+
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn robots_reach_an_opponent_across_the_pit_without_a_fall() {
+    // Sentinel steers like a car.
+    for path in [
+        "AI/Team0/Bot0.bot",
+        "AI/Team0/Bot2.bot",
+        "AI/Team8/Bot0.bot",
+        "AI/Team10/Bot1.bot",
+    ] {
+        let (start, opponent) = (Vec3::new(8., -0.72, -6.5), Vec3::new(-7.9, -0.72, 6.4));
+        on_the_bridge(path, start, opponent, |_, opponent, me| {
+            assert!(me.y > PIT, "{path} fell to {me}");
+            me.distance(opponent) < 2.8
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_robot_finds_its_way_out_of_the_pit_and_onto_the_bridge() {
+    let (start, opponent) = (Vec3::new(0., -2.23, 3.), Vec3::new(0., -0.18, 0.));
+    on_the_bridge("AI/Team0/Bot0.bot", start, opponent, |_, _, me| {
+        me.x.abs() < 3. && me.z.abs() < 2.6 && me.y > -0.5
+    });
+}
+
+/// The player stands beside a flame corner or in it. A robot that comes out of the pit has to
+/// attack, and must not stop between the flames and the edge. The count-out begins to show
+/// after 5 s; a robot that is stuck has to be free soon after that.
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn robots_attack_at_the_flames_and_do_not_stop_beside_them() {
+    for (path, x, z) in [
+        ("AI/Team1/Bot1.bot", 4.5, 9.),
+        ("AI/Team1/Bot1.bot", 6.7, 11.5),
+        // One of its wheels gets over the edge of the pit here.
+        ("AI/Team13/Bot0.bot", 4.5, -9.),
+    ] {
+        let (start, opponent) = (Vec3::new(0., -2.23, 3.), Vec3::new(x, -0.72, z));
+        let (mut anchor, mut since, mut touched) = (Vec3::ZERO, 0., false);
+        on_the_bridge(path, start, opponent, |time, player, me| {
+            let close = me.distance(player) < 2.6;
+            touched |= close;
+            // Pushing against the player is no standstill.
+            if close || me.distance(anchor) > 0.3 {
+                (anchor, since) = (me, time);
+            }
+            assert!(time - since < 9., "{path} stands at {me} after {time:.0} s");
+            assert!(touched || time < 35., "{path} never reached the player");
+            time >= 35.
+        });
+    }
+}

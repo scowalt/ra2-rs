@@ -11,6 +11,7 @@ mod player_zones;
 mod quick_import;
 mod repair_all;
 mod round_calls;
+mod smart_driving;
 mod turning_prize;
 
 use crate::{
@@ -94,6 +95,14 @@ const REGISTRY: &[Registered] = &[
             description: "Zones also fire the weapons of robots you drive",
         },
         add: player_zones::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: smart_driving::ID,
+            name: "Smart Driving",
+            description: "Computer robots keep out of pits and off table edges",
+        },
+        add: smart_driving::add,
     },
 ];
 

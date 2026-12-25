@@ -24,9 +24,10 @@ The settings file stores the ids in `plugins`. An id that a build does not know 
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
 | `quick-import` | Import Bot works with no slot selected and fills the first empty one. | The button is greyed out until a slot is selected. |
 | `player-zones` | SmartZones also fire for robots that a person drives, in matches and in Test Robot. | They fire only for robots that the computer drives. |
+| `smart-driving` | Computer robots know the floors of an arena. They go round a pit or over its bridge, brake before an edge, find their way out of a pit and don't stay in a trap. | They follow the lines and points of the arena script ([NATIVE_ROUTE_AUDIT.md](NATIVE_ROUTE_AUDIT.md)). Some of those lead through a pit. |
 
-In a multiplayer match the host's settings decide about `commentary` and `player-zones`, because the
-host's game runs the match and sends its sounds to the guests.
+In a multiplayer match the host's settings decide about `commentary`, `player-zones` and
+`smart-driving`, because the host's game runs the match and sends its sounds to the guests.
 
 ## How the layer works
 
@@ -47,6 +48,7 @@ default:
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
+| `battle::ai::Courses`, throttle and turn of each computer robot in this step | the original's way of driving | `smart-driving` |
 
 ## Adding one
 
@@ -60,7 +62,8 @@ default:
 5. Add it to the table above, with what the original does.
 
 `tools/event-check.sh` plays competition events in the real game and also checks that the behaviour
-of each plugin except `player-zones` shows up exactly when the plugin is on. Name the plugins in `RA2_PLUGINS`:
+of each plugin except `player-zones` and `smart-driving` shows up exactly when the plugin is on.
+Name the plugins in `RA2_PLUGINS`:
 
 ```sh
 tools/event-check.sh logs/event
