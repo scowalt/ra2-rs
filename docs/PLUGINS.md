@@ -1,16 +1,16 @@
 # Plugins
 
 The default game is meant to be the original Robot Arena 2. Anything that goes beyond it is a plugin
-in `src/plugins/`, one file each, and every plugin is off until the player switches it on. The core
+in `src/plugins/`, and every plugin is off until the player switches it on. The core
 still differs from the original in places. Those are faults to correct there, not plugins.
 
 ## Switching them on
 
 - **Options > Plugins** lists every plugin. **OK** applies the switches at once, without a restart.
-- On desktop, `--plugins commentary,repair-all` switches plugins on for one run and saves nothing.
+- On desktop, `--plugins commentary,enhanced-menus` switches plugins on for one run and saves nothing.
   The off-screen `--*-check` runs start from default settings, so they need it.
 
-The settings file stores the ids in `plugins`. An id that a build does not know is kept and ignored.
+The settings file stores the ids in `plugins`. An id that a build does not know is kept and ignored. If you used `quick-import` or `repair-all`, switch on **Enhanced Menus** to enable both. Neither old id opts you into a second shortcut.
 
 **Automatic Gamepad** applies to your own controls, even as a guest. For example, if you wired
 Fire to the right trigger, the trigger still fires. The plugin skips it when assigning keys.
@@ -24,11 +24,10 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `round-calls` | The announcer opens each round when the bracket appears. | The bracket is silent. |
 | `cut-fades` | Introductions dip to black at camera cuts and where the match camera takes over. | Hard cuts. Only the opening fades from black. |
 | `auto-gamepad` | The left stick drives. Free pad inputs press the robot's other keys. If a saved pad is missing, any connected pad can take its place. | Wiring assigns each input to a key or to a particular control on a particular joystick. A missing joystick gives no input. |
-| `repair-all` | A Repair All button on the repair bench. | Repair Item and Finished. |
+| `enhanced-menus` | Quick Import fills the first empty slot when none is selected. Repair All repairs as many parts as time permits. | Import Bot waits for a slot selection. The repair bench has Repair Item and Finished. |
 | `turning-prize` | The prize turns in the event results window. | It stands still. |
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
 | `keyboard-arrows` | On iPad, **Keyboard Arrows** swaps Up and Down or Left and Right on a physical keyboard while you drive. Each pair must be wired backward, with one key per direction. | The robot gets the key you press, even if Up drives it backward. |
-| `quick-import` | Import Bot works with no slot selected and fills the first empty one. | The button is greyed out until a slot is selected. |
 | `player-zones` | SmartZones also fire for robots that a person drives, in matches and in Test Robot. A click on one in Wiring wires it. | They fire only for robots that the computer drives. A click on one in Wiring does nothing. |
 
 In a multiplayer match the host's settings decide about `commentary` and `player-zones`, because the
@@ -69,6 +68,10 @@ default:
 
 ## Adding one
 
+For another Enhanced Menus shortcut, add a module in `src/plugins/enhanced_menus/` and call its `add` function from `enhanced_menus.rs`. Use the shared `ID` rather than adding another switch. Test the shortcut with the group both on and off.
+
+For a separate plugin:
+
 1. Write `src/plugins/<name>.rs` with an `ID` and an `add` function. Add every system through
    `while_on(ID, ...)`, so that the switch works at once and without a restart.
 2. Add it to `REGISTRY` in `src/plugins/mod.rs`. Keep the description to one line of the Options
@@ -83,7 +86,7 @@ of each event plugin shows up exactly when the plugin is on. Name the plugins in
 
 ```sh
 tools/event-check.sh logs/event
-RA2_PLUGINS=round-calls,repair-all,turning-prize,league-promotion tools/event-check.sh logs/event-plugins
+RA2_PLUGINS=round-calls,enhanced-menus,turning-prize,league-promotion tools/event-check.sh logs/event-plugins
 ```
 
 To check Automatic Gamepad, set `RA2_GAME_DIR` to a game installation and run
