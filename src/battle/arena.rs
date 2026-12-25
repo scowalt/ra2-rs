@@ -190,17 +190,109 @@ fn convex(object: &arena_core::Object) -> bool {
         vertices.iter().all(|v| (v - a).dot(outward) < 0.01 * size)
     })
 }
+fn collision_object<'a>(model: &'a Model, body: &Body) -> Option<&'a arena_core::Object> {
+    (!body.proxy.is_empty())
+        .then(|| model.object(&body.proxy))
+        .flatten()
+        .or_else(|| model.object(&body.name))
+}
+
+/// One continuous floor must extend past the entire footprint. A point inside
+/// plus no floor boundary in the rectangle rules out holes as well as ledges.
+fn floor_covers(floor: &arena_core::Object, pose: Mat4, min: Vec3, max: Vec3) -> bool {
+    let points: Vec<_> = floor
+        .vertices
+        .iter()
+        .map(|&p| pose.transform_point3(p))
+        .collect();
+    let center = (min.xz() + max.xz()) * 0.5;
+    let mut inside = false;
+    let mut edges = BTreeSet::new();
+    for face in &floor.faces {
+        let [a, b, c] = face.vertices;
+        let [p, q, r] = face.vertices.map(|i| points[i]);
+        if p.y != min.y || q.y != min.y || r.y != min.y {
+            continue;
+        }
+        // Arena shells can face inwards or outwards. Wind every floor triangle alike.
+        let area = (q.xz() - p.xz()).perp_dot(r.xz() - p.xz());
+        if area == 0. {
+            continue;
+        }
+        let sides = if area > 0. {
+            [(a, b), (b, c), (c, a)]
+        } else {
+            [(b, a), (c, b), (a, c)]
+        };
+        inside |= sides.iter().all(|&(i, j)| {
+            let from = points[i].xz();
+            (points[j].xz() - from).perp_dot(center - from) >= 0.
+        });
+        edges.extend(sides);
+    }
+    inside
+        && edges.iter().all(|&(i, j)| {
+            let a = points[i].xz();
+            let b = points[j].xz();
+            edges.contains(&(j, i))
+                || a.max(b).cmplt(min.xz()).any()
+                || a.min(b).cmpgt(max.xz()).any()
+        })
+}
+
+/// The bottom of a closed ramp can give the rim a nearly horizontal contact
+/// normal. Only omit that bottom when a separate fixed floor seals it.
+fn remove_supported_base(
+    model: &Model,
+    body: &Body,
+    object: &arena_core::Object,
+    faces: &mut Vec<[u32; 3]>,
+) {
+    if body.mass != 0. {
+        return;
+    }
+    let points: Vec<_> = object
+        .vertices
+        .iter()
+        .map(|&p| body.transform.transform_point3(p))
+        .collect();
+    let Some((min, max)) = aabb(points.iter().copied()) else {
+        return;
+    };
+    if min.y == max.y {
+        return;
+    }
+    let bottom = |face: &[u32; 3]| face.iter().all(|&i| points[i as usize].y == min.y);
+    // Keep real steps and overhangs. On a closed ramp only the base faces
+    // down, every other triangle faces up and every edge has a neighbour.
+    let mut edges = BTreeSet::new();
+    for face in faces.iter() {
+        let [a, b, c] = face.map(|i| points[i as usize]);
+        let y = (b - a).cross(c - a).y;
+        if y == 0. || (y < 0.) != bottom(face) {
+            return;
+        }
+        let [i, j, k] = *face;
+        edges.extend([(i, j), (j, k), (k, i)]);
+    }
+    if !edges.iter().all(|&(i, j)| edges.contains(&(j, i))) {
+        return;
+    }
+    if model.all_bodies().into_iter().any(|other| {
+        other.mass == 0.
+            && !other.disabled
+            && other.name != body.name
+            && collision_object(model, other)
+                .is_some_and(|floor| floor_covers(floor, other.transform, min, max))
+    }) {
+        faces.retain(|face| !bottom(face));
+    }
+}
 fn shape(model: &Model, body: &Body, standing: &[Vec3]) -> Result<Option<Collider>, String> {
     if body.disabled {
         return Ok(None);
     }
-    let object = if !body.proxy.is_empty() {
-        model.object(&body.proxy)
-    } else {
-        None
-    }
-    .or_else(|| model.object(&body.name));
-    let Some(object) = object.filter(|o| !o.faces.is_empty()) else {
+    let Some(object) = collision_object(model, body).filter(|o| !o.faces.is_empty()) else {
         return Ok(None);
     };
     // Proxies are reusable local geometry, e.g. both saws/teeth share one authored mesh.
@@ -211,11 +303,12 @@ fn shape(model: &Model, body: &Body, standing: &[Vec3]) -> Result<Option<Collide
     {
         return Ok(Some(solid));
     }
-    let faces: Vec<_> = object
+    let mut faces: Vec<_> = object
         .faces
         .iter()
         .map(|f| f.vertices.map(|i| i as u32))
         .collect();
+    remove_supported_base(model, body, object, &mut faces);
     arena_runtime::physics::scenery(
         &object.vertices,
         &faces,
@@ -448,18 +541,14 @@ fn spawn_inner(
             }
         }
         let id = entity.id();
-        if !body.disabled {
-            let object = (!body.proxy.is_empty())
-                .then(|| model.object(&body.proxy))
-                .flatten()
-                .or_else(|| model.object(&body.name));
-            if let Some(object) = object {
-                state.ai_obstacles.add_mesh(
-                    id,
-                    &object.vertices,
-                    object.faces.iter().map(|face| face.vertices),
-                );
-            }
+        if !body.disabled
+            && let Some(object) = collision_object(&model, body)
+        {
+            state.ai_obstacles.add_mesh(
+                id,
+                &object.vertices,
+                object.faces.iter().map(|face| face.vertices),
+            );
         }
         entities.insert(body.name.clone(), id);
         bodies.insert(body.name.clone(), *body);
@@ -715,6 +804,124 @@ mod tests {
     use super::*;
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 
+    fn add_mesh(model: &mut Model, name: &str, points: &[[f32; 3]], faces: &[[usize; 3]]) {
+        model.objects.push(arena_core::Object {
+            name: name.into(),
+            visible: false,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: points.iter().map(|&p| p.into()).collect(),
+            faces: faces
+                .iter()
+                .map(|&vertices| arena_core::Face {
+                    vertices,
+                    material: 0,
+                    uv: Default::default(),
+                    normals: Default::default(),
+                })
+                .collect(),
+            material: 0,
+            uv_channels: Default::default(),
+        });
+        model.bodies.push(Body {
+            name: name.into(),
+            transform: Mat4::IDENTITY,
+            mass: 0.,
+            geometry: arena_core::CollisionGeometry::TriangleMesh,
+            proxy: String::new(),
+            display_proxy: String::new(),
+            use_display_proxy: false,
+            disabled: false,
+            initially_sleeping: false,
+            friction: 1.,
+            restitution: 0.,
+            children: vec![],
+        });
+    }
+
+    fn add_hill(model: &mut Model) {
+        let hill = [
+            [-1., 0., -1.],
+            [1., 0., -1.],
+            [1., 0., 1.],
+            [-1., 0., 1.],
+            [0., 0.2, 0.],
+        ];
+        add_mesh(
+            model,
+            "proxy",
+            &hill,
+            &[
+                [0, 1, 2],
+                [0, 2, 3],
+                [1, 0, 4],
+                [2, 1, 4],
+                [3, 2, 4],
+                [0, 3, 4],
+            ],
+        );
+        model.bodies[1].name = "hill".into();
+        model.bodies[1].proxy = "proxy".into();
+    }
+
+    fn hill_shape(model: &Model) -> Collider {
+        shape(model, &model.bodies[1], &[]).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_static_ramp_loses_only_its_fully_supported_underside() {
+        let mut model = Model::default();
+        let ground = [[-3., 0., -3.], [3., 0., -3.], [3., 0., 3.], [-3., 0., 3.]];
+        add_mesh(&mut model, "ground", &ground, &[[0, 1, 2], [0, 2, 3]]);
+        add_hill(&mut model);
+        let triangles = |m: &Model| hill_shape(m).raw.as_trimesh().unwrap().num_triangles();
+        assert_eq!(triangles(&model), 4);
+        let collider = hill_shape(&model);
+        let mesh = collider.raw.as_trimesh().unwrap();
+        for i in 0..4 {
+            let normals = mesh.triangle_normal_constraints(i).unwrap();
+            assert!(normals.edges.iter().all(|n| n.y > 0.9));
+        }
+        model.bodies[1].mass = 1.;
+        assert!(hill_shape(&model).raw.as_convex_polyhedron().is_some());
+        model.bodies[1].mass = 0.;
+        model.bodies[0].disabled = true;
+        assert_eq!(triangles(&model), 6);
+        model.bodies[0].disabled = false;
+        model.bodies[0].mass = 1.;
+        assert_eq!(triangles(&model), 6);
+        model.bodies[0].mass = 0.;
+        model.bodies[1].transform = Mat4::from_translation(Vec3::new(0., 0.001, 0.));
+        assert_eq!(triangles(&model), 6);
+        model.bodies[1].transform = Mat4::from_translation(Vec3::new(2.5, 0., 0.));
+        assert_eq!(triangles(&model), 6);
+        model.bodies[0].transform = model.bodies[1].transform;
+        assert_eq!(triangles(&model), 4);
+    }
+
+    #[test]
+    fn support_at_the_center_and_all_four_corners_still_leaves_a_hole() {
+        let mut model = Model::default();
+        let mut points = vec![];
+        for z in [-2., 0.25, 0.5, 2.] {
+            for x in [-2., 0.25, 0.5, 2.] {
+                points.push([x, 0., z]);
+            }
+        }
+        let mut faces = vec![];
+        for i in [0, 1, 2, 4, 5, 6, 8, 9, 10] {
+            if i != 5 {
+                faces.extend([[i, i + 1, i + 5], [i, i + 5, i + 4]]);
+            }
+        }
+        add_mesh(&mut model, "ground", &points, &faces);
+        add_hill(&mut model);
+        assert_eq!(
+            hill_shape(&model).raw.as_trimesh().unwrap().num_triangles(),
+            6
+        );
+    }
+
     #[test]
     fn a_zone_reaches_as_far_as_a_robot_counts_as_in_it() {
         let mut model = Model::default();
@@ -738,46 +945,12 @@ mod tests {
     #[test]
     fn an_edge_that_hovers_over_the_floor_is_sunk_and_a_plate_is_not() {
         let mut model = Model::default();
-        let mut add = |name: &str, points: &[[f32; 3]], faces: &[[usize; 3]]| {
-            model.objects.push(arena_core::Object {
-                name: name.into(),
-                visible: false,
-                parent: None,
-                transform: Mat4::IDENTITY,
-                vertices: points.iter().map(|&p| p.into()).collect(),
-                faces: faces
-                    .iter()
-                    .map(|&vertices| arena_core::Face {
-                        vertices,
-                        material: 0,
-                        uv: Default::default(),
-                        normals: Default::default(),
-                    })
-                    .collect(),
-                material: 0,
-                uv_channels: Default::default(),
-            });
-            model.bodies.push(Body {
-                name: name.into(),
-                transform: Mat4::IDENTITY,
-                mass: 0.,
-                geometry: arena_core::CollisionGeometry::TriangleMesh,
-                proxy: String::new(),
-                display_proxy: String::new(),
-                use_display_proxy: false,
-                disabled: false,
-                initially_sleeping: false,
-                friction: 1.,
-                restitution: 0.,
-                children: vec![],
-            });
-        };
         let floor = [[-9., 0., -9.], [9., 0., -9.], [0., 0., 9.]];
-        add("floor", &floor, &[[0, 1, 2]]);
+        add_mesh(&mut model, "floor", &floor, &[[0, 1, 2]]);
         let ramp = [[0., 0.027, 0.], [0., 0.027, 1.], [-2., 0.5, 0.]];
-        add("ramp", &ramp, &[[0, 1, 2]]);
+        add_mesh(&mut model, "ramp", &ramp, &[[0, 1, 2]]);
         let plate = [[2., 0., 0.], [2., 0.04, 0.], [2., 0.04, 1.], [2., 0., 1.]];
-        add("plate", &plate, &[[0, 1, 2], [0, 2, 3]]);
+        add_mesh(&mut model, "plate", &plate, &[[0, 1, 2], [0, 2, 3]]);
         let before = model.clone();
         seat_edges(&mut model);
         let heights = |model: &Model, name: &str| -> Vec<f32> {
