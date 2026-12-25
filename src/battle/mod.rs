@@ -722,27 +722,39 @@ pub(crate) fn step(
             s.impacts.extend(effects);
             let mut active = [false; 4];
             let mut eliminated = s.eliminated;
-            let mode = s.mode;
             let mut countdown = [0; 4];
+            let mut expired = [false; 4];
             let s = &mut *s;
             let ringout_y = s.arena_state.ringout_y;
-            for r in &mut s.robots {
+            for r in &s.robots {
                 let slot = r.id as usize - 1;
                 active[slot] = true;
                 let pose = r.bodies.first().and_then(|e| poses.get(*e).ok());
                 let ringout = pose.is_none_or(|p| p.translation.y < ringout_y);
                 let dead = pose.is_none_or(|p| defeated(r, p.translation));
-                // Tabletop's objective is falling off; a disabled robot can still be pushed off.
-                eliminated[slot] |= ringout || (mode != Mode::TableTop && dead);
-                if mode != Mode::TableTop
-                    && !eliminated[slot]
+                eliminated[slot] |= ringout || dead;
+                if !eliminated[slot]
                     && let Some(p) = pose
                 {
-                    (countdown[slot], eliminated[slot]) =
+                    (countdown[slot], expired[slot]) =
                         s.immobility[slot].advance(p.translation.xz());
-                    s.counted_out[slot] = eliminated[slot];
                 }
-                if eliminated[slot] || dead {
+            }
+            // The original checks for a winner between count-outs, even on the same tick.
+            for (slot, due) in expired.into_iter().enumerate() {
+                if !due {
+                    continue;
+                }
+                if arena_core::match_rules::resolve(s.mode, active, eliminated, s.score, false)
+                    .is_some()
+                {
+                    break;
+                }
+                eliminated[slot] = true;
+                s.counted_out[slot] = true;
+            }
+            for r in &mut s.robots {
+                if eliminated[r.id as usize - 1] {
                     r.running = false;
                 }
             }
