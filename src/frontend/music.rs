@@ -14,9 +14,9 @@ pub enum Track {
     Workshop,
 }
 impl Track {
-    /// The music of a page. Settings keeps the music of the page it was opened from; a match has
-    /// its own sound.
-    fn playing(nav: &Navigation) -> Option<Self> {
+    /// The music of a page after `current`. Settings keeps the music of the page it was opened
+    /// from, and Select Team that of the menu or Team HQ before it; a match has its own sound.
+    fn playing(nav: &Navigation, current: Option<Self>) -> Option<Self> {
         let page = if nav.page == Page::Settings {
             nav.back
         } else {
@@ -24,7 +24,8 @@ impl Track {
         };
         match page {
             Page::Main | Page::Settings | Page::Exhibition | Page::Multiplayer => Some(Self::Menu),
-            Page::TeamSelect | Page::TeamHQ | Page::Event => Some(Self::TeamHQ),
+            Page::TeamSelect => current.or(Some(Self::Menu)),
+            Page::TeamHQ | Page::Event => Some(Self::TeamHQ),
             Page::Workshop => Some(Self::Workshop),
             Page::Match | Page::Results | Page::Pause => None,
         }
@@ -57,7 +58,7 @@ pub fn setup(
                     track,
                     AudioPlayer::new(handle),
                     PlaybackSettings {
-                        paused: Track::playing(&nav) != Some(track),
+                        paused: Track::playing(&nav, None) != Some(track),
                         volume: Volume::Linear(levels.music),
                         ..PlaybackSettings::LOOP
                     },
@@ -72,11 +73,12 @@ pub fn setup(
 pub fn synchronize(
     nav: Res<Navigation>,
     levels: Res<AudioLevels>,
+    mut current: Local<Option<Track>>,
     mut sinks: Query<(&mut AudioSink, &Track)>,
 ) {
-    let current = Track::playing(&nav);
+    *current = Track::playing(&nav, *current);
     for (mut sink, track) in &mut sinks {
-        let playing = current == Some(*track);
+        let playing = *current == Some(*track);
         sink.set_volume(Volume::Linear(levels.music));
         if playing && sink.is_paused() {
             sink.play();
@@ -91,14 +93,12 @@ pub fn synchronize(
 mod tests {
     use super::*;
 
-    fn heard(page: Page, back: Page) -> Option<Track> {
-        Track::playing(&Navigation { page, back })
-    }
-
     #[test]
     fn a_visit_to_team_hq_changes_the_music_page_by_page() {
         let visit = [
             (Page::Main, Some(Track::Menu)),
+            (Page::TeamSelect, Some(Track::Menu)),
+            (Page::TeamHQ, Some(Track::TeamHQ)),
             (Page::TeamSelect, Some(Track::TeamHQ)),
             (Page::TeamHQ, Some(Track::TeamHQ)),
             (Page::Workshop, Some(Track::Workshop)),
@@ -112,24 +112,17 @@ mod tests {
             (Page::Exhibition, Some(Track::Menu)),
             (Page::Multiplayer, Some(Track::Menu)),
         ];
+        let mut current = None;
         for (page, track) in visit {
-            assert_eq!(heard(page, Page::Main), track, "{page:?}");
-        }
-    }
-
-    #[test]
-    fn settings_keep_the_music_of_the_page_behind_them() {
-        for (page, track) in [
-            (Page::Main, Some(Track::Menu)),
-            (Page::TeamSelect, Some(Track::TeamHQ)),
-            (Page::TeamHQ, Some(Track::TeamHQ)),
-            (Page::Event, Some(Track::TeamHQ)),
-            (Page::Workshop, Some(Track::Workshop)),
-            (Page::Match, None),
-            (Page::Pause, None),
-            (Page::Results, None),
-        ] {
-            assert_eq!(heard(Page::Settings, page), track, "{page:?}");
+            let back = Page::Main;
+            current = Track::playing(&Navigation { page, back }, current);
+            assert_eq!(current, track, "{page:?}");
+            // Settings keeps the music of the page behind it.
+            let settings = Navigation {
+                page: Page::Settings,
+                back: page,
+            };
+            assert_eq!(Track::playing(&settings, current), track, "{page:?}");
         }
     }
 }
