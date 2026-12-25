@@ -112,20 +112,20 @@ pub fn bind(
         if (1..=16).contains(&n) {
             n.to_string()
         } else {
-            "n/a".into()
+            "N/A".into()
         }
     };
     ui.values
         .insert("season".into(), format!("Season {}", stats.seasons));
     for (key, value) in [
-        ("total seasons", stats.seasons.to_string()),
+        ("total seasons", season.seasons_played.to_string()),
         ("current rank", rank(season.place())),
         (
             "best rank",
             if stats.seasons > 1 {
                 rank(stats.best_rank)
             } else {
-                "n/a".into()
+                "N/A".into()
             },
         ),
         ("total events", stats.total_events.to_string()),
@@ -139,7 +139,7 @@ pub fn bind(
                 let n = stats.fastest_win as u32;
                 format!("{}:{:02}", n / 60, n % 60)
             } else {
-                "n/a".into()
+                "N/A".into()
             },
         ),
     ] {
@@ -150,7 +150,7 @@ pub fn bind(
     ui.values.insert(
         "events remaining".into(),
         format!(
-            "Events remaining: {}",
+            "Events Remaining: {}",
             calendar
                 .iter()
                 .filter(|(_, state)| *state == Availability::Open)
@@ -195,10 +195,12 @@ pub fn bind(
         && let Some(data) = data
     {
         let blank = assets.widget("teamhq/league_cell.gib").ok();
-        ui.cells.insert(
-            "league grid".into(),
-            blank.map_or(vec![], |blank| standings(team, &season, data, &blank)),
-        );
+        let mut rows = blank.map_or(vec![], |blank| standings(team, &season, data, &blank));
+        // The original doesn't mark the player's row.
+        for row in &mut rows {
+            row.selected = false;
+        }
+        ui.cells.insert("league grid".into(), rows);
     }
     if hq.tab == 2
         && let Some(data) = data
@@ -284,5 +286,36 @@ mod tests {
         assert_eq!(season.schedule, Some((0..9).rev().collect()));
         assert_eq!(stats.prizes, ["UI/teamhq/trophy1.tga"]);
         assert_eq!(season.opponents.len(), 15);
+    }
+    #[test]
+    fn a_new_team_reads_as_in_the_original() {
+        let hq = event::flow::tests::Sandbox::new("new-team").hq(0);
+        let mut ui = legacy_ui::State::default();
+        let mut assets = LegacyAssets::default();
+        bind(None, &hq, &Team::empty(), None, &mut assets, &mut ui);
+        for (name, shown) in [
+            ("events remaining", "Events Remaining: 0"),
+            ("season", "Season 1"),
+            ("total seasons", "0"),
+            ("best rank", "N/A"),
+            ("fastest win", "N/A"),
+        ] {
+            assert_eq!(ui.values[name], shown, "{name}");
+        }
+    }
+    #[test]
+    #[ignore = "requires original season data and layouts (RA2_GAME_DIR)"]
+    fn the_league_tab_does_not_mark_the_team_of_the_player() {
+        let root = crate::test_assets::game_dir();
+        let data = NativeData::load(&root);
+        let mut assets = LegacyAssets::load(&root).unwrap();
+        let mut hq = event::flow::tests::Sandbox::new("league-tab").hq(25);
+        hq.tab = 1;
+        let mut ui = legacy_ui::State::default();
+        let team = &hq.teams.records[0];
+        bind(Some(&data), &hq, team, None, &mut assets, &mut ui);
+        let rows = &ui.cells["league grid"];
+        assert_eq!(rows.len(), 16);
+        assert!(rows.iter().all(|row| !row.selected));
     }
 }
