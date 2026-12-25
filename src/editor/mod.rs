@@ -64,6 +64,10 @@ pub struct Editor {
     pub category: String,
     /// Parts with `hidden = 2` are offered until the game is closed.
     pub experimental: bool,
+    /// Lets a click in Wiring reach a SmartZone. The original has no control for one.
+    pub(crate) zone_wiring: bool,
+    /// The robot's name when the player began to type a new one.
+    pub(super) former_name: Option<String>,
     pub component: String,
     pub(crate) catalog_selection: bool,
     pub selected: Option<usize>,
@@ -127,6 +131,17 @@ pub struct Editor {
     pub ghost_model: Option<ra2_formats::assembly::ResolvedComponent>,
     pub ghost_valid: bool,
 }
+impl Editor {
+    /// Starts an empty robot. The parts that the player has revealed stay.
+    pub fn start_over(&mut self) {
+        let revision = self.document.revision + 1;
+        *self = Self {
+            experimental: self.experimental,
+            ..default()
+        };
+        self.document.revision = revision;
+    }
+}
 impl Default for Editor {
     fn default() -> Self {
         Self {
@@ -138,6 +153,8 @@ impl Default for Editor {
             mode: Mode::Overview,
             category: "power".into(),
             experimental: false,
+            zone_wiring: false,
+            former_name: None,
             component: String::new(),
             catalog_selection: false,
             selected: None,

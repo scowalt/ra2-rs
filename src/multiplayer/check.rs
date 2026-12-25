@@ -1413,7 +1413,7 @@ fn inspect(world: &mut World) {
             h.stage = 187;
         }
         187 => {
-            // Without Damage Messages a card shrinks to the name, which still picks the robot.
+            // Without Status Messages a card shrinks to the name, which still picks the robot.
             assert!(shown(world, "status0/name"));
             assert!(!shown(world, "status0/armor bar"));
             shot(world, &h, "spectator-names");

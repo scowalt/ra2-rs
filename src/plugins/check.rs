@@ -62,7 +62,8 @@ fn watch(
         ),
         (
             league_promotion::ID,
-            value("competition level", "PROFESSIONAL") || value("message", "you move up"),
+            value("competition level", "PROFESSIONAL")
+                || value(league_promotion::MESSAGE, "you move up"),
         ),
         (
             quick_import::ID,

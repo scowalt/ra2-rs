@@ -227,6 +227,12 @@ fn shape(model: &Model, body: &Body, standing: &[Vec3]) -> Result<Option<Collide
 }
 /// Native start points lie on the floor; rays towards it begin here.
 const ABOVE_START: Vec3 = Vec3::new(0., 0.1, 0.);
+/// A robot on this start point: upright, and facing where the arena file says. On ClawTop that is
+/// over the edge.
+fn standing_start(point: Mat4) -> Transform {
+    let facing = point.transform_vector3(Vec3::NEG_Z).with_y(0.);
+    Transform::from_translation(point.w_axis.truncate()).looking_to(facing, Vec3::Y)
+}
 fn surface_height(shapes: &[(Transform, Collider)], start: Vec3) -> Result<f32, String> {
     let origin = start + ABOVE_START;
     shapes
@@ -613,15 +619,13 @@ fn spawn_inner(
             descriptor.name
         ));
     }
-    let centre = state.bounds.map_or(Vec3::ZERO, |(a, b)| (a + b) * 0.5);
     let starts = starts
         .iter()
         .take(4)
         .map(|a| {
-            let mut p = a.transform.w_axis.truncate();
-            p.y = surface_height(&collision_shapes, p)?;
-            Ok(Transform::from_translation(p)
-                .looking_at(Vec3::new(centre.x, p.y, centre.z), Vec3::Y))
+            let mut start = standing_start(a.transform);
+            start.translation.y = surface_height(&collision_shapes, start.translation)?;
+            Ok(start)
         })
         .collect::<Result<Vec<_>, String>>()?;
     let ground = starts
@@ -1066,6 +1070,29 @@ mod tests {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
+    #[test]
+    fn a_robot_starts_the_way_its_start_point_faces() {
+        let outward = Vec3::new(1., 0., 1.).normalize();
+        let point = Transform::from_xyz(2.4, 0.6, 2.4).looking_to(outward, Vec3::Y);
+        let start = standing_start(point.to_matrix());
+        assert_eq!(start.translation, point.translation);
+        assert!(start.forward().abs_diff_eq(outward, 1e-5));
+        let tilted = point.to_matrix() * Mat4::from_rotation_x(0.2);
+        assert!(standing_start(tilted).up().abs_diff_eq(Vec3::Y, 1e-5));
+    }
+
+    /// Read from the original in a match, by `plus.getDirection` in the arena's `Tick`. Its z is
+    /// minus ours.
+    fn facing_in_the_original(arena: &str) -> Option<[[f32; 2]; 4]> {
+        const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        match arena {
+            "clawtop" => Some([[-D, -D], [D, D], [-D, D], [D, -D]]),
+            "compressor" => Some([[0., 1.], [0., -1.], [0., -1.], [0., 1.]]),
+            "parkinglot" => Some([[D, -D], [-D, D], [D, D], [-D, -D]]),
+            _ => None,
+        }
+    }
+
     /// Exercise native frames, proxies, hidden colliders, four starts and cleanup,
     /// including both the articulated and hazards-disabled variants, without a GPU.
     #[test]
@@ -1140,6 +1167,16 @@ mod tests {
                     .unwrap()
                     .unwrap_or_else(|e| panic!("{} hazards={enabled}: {e}", descriptor.name));
                 assert_eq!(loaded.starts.len(), 4);
+                if let Some(facing) = facing_in_the_original(&descriptor.key) {
+                    for (start, facing) in loaded.starts.iter().zip(facing) {
+                        assert!(
+                            start.forward().xz().distance(facing.into()) < 0.01,
+                            "{}: {:?}, not {facing:?}",
+                            descriptor.name,
+                            start.forward()
+                        );
+                    }
+                }
                 assert_eq!(
                     loaded.traps.len(),
                     if enabled { descriptor.hazards.len() } else { 0 }

@@ -3,11 +3,7 @@ use super::while_on;
 use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Events, State, UiEvent, assets::LegacyAssets, controls::Controls},
-    team_hq::{
-        Headquarters,
-        data::NativeData,
-        event::{self, Event, EventRun, save_or_settle},
-    },
+    team_hq::event::{self, Event, EventRun},
 };
 use bevy::prelude::*;
 use std::sync::Arc;
@@ -30,35 +26,26 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-fn press(
-    events: Res<Events>,
-    nav: Res<Navigation>,
-    data: Option<Res<NativeData>>,
-    mut hq: ResMut<Headquarters>,
-    mut event: ResMut<Event>,
-) {
+fn press(events: Res<Events>, nav: Res<Navigation>, mut event: ResMut<Event>) {
     let pressed = events
         .0
         .iter()
         .any(|e| matches!(e, UiEvent::Activate { name, .. } if name == BUTTON));
-    let Some(data) = data.filter(|_| pressed && nav.page == Page::Event) else {
+    if !pressed || nav.page != Page::Event {
         return;
-    };
+    }
     let Some(run) = event.run.as_mut() else {
         return;
     };
     repair_all(run);
-    event.selected = None;
-    if let Err(error) = save_or_settle(&mut hq, &data, &mut event) {
-        event.message = Some(error);
-    }
+    event.unsaved = true;
     event.touch();
 }
 
 /// Works down the list and passes over what no longer fits the clock.
 fn repair_all(run: &mut EventRun) {
     for repair in run.wear.repairs() {
-        let _ = run.repair(repair.component);
+        run.repair(repair.component);
     }
 }
 
@@ -137,7 +124,6 @@ mod tests {
         let mut hq = sandbox.hq(9);
         let mut event = enter_event(&mut hq, 0);
         play_round(&mut hq, &data(9), &mut event).unwrap();
-        event.selected = Some(4);
         let run = event.run.as_mut().unwrap();
         assert_eq!(run.bench, Some(1800));
         run.wear = wear([(0, 0.8), (1, 0.), (2, 0.), (4, 0.9)]);
@@ -163,14 +149,13 @@ mod tests {
     }
 
     #[test]
-    fn one_click_goes_down_the_list_passes_over_what_does_not_fit_and_saves() {
-        let (sandbox, app) = clicked(true);
+    fn one_click_goes_down_the_list_and_passes_over_what_does_not_fit() {
+        let (_sandbox, app) = clicked(true);
         let event = app.world().resource::<Event>();
         let run = event.run.as_ref().unwrap();
         assert_eq!(run.bench, Some(240));
         assert_eq!(run.wear, wear([(2, 0.)]));
-        assert_eq!((event.selected, &event.message), (None, &None));
-        assert_eq!(sandbox.saved_run(), *run);
+        assert!(event.unsaved);
 
         let (_sandbox, app) = clicked(false);
         let run = app.world().resource::<Event>().run.as_ref().unwrap();
@@ -220,7 +205,6 @@ mod tests {
         let switch = |app: &mut App, on: bool| {
             let mut settings = app.world_mut().resource_mut::<EngineSettings>();
             settings.plugins = on.then(|| ID.into()).into_iter().collect();
-            app.world_mut().resource_mut::<Event>().selected = Some(0);
             app.world_mut().resource_mut::<Event>().touch();
         };
         switch(&mut app, false);

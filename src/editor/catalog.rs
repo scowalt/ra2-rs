@@ -321,8 +321,8 @@ impl Catalog {
             })
             .collect();
         items.sort_by(|a, b| {
-            let sort =
-                |a: &ComponentAsset| a.definition.value("sort").parse::<i32>().unwrap_or(100);
+            // Parts without a place come first, which is where cheatbot2 puts its four.
+            let sort = |a: &ComponentAsset| a.definition.value("sort").parse::<i32>().unwrap_or(0);
             sort(a).cmp(&sort(b)).then_with(|| a.name().cmp(b.name()))
         });
         items
