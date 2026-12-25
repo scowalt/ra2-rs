@@ -467,6 +467,20 @@ fn robots_reach_an_opponent_across_the_pit_without_a_fall() {
 
 #[test]
 #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_robot_that_pivots_on_its_front_wheels_attacks_from_either_bank() {
+    for x in [-9., 9.] {
+        let start = Vec3::new(x, -0.72, 3.);
+        let opponent = Vec3::new(-x, -0.72, 3.);
+        on_the_bridge("AI/Team14/Bot1.bot", start, opponent, |time, player, me| {
+            assert!(me.y > PIT, "fell from {start} at {me}");
+            assert!(time < 30., "missed the player from {start}, now at {me}");
+            me.distance(player) < 2.8
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
 fn a_robot_finds_its_way_out_of_the_pit_and_onto_the_bridge() {
     let (start, opponent) = (Vec3::new(0., -2.23, 3.), Vec3::new(0., -0.18, 0.));
     on_the_bridge("AI/Team0/Bot0.bot", start, opponent, |_, _, me| {
