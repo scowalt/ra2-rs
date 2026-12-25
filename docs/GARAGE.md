@@ -309,11 +309,6 @@ Scout/C.R.U.S.H./Sentinel/Walrus, циклы оружия и сохранени�
 `a_robot_that_stands_on_its_hull_still_turns`,
 `a_robot_on_its_wheels_keeps_its_hull_friction`.
 
-Трение считается по точкам контакта (`FrictionModel::Coulomb`). Модель Rapier по
-умолчанию отдельно держит сдвиг и отдельно поворот, каждый в полную силу, и робот,
-лежащий на панелях, не мог повернуть. Проверка:
-`friction_lets_a_plate_turn_about_its_heavy_end`.
-
 ### Предел скорости вращения
 
 Rapier 0.36 ограничивает поворот каждого тела за шаг величиной π/4: при шаге

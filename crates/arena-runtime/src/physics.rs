@@ -12,7 +12,6 @@ use bevy_rapier3d::parry::{
 };
 use bevy_rapier3d::prelude::*;
 use bevy_rapier3d::rapier::{
-    dynamics::FrictionModel,
     geometry::{ContactData, ContactManifoldData},
     math::Pose,
 };
@@ -69,13 +68,8 @@ pub fn spawn_static_surface(
 }
 
 /// The physics of a scene whose floors and walls come from [`scenery`].
-///
-/// Rapier's default friction model holds a sliding part and a twisting part separately, each at
-/// full strength. A robot that rests on its panels then cannot turn, although it can drive.
 pub fn simulation() -> RapierContextSimulation {
-    let mut simulation = RapierContextSimulation::with_query_dispatcher(SceneryContacts);
-    simulation.integration_parameters.friction_model = FrictionModel::Coulomb;
-    simulation
+    RapierContextSimulation::with_query_dispatcher(SceneryContacts)
 }
 
 /// Rapier's contacts, plus the deepest point of a part in a [`scenery`] mesh.
@@ -351,7 +345,7 @@ pub fn scenery(
 mod tests {
     use super::*;
     use bevy_rapier3d::rapier::prelude::{
-        ColliderBuilder, MassProperties, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle,
+        ColliderBuilder, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle,
     };
 
     const HALF: f32 = 12.7;
@@ -543,48 +537,6 @@ mod tests {
             assert!(
                 jolt < 0.1,
                 "turn {i}, robot first {first}: jolted by {jolt:.2} m/s"
-            );
-        }
-    }
-
-    /// Twists a plate whose weight rests on the corners of one end. Those two corners hold at most
-    /// friction x weight x half their distance.
-    #[test]
-    fn friction_lets_a_plate_turn_about_its_heavy_end() {
-        let (weight, friction, end) = (9.81 * 100., 0.5, 0.45);
-        let limit = friction * weight * 0.5;
-        for (share, turns) in [(0.6, false), (1.4, true)] {
-            let mut world = PhysicsWorld::new();
-            world.integration_parameters = simulation().integration_parameters;
-            world.integration_parameters.dt = 1. / 120.;
-            world.insert(
-                RigidBodyBuilder::fixed().translation(Vec3::NEG_Y),
-                ColliderBuilder::cuboid(10., 1., 10.).friction(friction),
-            );
-            let body = world.insert_body(
-                RigidBodyBuilder::dynamic()
-                    .translation(Vec3::Y * 0.1)
-                    .additional_mass_properties(MassProperties::new(
-                        Vec3::Z * end,
-                        100.,
-                        Vec3::splat(20.),
-                    )),
-            );
-            world.insert_collider(
-                ColliderBuilder::cuboid(0.5, 0.1, 0.5)
-                    .density(0.)
-                    .friction(friction),
-                Some(body),
-            );
-            world.bodies[body].add_torque(Vec3::Y * limit * share, true);
-            for _ in 0..120 {
-                world.step();
-            }
-            let turned = world.bodies[body].rotation().to_scaled_axis().y;
-            assert_eq!(
-                turned > 0.2,
-                turns,
-                "at {share} of the limit: {turned:.2} rad"
             );
         }
     }

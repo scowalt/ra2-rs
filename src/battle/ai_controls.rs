@@ -1190,7 +1190,7 @@ mod tests {
                 let yaw = turned(path, forward, turn);
                 println!("{path}: forward {forward}, turn {turn}: {yaw:.0} deg");
                 assert!(
-                    yaw * turn.signum() > 5.0,
+                    yaw * turn.signum() > 10.0,
                     "{path}: forward {forward}, turn {turn}: {yaw:.0} deg"
                 );
             }
