@@ -93,6 +93,7 @@ impl ModelDecoder for GmfDecoder {
                         two_sided: false,
                         texture: None,
                         opacity_texture: None,
+                        light_map: None,
                         submaterials: Default::default(),
                     },
                 );
@@ -148,6 +149,11 @@ fn geometry(value: u32) -> CollisionGeometry {
         5 => CollisionGeometry::Box,
         v => CollisionGeometry::Other(v),
     }
+}
+
+/// The exporter writes an empty name or "(null)" for a texture slot without a file.
+fn has_file(texture: &Texture) -> bool {
+    !matches!(texture.file.as_str(), "" | "(null)")
 }
 
 fn properties(text: &str) -> std::collections::BTreeMap<String, String> {

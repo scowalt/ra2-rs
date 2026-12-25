@@ -1,6 +1,6 @@
 //! Neutral model -> reusable GPU assets -> any number of scene instances.
-use crate::content::TextureSource;
-use arena_core::{Material, Model};
+use crate::{baked_light::BakedLight, content::TextureSource};
+use arena_core::{Material, Model, Object, Texture};
 use bevy::{
     asset::RenderAssetUsages,
     image::{
@@ -23,6 +23,17 @@ pub struct RenderSettings {
     /// Blend half-clear textures, and let light through everything that is blended. Off for
     /// arenas, whose glass has not been compared with the original yet.
     pub glass: bool,
+    /// Whether light maps and vertex colors replace the lamps, as they do in the original's arenas.
+    pub baked_light: bool,
+}
+impl RenderSettings {
+    pub fn arena() -> Self {
+        Self {
+            glass: false,
+            baked_light: true,
+            ..default()
+        }
+    }
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -30,6 +41,7 @@ impl Default for RenderSettings {
             roughness: 0.85,
             opacity_map_alpha: 0.18,
             glass: true,
+            baked_light: false,
         }
     }
 }
@@ -132,6 +144,7 @@ struct Part {
     object: usize,
     name: String,
     transform: Mat4,
+    baked: Option<BakedLight>,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     /// Casts no shadow. Bevy gives blended surfaces a solid one, which leaves the inside of a
@@ -195,6 +208,9 @@ impl PreparedModel {
             if part.glass {
                 entity.insert(NotShadowCaster);
             }
+            if let Some(light) = &part.baked {
+                entity.insert(light.clone());
+            }
             objects.push((part.object, entity.id()));
         }
         (root, objects)
@@ -230,6 +246,7 @@ pub fn prepare_model(
     model.validate()?;
     let mut stats = ImportStats::default();
     let mut handles = BTreeMap::new();
+    let mut light_maps = BTreeMap::new();
     let mut loaded = HashMap::new();
     for (&id, material) in &model.materials {
         let submaterials: Vec<(usize, &Material)> = if material.submaterials.is_empty() {
@@ -295,6 +312,19 @@ pub fn prepare_model(
                     ..default()
                 }),
             );
+            if settings.baked_light
+                && let Some(light_map) = &material.light_map
+            {
+                match cache.load(source, &light_map.file, images) {
+                    Ok(image) => {
+                        light_maps.insert((id, sub), (light_map, image));
+                    }
+                    Err(e) => {
+                        stats.missing += 1;
+                        warn!("{e}");
+                    }
+                }
+            }
         }
     }
     let mut parts = vec![];
@@ -320,27 +350,25 @@ pub fn prepare_model(
             let mut positions = vec![];
             let mut normals = vec![];
             let mut uv = vec![];
+            let light_map = light_maps.get(&(object.material, sub));
+            let mut light_uv = vec![];
+            let baked_colors = object.colors.as_ref().filter(|_| settings.baked_light);
+            let mut colors = vec![];
             for &(index, face) in &faces {
                 for i in 0..3 {
                     positions.push(object.vertices[face.vertices[i]].to_array());
                     normals.push(face.normals[i].to_array());
-                    let mut point = Vec2::from_array(face.uv[i]);
-                    if let Some(t) = &mat.texture {
-                        if t.channel > 1
-                            && let Some(channel) = object.uv_channels.get(&t.channel)
-                            && let Some(face) = channel.faces.get(index)
-                        {
-                            point = channel.vertices[face[i]];
-                        }
-                        let source_uv = Vec2::new(point.x, 1.0 - point.y) * t.scale;
-                        let (sin, cos) = t.rotation.sin_cos();
-                        let mapped = Vec2::new(
-                            cos * source_uv.x - sin * source_uv.y,
-                            sin * source_uv.x + cos * source_uv.y,
-                        ) + t.offset;
-                        point = Vec2::new(mapped.x, 1.0 - mapped.y);
+                    uv.push(match &mat.texture {
+                        Some(texture) => texture_uv(object, index, i, texture),
+                        None => face.uv[i],
+                    });
+                    if let Some((texture, _)) = light_map {
+                        light_uv.push(texture_uv(object, index, i, texture));
                     }
-                    uv.push(point.to_array());
+                    if let Some(baked) = baked_colors {
+                        let [r, g, b] = baked.vertices[baked.faces[index][i]];
+                        colors.push(Color::srgb(r, g, b).to_linear().to_f32_array());
+                    }
                 }
             }
             let mesh = Mesh::new(
@@ -367,7 +395,10 @@ pub fn prepare_model(
                 object: object_index,
                 name: format!("{} / {}", object.name, mat.name),
                 transform: object.transform,
-                mesh: meshes.add(mesh),
+                baked: (light_map.is_some() || baked_colors.is_some()).then(|| BakedLight {
+                    light_map: light_map.map(|(_, image)| image.clone()),
+                }),
+                mesh: meshes.add(with_baked_light(mesh, light_uv, colors)),
                 material: handle.clone(),
                 glass: settings.glass && blended,
             });
@@ -376,4 +407,28 @@ pub fn prepare_model(
         }
     }
     Ok(PreparedModel { parts, stats })
+}
+
+/// Where a texture lies on one corner of a face, for a V axis that points down.
+fn texture_uv(object: &Object, face: usize, corner: usize, texture: &Texture) -> [f32; 2] {
+    let mut point = Vec2::from_array(object.faces[face].uv[corner]);
+    if texture.channel > 1
+        && let Some(channel) = object.uv_channels.get(&texture.channel)
+        && let Some(face) = channel.faces.get(face)
+    {
+        point = channel.vertices[face[corner]];
+    }
+    let source = Vec2::new(point.x, 1.0 - point.y) * texture.scale;
+    let mapped = Vec2::from_angle(texture.rotation).rotate(source) + texture.offset;
+    [mapped.x, 1.0 - mapped.y]
+}
+
+fn with_baked_light(mut mesh: Mesh, light_uv: Vec<[f32; 2]>, colors: Vec<[f32; 4]>) -> Mesh {
+    if !light_uv.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, light_uv);
+    }
+    if !colors.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    }
+    mesh
 }

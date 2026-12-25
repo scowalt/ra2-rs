@@ -185,6 +185,7 @@ impl Reader<'_> {
             two_sided: false,
             texture: None,
             opacity_texture: None,
+            light_map: None,
             submaterials: BTreeMap::new(),
         };
         let model = Model {
@@ -199,6 +200,7 @@ impl Reader<'_> {
                 faces,
                 material: 0,
                 uv_channels: BTreeMap::new(),
+                colors: None,
             }],
             ..Default::default()
         };

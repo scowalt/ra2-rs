@@ -2589,6 +2589,7 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
                     two_sided: false,
                     texture: None,
                     opacity_texture: None,
+                    light_map: None,
                     submaterials: BTreeMap::new(),
                 },
             )]),
@@ -2602,6 +2603,7 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
                 faces,
                 material: 0,
                 uv_channels: BTreeMap::new(),
+                colors: None,
             }],
             bodies: vec![Body {
                 name: name.into(),

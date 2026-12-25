@@ -21,6 +21,7 @@ fn plain_material() -> Material {
         two_sided: false,
         texture: None,
         opacity_texture: None,
+        light_map: None,
         submaterials: BTreeMap::new(),
     }
 }
@@ -44,6 +45,7 @@ fn model_instances_share_gpu_assets_and_have_visible_transform_roots() {
             }],
             material: 0,
             uv_channels: BTreeMap::new(),
+            colors: None,
         }],
         ..Default::default()
     };
@@ -108,6 +110,7 @@ fn light_passes_through_the_clear_lid_of_a_robot() {
                 }],
                 material: 0,
                 uv_channels: BTreeMap::new(),
+                colors: None,
             }],
             ..Default::default()
         };
@@ -157,6 +160,7 @@ fn only_the_object_turns_culling_off_and_normals_stay_as_stored() {
         }],
         material,
         uv_channels: BTreeMap::new(),
+        colors: None,
     };
     let two_sided = Material {
         two_sided: true,

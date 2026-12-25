@@ -405,14 +405,16 @@ fn spawn_inner(
         .flat_map(|b| display_names(raw, b))
         .collect::<BTreeSet<_>>();
     display.objects.retain(|o| !moving_names.contains(&o.name));
-    let settings = RenderSettings {
-        glass: false,
-        ..Default::default()
-    };
+    let settings = RenderSettings::arena();
     let visual = render::prepare_model(
         &display, &source, &settings, &mut cache, meshes, materials, images,
     )?
-    .spawn_on_layer(commands, &descriptor.name, Transform::default(), LAYER);
+    .spawn_on_layer(
+        commands,
+        &descriptor.name,
+        Transform::default(),
+        ARENA_LAYER,
+    );
     commands.entity(visual).insert(ChildOf(root));
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
@@ -568,7 +570,7 @@ fn spawn_inner(
             let display = render::prepare_model(
                 &part, &source, &settings, &mut cache, meshes, materials, images,
             )?
-            .spawn_on_layer(commands, &body.name, Transform::default(), LAYER);
+            .spawn_on_layer(commands, &body.name, Transform::default(), ARENA_LAYER);
             commands.entity(display).insert(ChildOf(id));
         }
     }
@@ -823,6 +825,7 @@ mod tests {
                 .collect(),
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         });
         model.bodies.push(Body {
             name: name.into(),
@@ -936,6 +939,7 @@ mod tests {
             faces: vec![],
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         });
         let zone = Zone::from_object(&model, "hill").unwrap();
         let (min, max) = zone.reach();

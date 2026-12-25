@@ -2093,6 +2093,7 @@ pub(crate) mod slot_tests {
             faces: vec![],
             material: 0,
             uv_channels: default(),
+            colors: None,
         };
         let model = Model {
             objects: vec![cube],
