@@ -814,7 +814,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
         }
         84 => {
             screenshot(world, "wiring-rotated-pointers");
-            check.release = Some(click(world, "control:11"));
+            check.release = Some(click(world, "control:8"));
         }
         85 => {
             assert_eq!(

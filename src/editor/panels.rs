@@ -278,24 +278,6 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
             );
         }
     }
-    if editor.mode == Mode::Wiring
-        && let Some(cells) = ui.cells.get_mut("control grid")
-    {
-        for (i, cell) in cells.iter_mut().enumerate() {
-            if let Some(c) = editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .find(|c| c.position == [(i % 4) as i32, (i / 4) as i32])
-                && let Some(template) = control_cell(c, i, assets)
-            {
-                cell.template = Some(template);
-                cell.image.clear();
-                cell.label.clear();
-            }
-        }
-    }
     if editor.mode == Mode::Paint {
         slot(
             ui,

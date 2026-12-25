@@ -24,16 +24,25 @@ pub(super) fn default_inputs() -> [Vec<i32>; 2] {
     [17, 31].map(|key| BotInput::Key(key).record())
 }
 
+fn control_position(editor: &Editor, name: &str) -> Option<[i32; 2]> {
+    let slot = name.strip_prefix("control:")?.parse::<i32>().ok()?;
+    let columns = editor.control_columns();
+    (0..3 * columns)
+        .contains(&slot)
+        .then_some([slot % columns, slot / columns])
+}
+
 fn new_control(
     editor: &mut Editor,
     ui: &mut legacy_ui::State,
     name: &str,
     preferred: [i32; 2],
 ) -> Result<(), String> {
+    let columns = editor.control_columns();
     let position = std::iter::once(preferred)
-        .chain((0..12).map(|i| [i % 4, i / 4]))
+        .chain((0..3 * columns).map(|i| [i % columns, i / columns]))
         .find(|p| {
-            (0..4).contains(&p[0])
+            (0..columns).contains(&p[0])
                 && (0..3).contains(&p[1])
                 && !editor
                     .document
@@ -831,11 +840,7 @@ fn activate(
     if let Some(index) = name.strip_prefix("armor:").and_then(|s| s.parse().ok()) {
         return armor(editor, assets, index);
     }
-    if let Some(slot) = name
-        .strip_prefix("control:")
-        .and_then(|s| s.parse::<i32>().ok())
-    {
-        let position = [slot % 4, slot / 4];
+    if let Some(position) = control_position(editor, name) {
         if editor.selected_control_slot == position
             && let Some(c) = editor
                 .document
@@ -1911,12 +1916,9 @@ pub(super) fn input(
                                 && h.rect.contains(point)
                                 && h.clip.contains(point)
                         })
-                        .and_then(|h| h.name.strip_prefix("control:"))
-                        .and_then(|s| s.parse::<i32>().ok())
+                        .and_then(|h| control_position(&editor, &h.name))
                 {
-                    if let Err(message) =
-                        new_control(&mut editor, &mut ui, &name, [slot % 4, slot / 4])
-                    {
+                    if let Err(message) = new_control(&mut editor, &mut ui, &name, slot) {
                         editor.dialog = Some(Dialog::Message(message));
                     }
                 }
@@ -1928,17 +1930,11 @@ pub(super) fn input(
                             && h.clip.contains(point)
                     })
                     && target.name != name
-                    && let (Some(from), Some(to)) = (
-                        name.strip_prefix("control:")
-                            .and_then(|s| s.parse::<i32>().ok()),
-                        target
-                            .name
-                            .strip_prefix("control:")
-                            .and_then(|s| s.parse::<i32>().ok()),
+                    && let (Some(a), Some(b)) = (
+                        control_position(&editor, &name),
+                        control_position(&editor, &target.name),
                     )
                 {
-                    let a = [from % 4, from / 4];
-                    let b = [to % 4, to / 4];
                     let _ = editor.document.edit("Move controller", |r| {
                         swap_controller_positions(r, a, b);
                         Ok(())
@@ -2242,7 +2238,7 @@ mod slot_tests {
             back: Page::TeamHQ,
         };
         let catalog = Catalog::default();
-        for i in 0..12 {
+        for i in 0..9 {
             new_control(
                 &mut editor,
                 &mut ui,
@@ -2254,12 +2250,42 @@ mod slot_tests {
             assert_eq!(editor.document.robot.controllers.len(), i + 1);
             assert_eq!(
                 editor.selected_control_slot,
-                [(i % 4) as i32, (i / 4) as i32]
+                [(i % 3) as i32, (i / 3) as i32]
             );
             assert_eq!(editor.document.robot.controllers[0].kind, 4);
         }
         assert!(new_control(&mut editor, &mut ui, "new analog", [0, 0]).is_err());
-        assert_eq!(editor.document.robot.controllers.len(), 12);
+        assert_eq!(editor.document.robot.controllers.len(), 9);
+    }
+
+    #[test]
+    fn wiring_expands_only_for_a_robot_with_a_fourth_column() {
+        let mut app = workshop();
+        app.insert_resource(crate::garage::Garage::simulation(
+            crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, default()),
+        ))
+        .add_systems(Update, super::super::sync.after(input));
+        for (last_column, width) in [(2, 3), (3, 4), (2, 3)] {
+            let mut editor = app.world_mut().resource_mut::<Editor>();
+            editor.document.robot.controllers[0].position = [last_column, 1];
+            editor.ui_revision += 1;
+            app.update();
+            let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+            assert_eq!(cells.len(), width * 3);
+            let cell = &cells[width * 2 - 1];
+            assert_eq!(cell.label, "Fire");
+            let click = UiEvent::Activate {
+                name: cell.key.clone(),
+                owner: "control grid".into(),
+                point: Vec2::ZERO,
+                double: false,
+            };
+            app.world_mut().resource_mut::<Events>().0.push(click);
+            app.update();
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(editor.selected_control_slot, [last_column, 1]);
+            assert_eq!(editor.selected_controller, Some(0));
+        }
     }
 
     #[test]

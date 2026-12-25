@@ -130,6 +130,22 @@ pub struct Editor {
     pub ghost_valid: bool,
 }
 impl Editor {
+    /// Wiring starts at 3 × 3. A saved control in column four (BEAR's right paw)
+    /// expands the grid when the original loads it, despite wiring.gib saying four.
+    fn control_columns(&self) -> i32 {
+        if self
+            .document
+            .robot
+            .controllers
+            .iter()
+            .any(|c| c.position[0] == 3)
+        {
+            4
+        } else {
+            3
+        }
+    }
+
     /// Starts an empty robot. The parts that the player has revealed stay.
     pub fn start_over(&mut self) {
         let revision = self.document.revision + 1;
@@ -400,6 +416,10 @@ fn sync(
         let mut panel = (*panel).clone();
         if editor.mode == Mode::Components {
             panels::placement_buttons(&mut panel);
+        } else if editor.mode == Mode::Wiring && editor.control_columns() == 3 {
+            panels::patch(&mut panel, "control grid", "Columns", "3");
+            // The same 264 px as the four 66 px cells in wiring.gib.
+            panels::patch(&mut panel, "control grid", "ColWidths", "88 17 88 17 88 17");
         }
         ui.slots
             .insert("content slot".into(), std::sync::Arc::new(panel));
@@ -565,27 +585,31 @@ fn sync(
         ui.viewports.insert(name.into());
     }
     if editor.mode == Mode::Wiring {
+        let columns = editor.control_columns();
         ui.cells.insert(
             "control grid".into(),
-            (0..12)
+            (0..3 * columns)
                 .map(|i| {
-                    let position = [i % 4, i / 4];
+                    let position = [i % columns, i / columns];
                     let controller = editor
                         .document
                         .robot
                         .controllers
                         .iter()
                         .find(|c| c.position == position);
+                    let template =
+                        controller.and_then(|c| panels::control_cell(c, i as usize, &assets));
+                    let fallback = controller.filter(|_| template.is_none());
                     Cell {
                         key: format!("control:{i}"),
-                        label: controller
+                        template,
+                        label: fallback
                             .map(|c| c.name.trim_start_matches("Name: ").to_string())
                             .unwrap_or_default(),
-                        image: controller
+                        image: fallback
                             .map(|c| panels::control_image(c.kind).to_string())
                             .unwrap_or_default(),
                         selected: editor.selected_control_slot == position,
-                        ..default()
                     }
                 })
                 .collect(),
