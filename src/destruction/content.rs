@@ -86,6 +86,7 @@ impl Content {
             let model = importer
                 .decode(&std::fs::read(path).map_err(|e| e.to_string())?)?
                 .model;
+            let model = ra2_formats::pose::weigh(&model, definition).unwrap_or(model);
             let hidden = component.class == "SmartZone";
             resolved.push(ResolvedComponent {
                 key,
