@@ -81,6 +81,32 @@ fn bind_local_hinge_outputs(model: &Model, master: &str) -> Option<Model> {
     bound
 }
 
+/// Apply the `mass` line of a definition, if it has one.
+///
+/// As in the original (45d1e6, 520a40), it replaces the weight of the master body, or of the
+/// first one if no body has that name. The body's parts keep their shares, and a body without
+/// weight stays so.
+pub fn weigh(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
+    fn scale(body: &mut Body, factor: f32) {
+        body.mass *= factor;
+        for child in &mut body.children {
+            scale(child, factor);
+        }
+    }
+    let mass = definition.value("mass").parse::<f32>().ok()?;
+    let master = model
+        .bodies
+        .iter()
+        .position(|b| b.name.eq_ignore_ascii_case(definition.value("master")))
+        .unwrap_or(0);
+    let current = model.bodies.get(master)?.total_mass();
+    (current > 0.).then(|| {
+        let mut model = model.clone();
+        scale(&mut model.bodies[master], mass / current);
+        model
+    })
+}
+
 /// Convert display/proxy geometry into the master body's rigid frame. Native
 /// component geometry is attached to that body; its export TM is not a second
 /// body rotation. Attachment records already describe connector-local frames.
@@ -437,6 +463,35 @@ mod tests {
         assert!(bind_model(&bound, &def).is_none());
         model.objects[0].transform = model.bodies[1].transform;
         assert!(bind_model(&model, &def).is_none());
+    }
+
+    #[test]
+    fn the_mass_line_sets_the_master_body_and_keeps_the_shares_of_its_parts() {
+        let body = |name: &str, mass, children| Body {
+            name: name.into(),
+            mass,
+            children,
+            ..model_with_master(Mat4::IDENTITY).bodies.remove(0)
+        };
+        let weigh = |definition: &str, bodies: Vec<Body>| -> Vec<f32> {
+            let model = Model {
+                bodies,
+                ..Default::default()
+            };
+            let model = weigh(&model, &ComponentDefinition::parse(definition)).unwrap_or(model);
+            model.all_bodies().iter().map(|b| b.mass).collect()
+        };
+        let motor = || vec![body("axle", 9., vec![]), body("Mount", 2., vec![])];
+        assert_eq!(weigh("master=mount\nmass = 10", motor()), [9., 10.]);
+        assert_eq!(weigh("master=gone\nmass = 10", motor()), [10., 2.]);
+        assert_eq!(weigh("mass = 10", motor()), [10., 2.]);
+        assert_eq!(weigh("master=mount", motor()), [9., 2.]);
+        let wheel = |rim, sensor| {
+            let parts = vec![body("sensor", sensor, vec![]), body("rim", rim, vec![])];
+            vec![body("group", 0., parts)]
+        };
+        assert_eq!(weigh("mass = 6", wheel(9., 3.)), [0., 1.5, 4.5]);
+        assert_eq!(weigh("mass = 6", wheel(0., 0.)), [0., 0., 0.]);
     }
 
     #[test]

@@ -125,8 +125,8 @@ pub fn assemble(
                 min = min.min(p);
                 max = max.max(p);
             }
-            total += mass;
         }
+        total += mass;
         parts.push(AssemblyPart {
             component: i,
             model: model.key.clone(),

@@ -189,7 +189,7 @@ pub(crate) fn robot(
                     .model
                     .all_bodies()
                     .iter()
-                    .filter(|b| !b.disabled)
+                    .filter(|b| ra2_formats::mechanisms::weighs(&robot.components[i].class, b))
                     .filter(|b| {
                         asset
                             .model

@@ -160,6 +160,9 @@ impl Catalog {
                     continue;
                 }
             };
+            let model = ra2_formats::pose::weigh(&model, &definition)
+                .map(Arc::new)
+                .unwrap_or(model);
             // Editing, placement proxies and the live garage use the same native
             // master-body frame as the static damage/benchmark scenes.
             let model = ra2_formats::pose::bind_model(&model, &definition)

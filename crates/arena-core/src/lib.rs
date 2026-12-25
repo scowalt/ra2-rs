@@ -96,6 +96,11 @@ pub struct Body {
     pub restitution: f32,
     pub children: Vec<Body>,
 }
+impl Body {
+    pub fn total_mass(&self) -> f32 {
+        self.mass + self.children.iter().map(Body::total_mass).sum::<f32>()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Attachment {
