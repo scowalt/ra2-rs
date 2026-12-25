@@ -139,10 +139,8 @@ pub fn view(
         .filter(|run| page == Page::Event && run.bench.is_some())
         .map(|run| {
             let mut wear = run.wear.clone();
-            // Picking a part shows where it belongs, also when it was knocked off.
-            if event.selected.is_some() {
-                wear.parts.retain(|_, part| !part.destroyed());
-            }
+            // The bench shows the whole robot, also the parts that were knocked off.
+            wear.parts.retain(|_, part| !part.destroyed());
             (event.team, run.slot, wear)
         });
     if let Ok((mut camera, _)) = cameras.get_mut(bench.camera) {
@@ -182,7 +180,8 @@ pub fn view(
         }
         bench.shown = wanted;
     } else {
-        bench.pick(event.selected, &objects, &mut materials);
+        let picked = event.picked().map(|repair| repair.component);
+        bench.pick(picked, &objects, &mut materials);
     }
     if bench.shown.is_none() {
         return;
@@ -278,7 +277,7 @@ impl Bench {
 }
 
 fn clock(seconds: u32) -> String {
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
 fn part_name(robot: &RobotDefinition, catalog: &Catalog, component: usize) -> String {
@@ -331,15 +330,16 @@ pub fn window(
     patch(&mut window, LIST, "ColumnWidths", "204 88");
     patch(&mut window, LIST, "CellWrap", "false");
     let robot = super::flow::robot(&hq.root, event.team, run.slot);
+    let picked = event.picked().map(|repair| repair.component);
     let mut cells = vec![];
-    for repair in run.wear.repairs() {
+    for (row, repair) in run.wear.repairs().into_iter().enumerate() {
         let name = robot
             .as_ref()
             .map(|robot| part_name(robot, catalog, repair.component))
             .unwrap_or_default();
         let cell = Cell {
-            key: format!("repair:{}", repair.component),
-            selected: event.selected == Some(repair.component),
+            key: format!("repair:{row}"),
+            selected: picked == Some(repair.component),
             ..default()
         };
         cells.push(if repair.knocked_off {
@@ -360,9 +360,6 @@ pub fn window(
     }
     state.cells.insert(LIST.into(), cells);
     state.viewports.insert(VIEW.into());
-    if event.selected.is_none() {
-        state.disabled.insert("repair button".into());
-    }
     Some(window)
 }
 
@@ -379,6 +376,11 @@ mod tests {
     use bevy_rapier3d::prelude::*;
     use ra2_formats::teams::Teams;
     use std::{collections::BTreeSet, path::Path, time::Duration};
+
+    #[test]
+    fn times_have_two_digits_for_the_minutes() {
+        assert_eq!([1800, 420, 27].map(clock), ["30:00", "07:00", "00:27"]);
+    }
 
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -646,13 +648,17 @@ mod tests {
         assert_eq!(part_name(&design, catalog, 0), "Chassis");
         assert!(part_name(&design, catalog, lost).contains("Wheel"));
 
-        app.world_mut().resource_mut::<Event>().selected = Some(repaired);
-        on_event(&mut app, |hq, data, event, _| flow::repair(hq, data, event)).unwrap();
-        app.world_mut().resource_mut::<Event>().selected = Some(lost);
-        assert_eq!(
-            on_event(&mut app, |hq, data, event, _| flow::repair(hq, data, event)),
-            Err("There is not enough time left for this repair".into())
-        );
+        app.world_mut().resource_mut::<Event>().row = 1;
+        // The second repair is the lost wheel's. It does not fit the clock and does nothing.
+        for left in [600, 600] {
+            on_event(&mut app, |hq, data, event, _| {
+                assert!(event.picked().unwrap().knocked_off);
+                flow::repair(hq, data, event).unwrap();
+                event.row = 0;
+            });
+            let run = app.world().resource::<Event>().run.as_ref().unwrap();
+            assert_eq!(run.bench, Some(left));
+        }
         on_event(&mut app, |hq, data, event, _| {
             flow::finish_repairs(hq, data, event)
         })

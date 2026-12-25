@@ -172,20 +172,16 @@ impl EventRun {
         self.bench = None;
         Ok(())
     }
-    /// A repair is all or nothing: one that needs more time than the clock shows is refused.
-    pub fn repair(&mut self, component: usize) -> Result<(), String> {
-        let remaining = self.bench.as_mut().ok_or("The repair bench is closed")?;
-        let repair = self
-            .wear
-            .repairs()
-            .into_iter()
-            .find(|repair| repair.component == component)
-            .ok_or("Select a part to repair")?;
-        *remaining = remaining
-            .checked_sub(repair.seconds)
-            .ok_or("There is not enough time left for this repair")?;
-        self.wear.repair(component);
-        Ok(())
+    /// A repair is all or nothing: one that needs more time than the clock shows does nothing.
+    pub fn repair(&mut self, component: usize) {
+        let repairs = self.wear.repairs();
+        if let Some(remaining) = &mut self.bench
+            && let Some(repair) = repairs.iter().find(|r| r.component == component)
+            && let Some(left) = remaining.checked_sub(repair.seconds)
+        {
+            *remaining = left;
+            self.wear.repair(component);
+        }
     }
     /// A match left unfinished, or interrupted by quitting the game, counts as a loss.
     pub fn abandon_match(&mut self) {
@@ -529,19 +525,16 @@ mod tests {
     #[test]
     fn repairs_spend_the_clock_and_one_that_does_not_fit_changes_nothing() {
         let mut run = run(2, 4, 5);
-        assert!(run.repair(1).is_err());
         run.finish_match(win());
         run.wear.parts = direct([(0, 0.75), (1, 0.), (4, 0.25)]);
-        run.repair(1).unwrap();
+        run.repair(1);
         assert_eq!(run.bench, Some(600));
         let before = run.clone();
-        assert_eq!(
-            run.repair(4),
-            Err("There is not enough time left for this repair".into())
-        );
-        assert!(run.repair(1).is_err() && run.repair(9).is_err());
+        for part in [4, 1, 9] {
+            run.repair(part);
+        }
         assert_eq!(run, before);
-        run.repair(0).unwrap();
+        run.repair(0);
         assert_eq!(run.bench, Some(300));
         assert_eq!(run.wear.parts, direct([(4, 0.25)]));
         run.forfeit();

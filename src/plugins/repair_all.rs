@@ -48,7 +48,6 @@ fn press(
         return;
     };
     repair_all(run);
-    event.selected = None;
     if let Err(error) = save_or_settle(&mut hq, &data, &mut event) {
         event.message = Some(error);
     }
@@ -58,7 +57,7 @@ fn press(
 /// Works down the list and passes over what no longer fits the clock.
 fn repair_all(run: &mut EventRun) {
     for repair in run.wear.repairs() {
-        let _ = run.repair(repair.component);
+        run.repair(repair.component);
     }
 }
 
@@ -137,7 +136,6 @@ mod tests {
         let mut hq = sandbox.hq(9);
         let mut event = enter_event(&mut hq, 0);
         play_round(&mut hq, &data(9), &mut event).unwrap();
-        event.selected = Some(4);
         let run = event.run.as_mut().unwrap();
         assert_eq!(run.bench, Some(1800));
         run.wear = wear([(0, 0.8), (1, 0.), (2, 0.), (4, 0.9)]);
@@ -169,7 +167,7 @@ mod tests {
         let run = event.run.as_ref().unwrap();
         assert_eq!(run.bench, Some(240));
         assert_eq!(run.wear, wear([(2, 0.)]));
-        assert_eq!((event.selected, &event.message), (None, &None));
+        assert_eq!(event.message, None);
         assert_eq!(sandbox.saved_run(), *run);
 
         let (_sandbox, app) = clicked(false);
@@ -220,7 +218,6 @@ mod tests {
         let switch = |app: &mut App, on: bool| {
             let mut settings = app.world_mut().resource_mut::<EngineSettings>();
             settings.plugins = on.then(|| ID.into()).into_iter().collect();
-            app.world_mut().resource_mut::<Event>().selected = Some(0);
             app.world_mut().resource_mut::<Event>().touch();
         };
         switch(&mut app, false);

@@ -175,8 +175,8 @@ pub fn input(
                 flow::save_or_settle(&mut hq, &data, &mut event)
             }
             _ => {
-                if let Some(component) = name.strip_prefix("repair:") {
-                    event.selected = component.parse().ok();
+                if let Some(row) = name.strip_prefix("repair:").and_then(|n| n.parse().ok()) {
+                    event.row = row;
                 }
                 Ok(())
             }

@@ -12,7 +12,7 @@ use crate::{
     frontend::{Navigation, Page},
     team_hq::{Dialog, Headquarters, data::NativeData, robot_path},
 };
-use arena_core::{match_rules::Mode, robot::RobotDefinition};
+use arena_core::{match_rules::Mode, repair::Repair, robot::RobotDefinition};
 use bevy::prelude::*;
 use ra2_formats::teams::Team;
 use std::path::{Path, PathBuf};
@@ -46,8 +46,8 @@ pub struct Event {
     pub forfeiting: bool,
     pub unsaved: bool,
     pub help: bool,
-    /// The component picked on the repair bench.
-    pub selected: Option<usize>,
+    /// The row picked on the repair bench. It stays when a repair takes its part off the list.
+    pub row: usize,
     pub message: Option<String>,
     pub revision: u64,
     exhibition: Option<Exhibition>,
@@ -71,6 +71,11 @@ impl Event {
     }
     pub fn touch(&mut self) {
         self.revision += 1;
+    }
+    /// The repair in the picked row, or in the last one when the list has become shorter.
+    pub fn picked(&self) -> Option<Repair> {
+        let repairs = self.run.as_ref()?.wear.repairs();
+        repairs.get(self.row).or(repairs.last()).copied()
     }
 }
 
@@ -446,16 +451,17 @@ pub fn capture(
     {
         run.wear = robot.worn();
     }
+    event.row = 0;
     event.touch();
     save_or_settle(hq, data, event)
 }
 
 /// The result reaches the sidecar at once, so leaving the game never gives time back.
 pub fn repair(hq: &mut Headquarters, data: &NativeData, event: &mut Event) -> Result<(), String> {
-    let component = event.selected.ok_or("Select a part to repair")?;
-    let run = event.run.as_mut().ok_or("No event is in progress")?;
-    run.repair(component)?;
-    event.selected = None;
+    let picked = event.picked();
+    if let (Some(repair), Some(run)) = (picked, event.run.as_mut()) {
+        run.repair(repair.component);
+    }
     save_or_settle(hq, data, event)
 }
 
@@ -464,7 +470,6 @@ pub fn finish_repairs(
     data: &NativeData,
     event: &mut Event,
 ) -> Result<(), String> {
-    event.selected = None;
     event.run.as_mut().ok_or("No event is in progress")?.bench = None;
     save_or_settle(hq, data, event)
 }
@@ -703,14 +708,15 @@ pub(crate) mod tests {
         assert_eq!(run.bench, Some(1800));
         assert_eq!(run.wear.parts, direct([(0, 0.5), (1, 0.), (3, 0.25)]));
 
-        event.selected = Some(1);
+        assert_eq!(event.picked().unwrap().component, 1);
         repair(&mut hq, &data, &mut event).unwrap();
-        assert_eq!(event.selected, None);
         let mut event = restart(&mut hq);
         assert_eq!(event.run.as_ref().unwrap().bench, Some(600));
 
-        event.selected = Some(3);
-        assert!(repair(&mut hq, &data, &mut event).is_err());
+        event.row = 1;
+        assert_eq!(event.picked().unwrap().component, 3);
+        repair(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(event.run.as_ref().unwrap().bench, Some(600));
         finish_repairs(&mut hq, &data, &mut event).unwrap();
         let mut event = restart(&mut hq);
         let run = event.run.as_ref().unwrap();
@@ -728,12 +734,39 @@ pub(crate) mod tests {
         let session = fight(&mut event, &hq, Some(0), &[0.25, 1., 0., 0.75]);
         capture(&mut hq, &data, &mut event, &session).unwrap();
         for part in [2, 3] {
-            event.selected = Some(part);
+            event.row = usize::from(part == 3);
+            assert_eq!(event.picked().unwrap().component, part);
             repair(&mut hq, &data, &mut event).unwrap();
         }
         let run = restart(&mut hq).run.unwrap();
         assert_eq!(run.bench, Some(300));
         assert_eq!(run.wear.parts, direct([(0, 0.25)]));
+    }
+
+    #[test]
+    fn the_bench_opens_on_its_first_row_and_repairs_leave_the_row_picked() {
+        let sandbox = Sandbox::new("rows");
+        let data = data(9);
+        let mut hq = sandbox.hq(9);
+        let mut event = enter_event(&mut hq, 0);
+        event.row = 2;
+        let session = fight(&mut event, &hq, Some(0), &[0.9, 0.9, 0.9, 0.9, 0.1]);
+        capture(&mut hq, &data, &mut event, &session).unwrap();
+        let picked = |event: &Event| event.picked().map(|repair| repair.component);
+        assert_eq!(picked(&event), Some(0));
+        event.row = 1;
+        for next in [2, 3, 4] {
+            repair(&mut hq, &data, &mut event).unwrap();
+            assert_eq!(picked(&event), Some(next));
+        }
+        // The last row takes 18 of the 24 minutes left, and the row above it becomes the last.
+        repair(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(picked(&event), Some(0));
+        repair(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(picked(&event), None);
+        assert_eq!(event.run.as_ref().unwrap().bench, Some(240));
+        repair(&mut hq, &data, &mut event).unwrap();
+        assert_eq!(event.message, None);
     }
 
     #[test]
