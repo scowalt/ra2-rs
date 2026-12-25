@@ -5,7 +5,10 @@
 //! to the other. `docs/NATIVE_ROUTE_AUDIT.md` says where each rule is in the original.
 //! Points are the script's x and z, heights are its y.
 use crate::{Vec2, Vec3};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pov {
@@ -39,13 +42,35 @@ impl Edge {
         })
     }
 
-    /// The direction away from the nearest edge.
-    pub fn away(self, at: Vec2) -> Vec2 {
+    /// The heading of the nearest edge, from the script's +z towards +x.
+    fn heading(self, at: Vec2) -> f32 {
         match self {
-            Self::Square(_) if at.x.abs() > at.y.abs() => Vec2::new(-at.x.signum(), 0.),
-            Self::Square(_) => Vec2::new(0., -at.y.signum()),
-            Self::Round(_) => -at.normalize_or_zero(),
+            Self::Square(_) if at.x.abs() > at.y.abs() => at.x.signum() * FRAC_PI_2,
+            Self::Square(_) if at.y < 0. => PI,
+            Self::Square(_) => 0.,
+            Self::Round(_) => at.x.atan2(at.y),
         }
+    }
+
+    /// Full speed forwards (1) or backwards (-1), and the heading that the robot corrects
+    /// for. The original takes the bearing of the table's middle for that, not how far the
+    /// robot is turned away from it, so it drives a curve and often goes over all the same.
+    pub fn avoid(self, at: Vec2, forward: Vec2) -> (f32, f32) {
+        let away = self.heading(at) + PI;
+        let ahead = if forward.dot(Vec2::from(away.sin_cos())) < 0. {
+            -1.
+        } else {
+            1.
+        };
+        let turn = -away * ahead;
+        let full = if turn > PI {
+            -TAU
+        } else if turn < -PI {
+            TAU
+        } else {
+            0.
+        };
+        (ahead, turn + full)
     }
 }
 
@@ -410,9 +435,24 @@ mod tests {
         assert!(!square.near(corner, Vec2::ZERO));
         assert!(square.near(corner, Vec2::new(5.1, 0.)));
         assert!(!square.near(corner, Vec2::new(-5.1, 0.)));
-        assert_eq!(square.away(Vec2::new(3., -9.)), Vec2::Y);
-        assert_eq!(square.away(Vec2::new(9., -3.)), Vec2::NEG_X);
-        assert_eq!(round.away(Vec2::new(0., 9.)), Vec2::NEG_Y);
+    }
+
+    #[test]
+    fn a_robot_at_the_edge_backs_off_or_drives_on_but_does_not_aim_at_the_middle() {
+        let close = |(ahead, turn): (f32, f32), wanted: (f32, f32)| {
+            assert!(
+                ahead == wanted.0 && (turn - wanted.1).abs() < 1e-5,
+                "{ahead} {turn}"
+            );
+        };
+        let square = Edge::Square(10.5);
+        let east = Vec2::new(10.4, 1.);
+        // Nose over the eastern edge: back, and nose to the middle: forwards.
+        close(square.avoid(east, Vec2::X), (-1., -FRAC_PI_2));
+        close(square.avoid(east, Vec2::NEG_X), (1., FRAC_PI_2));
+        close(square.avoid(Vec2::new(1., -10.4), Vec2::Y), (1., 0.));
+        let round = Edge::Round(10.);
+        close(round.avoid(Vec2::new(-9.9, 0.), Vec2::X), (1., -FRAC_PI_2));
     }
 
     #[test]

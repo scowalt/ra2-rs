@@ -22,7 +22,9 @@ pub(super) struct Brain {
     pace: arena_core::route::Pace,
     /// `None` when the way is clear and it charges.
     throttle: Option<f32>,
-    /// How long the robot still drives away from the edge of a tabletop.
+    /// Whether the robot drives away from the edge of a tabletop, and for how long it
+    /// does not look again.
+    avoids_edge: bool,
     edge_timer: f32,
     stuck: StuckPolicy,
 }
@@ -229,6 +231,7 @@ pub(crate) fn update(
                 leg_timer: 0.0,
                 pace: arena_core::route::Pace::new(top_speed, throttle / 100.0),
                 throttle: None,
+                avoids_edge: false,
                 edge_timer: 0.0,
                 stuck: StuckPolicy::default(),
             }
@@ -270,6 +273,7 @@ pub(crate) fn update(
         );
         let velocity = velocities.get(body).map_or(Vec2::ZERO, |v| v.linear.xz());
         let mut throttle = None;
+        let mut charges = false;
         brain.leg_timer -= crate::STEP as f32;
         if let Some(to) = decision.destination {
             if brain.leg_timer <= 0.0 {
@@ -297,6 +301,7 @@ pub(crate) fn update(
             if let Some(leg) = brain.leg {
                 direction = (leg - location).normalize_or_zero();
                 throttle = brain.throttle;
+                charges = throttle.is_none();
             }
         } else {
             brain.leg_timer = 0.0;
@@ -329,14 +334,17 @@ pub(crate) fn update(
         if mode == arena_core::match_rules::Mode::TableTop
             && let Some(edge) = session.arena_state.routes.edge
         {
-            if edge.near(location, velocity.project_onto(forward)) {
+            let script = SCRIPT_AXES.xz();
+            let near = edge.near(location * script, velocity.project_onto(forward) * script);
+            // The original looks once a second, and all the time while it charges.
+            if brain.edge_timer <= 0.0 || charges && near && !brain.avoids_edge {
                 brain.edge_timer = 1.0;
+                brain.avoids_edge = near;
             }
-            if brain.edge_timer > 0.0 {
-                let away = edge.away(location);
-                let ahead = forward.dot(away).signum();
+            if brain.avoids_edge {
+                let (ahead, turn) = edge.avoid(location * script, forward * script);
                 intent.forward = ahead;
-                intent.turn = ahead * (forward.y * away.x - forward.x * away.y);
+                intent.turn = (-turn / 1.5).clamp(-1.0, 1.0);
             }
         }
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
