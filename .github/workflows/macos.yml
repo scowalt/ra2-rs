@@ -36,7 +36,7 @@ jobs:
 
   build:
     name: Build for Apple Silicon
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
@@ -59,7 +59,7 @@ jobs:
     name: Upload to TestFlight
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [test, build]
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     environment: testflight
     steps:
