@@ -149,7 +149,7 @@ fn stock_zones_press_the_controls_of_the_original_scripts() {
             }
             let zone = &part.settings["zone"];
             let inputs =
-                smart_zone::resolve(&robot, catalog.zone_triggers.triggers(&robot.name, zone));
+                smart_zone::resolve(&robot, catalog.ai_scripts.triggers(&robot.name, zone));
             let controls: Vec<_> = inputs
                 .iter()
                 .map(|&(c, _)| {

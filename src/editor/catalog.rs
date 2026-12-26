@@ -80,8 +80,7 @@ pub struct Catalog {
     pub components: BTreeMap<String, ComponentAsset>,
     pub index: BTreeMap<String, PathBuf>,
     pub collisions: BTreeMap<String, Vec<(String, bevy_rapier3d::prelude::Collider)>>,
-    /// Controls that the original AI scripts connect to SmartZones.
-    pub zone_triggers: ra2_formats::ai_scripts::ZoneTriggers,
+    pub ai_scripts: ra2_formats::ai_scripts::AiScripts,
     /// Armour IDs that a magnet cannot attract.
     pub plastic_armour: Vec<u32>,
 }
@@ -222,7 +221,7 @@ impl Catalog {
             })
             .collect();
         Ok(Self {
-            zone_triggers: ra2_formats::ai_scripts::ZoneTriggers::load(root),
+            ai_scripts: ra2_formats::ai_scripts::AiScripts::load(root),
             plastic_armour: plastic_armour(root, ui).unwrap_or_else(|e| {
                 warn!("Workshop catalog: armour: {e}");
                 vec![]
