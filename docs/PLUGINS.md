@@ -1,11 +1,11 @@
 # Plugins
 
-The default game is meant to be the original Robot Arena 2. Anything that goes beyond it is a plugin
-in `src/plugins/`, and every plugin is off until the player switches it on. The core
-still differs from the original in places. Those are faults to correct there, not plugins.
+The default game is meant to be the original Robot Arena 2. A new feature that the original never had
+is a plugin in `src/plugins/`, and every plugin is off until the player switches it on.
 
-[AGENTS.md](../AGENTS.md#where-a-change-goes) says which kinds of change belong in the core and which
-in a plugin.
+The core differs from the original in places. Some differences are meant to stay, such as touch
+controls. The table in [AGENTS.md](../AGENTS.md#where-a-change-goes) says which. The rest are faults to
+correct in the core, not plugins.
 
 ## Switching them on
 
