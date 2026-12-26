@@ -394,7 +394,7 @@ fn a_robot_attacks_an_opponent_at_the_edge_from_the_side_of_the_floor() {
 
 #[test]
 fn a_robot_attacks_down_a_shallow_step_but_brakes_at_a_pit() {
-    let approach = |depth: f32| {
+    let approach = |depth: f32, speed: f32| {
         let profile = [(-5., 0.), (0., 0.), (0., -depth), (5., -depth)];
         let mut triangles = Vec::new();
         for &[(x, y), (next_x, next_y)] in profile.array_windows() {
@@ -413,14 +413,18 @@ fn a_robot_attacks_down_a_shallow_step_but_brakes_at_a_pit() {
             &[],
             Vec3::new(-0.75, 0.1, 0.),
             Some(goal),
-            Velocity::linear(Vec3::X),
+            Velocity::linear(Vec3::X * speed),
             [],
             false,
         );
         course
     };
-    assert!(approach(1.5).throttle < 0., "drove over a drop");
-    let step = approach(0.27);
+    assert!(approach(1.5, 1.).throttle < 0., "drove over a drop");
+    assert!(
+        approach(0.27, 3.).throttle < 0.,
+        "accelerated into the step at speed"
+    );
+    let step = approach(0.27, 1.);
     assert!(
         step.throttle > 0.9 && step.turn.abs() < 0.1,
         "turned away or backed up at a step"
@@ -506,6 +510,44 @@ fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_robot_only_follows_a_rival_onto_a_grate_to_finish_the_fight() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let opponent = Vec3::new(-5.4, 0.4, 11.5);
+    let (mut app, [target, driver]) = parked_match(
+        "clawtop",
+        "AI/Team10/Bot2.bot",
+        Vec3::new(-5.4, 0.65, 9.2),
+        opponent,
+    );
+    let world = app.world_mut();
+    let mut session = world.resource_mut::<Session>();
+    session.mode = Mode::TableTop;
+    let third = RobotInstance::new(3, session.context, GarageConfig::default());
+    session.robots.push(third);
+    let mut drive = |another, speed: f32, rival_speed: f32| {
+        world.resource_mut::<Session>().robots[2].running = another;
+        world.get_mut::<Velocity>(driver).unwrap().linear = Vec3::Z * speed;
+        world.get_mut::<Velocity>(target).unwrap().linear = Vec3::Z * rival_speed;
+        world.insert_resource(Courses(vec![Course {
+            forward: Vec2::Y,
+            ..course(opponent.xz(), false)
+        }]));
+        world.run_system_once(steer).unwrap();
+        world.resource::<Courses>().0[0].throttle
+    };
+    assert!(drive(false, 0., 0.) > 0., "abandoned the last opponent");
+    assert!(drive(false, 3., 2.) > 0., "broke off a push");
+    assert!(
+        drive(true, 0., 0.) < 0.,
+        "followed the first rival onto the grate"
+    );
+    assert!(drive(true, 3., 2.) < 0., "chased the first rival at speed");
+    assert!(drive(false, 3., -1.) < 0., "charged a returning rival");
 }
 
 #[test]
