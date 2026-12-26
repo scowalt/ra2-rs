@@ -19,6 +19,7 @@ pub(super) struct Brain {
     /// The original's scripts run eight times a second. This is the time to the next one.
     tick: f32,
     driver: Driver,
+    flipper_weapons: Vec<usize>,
     /// Throttle and turn since the last tick, for a robot that follows its way.
     drive: Option<(f32, f32)>,
     /// Whether the robot drives away from the edge of a tabletop.
@@ -223,7 +224,8 @@ pub(crate) fn update(
                 obstacles: Vec::new(),
                 scan_timer: 0.0,
                 tick: 0.0,
-                driver: Driver::new(handling),
+                driver: Driver::new(handling.drive),
+                flipper_weapons: handling.flipper_weapons,
                 drive: None,
                 avoids_edge: false,
                 stuck: StuckPolicy::default(),
@@ -266,13 +268,16 @@ pub(crate) fn update(
             crate::STEP as f32,
         );
         let faces = decision.tactic == ai_tactics::Tactic::Face;
+        let first_tick = brain.tick == 0.0;
         brain.tick -= crate::STEP as f32;
         if brain.tick <= 0.0 {
             brain.tick = route::TICK;
             let script = SCRIPT_AXES.xz();
             let velocity = velocities.get(body).copied().unwrap_or_default();
             let ahead = velocity.linear.xz().project_onto(forward);
+            let speed = ahead.dot(forward);
             let turning = -velocity.angular.y;
+            let previous = brain.drive;
             let routes = &session.arena_state.routes;
             let way = decision.destination.and_then(|to| {
                 let from = middles.get(&robot.id).copied().unwrap_or(self_position);
@@ -280,9 +285,14 @@ pub(crate) fn update(
                 let end = Vec3::new(to[0], height.map_or(from.y, |p| p.y), to[1]);
                 let radius = brain.driver.handling.radius;
                 let next = routes.next(from * SCRIPT_AXES, end * SCRIPT_AXES, radius)? * script;
-                // With a clear way straight ahead the original charges (`Charge`).
+                // Flipper.LostComponent adds Charge only after the last weapon comes off.
+                let armed = brain
+                    .flipper_weapons
+                    .iter()
+                    .any(|&i| robot.damage.health.operational(i));
                 let aim = forward.angle_to(end.xz() - location);
-                let charges = (from.distance(end) < 3.0 || aim.abs() <= 0.35)
+                let charges = !armed
+                    && (from.distance(end) < 3.0 || aim.abs() <= 0.35)
                     && routes.clear(from * SCRIPT_AXES, end * SCRIPT_AXES, radius);
                 let way = if charges { end.xz() } else { next } - location;
                 Some((way.length(), forward.angle_to(way), charges))
@@ -298,7 +308,10 @@ pub(crate) fn update(
                 Some((0.0, brain.driver.turn(heading, turning)))
             } else {
                 way.map(|(distance, heading, charges)| {
-                    let speed = ahead.dot(forward);
+                    // The first tick only selects a tactic. Don't spend the car's first boost.
+                    if first_tick && brain.driver.handling.car {
+                        return (0., 0.);
+                    }
                     let throttle = if charges {
                         1.0
                     } else {
@@ -319,6 +332,9 @@ pub(crate) fn update(
             if brain.driver.thinks(near && charges && !brain.avoids_edge) {
                 brain.avoids_edge = near;
                 brain.drive = brain.drive.map(|_| (0.0, 0.0));
+            }
+            if let Some(throttle) = brain.driver.throttle_override(previous, speed) {
+                brain.drive = brain.drive.map(|(_, turn)| (throttle, turn));
             }
         }
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
@@ -465,7 +481,30 @@ fn native_nose(bindings: &str, robot_name: &str) -> Option<f32> {
     Some(nose.map_or(0.0, |nose| -radians(nose).unwrap_or(0.0)))
 }
 
-fn native_handling(bindings: &str, robot_name: &str) -> Handling {
+fn flipper_weapons(binding: &str) -> Vec<usize> {
+    if binding.split('"').nth(1) != Some("Flipper") {
+        return Vec::new();
+    }
+    let Some((_, weapons)) = binding.split_once("'weapons'") else {
+        return Vec::new();
+    };
+    weapons
+        .split_once('(')
+        .and_then(|(_, ids)| ids.split_once(')'))
+        .map(|(ids, _)| {
+            ids.split(',')
+                .filter_map(|id| id.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+struct NativeHandling {
+    drive: Handling,
+    flipper_weapons: Vec<usize>,
+}
+
+fn native_handling(bindings: &str, robot_name: &str) -> NativeHandling {
     let binding = binding(bindings, robot_name).unwrap_or_default();
     let number = |name, default| {
         setting(binding, name)
@@ -474,12 +513,17 @@ fn native_handling(bindings: &str, robot_name: &str) -> Handling {
             .unwrap_or(default)
     };
     let usual = Handling::default();
-    Handling {
+    let drive = Handling {
+        car: setting(binding, "car").is_some_and(|v| v.trim() == "True"),
         radius: number("radius", usual.radius),
         top_speed: number("topspeed", usual.top_speed),
         throttle: number("throttle", usual.throttle * 100.0) / 100.0,
         turn_speed: number("turnspeed", usual.turn_speed),
         turn: number("turn", usual.turn * 100.0) / 100.0,
+    };
+    NativeHandling {
+        drive,
+        flipper_weapons: flipper_weapons(binding),
     }
 }
 
@@ -531,16 +575,34 @@ mod tests {
 "#;
         let usual = Handling::default();
         let bear = Handling {
+            car: false,
             radius: 1.4,
             top_speed: 9.0,
             throttle: 1.1,
             turn_speed: 1.0,
             turn: 0.2,
         };
-        assert_eq!(native_handling(bindings, "Bear"), bear);
-        assert_eq!(native_handling(bindings, "EMERGENCY").radius, 1.5);
-        assert_eq!(native_handling(bindings, "Scout"), usual);
-        assert_eq!(native_handling(bindings, "A new one"), usual);
+        let handling = |name| native_handling(bindings, name).drive;
+        assert_eq!(handling("Bear"), bear);
+        assert_eq!(handling("EMERGENCY").radius, 1.5);
+        assert_eq!(handling("Scout"), usual);
+        assert_eq!(handling("A new one"), usual);
+    }
+
+    #[test]
+    fn car_steering_and_flipper_weapons_are_independent() {
+        let bindings = r#"
+    list.append( ("Sentinel", "Flipper", { 'car': True, 'weapons': (11,) }) )
+    list.append( ("BackSlash", "Flipper", { 'weapons': (16, 17) }) )
+    list.append( ("BEAR", "Chopper", { 'weapons': (13, 14) }) )
+"#;
+        let sentinel = native_handling(bindings, "Sentinel");
+        let backslash = native_handling(bindings, "BackSlash");
+        assert!(sentinel.drive.car);
+        assert!(!backslash.drive.car);
+        assert_eq!(sentinel.flipper_weapons, [11]);
+        assert_eq!(backslash.flipper_weapons, [16, 17]);
+        assert!(native_handling(bindings, "BEAR").flipper_weapons.is_empty());
     }
 
     #[test]

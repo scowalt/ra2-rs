@@ -11,6 +11,7 @@ pub(crate) struct Tread {
     pub axle: Vec3,
     pub center: Vec3,
     pub ground_reach: f32,
+    pub car: bool,
     pub grip: f32,
     pub resistance: f32,
 }
@@ -402,10 +403,15 @@ pub(crate) fn contacts(
                 let inv = inverse(&connected, point, lateral) * count
                     + other_motion.map_or(0., |(_, p)| inverse(p, point, lateral));
                 if inv > 0. {
+                    // Tank steering needs sideways slip. On a car both axles must
+                    // track the wheel direction, up to the same grip limit.
+                    let response = if tread.car {
+                        1.
+                    } else {
+                        1. - (-30. * tread.resistance * crate::STEP as f32).exp()
+                    };
                     impulse += lateral
-                        * (-relative.dot(lateral)
-                            * (1. - (-30. * tread.resistance * crate::STEP as f32).exp())
-                            / inv)
+                        * (-relative.dot(lateral) * response / inv)
                             .clamp(-tread.grip * load, tread.grip * load);
                 }
             } else {
