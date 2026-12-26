@@ -50,6 +50,79 @@ fn robots_beside_the_pit_take_the_bridge() {
     }
 }
 
+#[test]
+#[ignore = "requires original Sentinel (RA2_GAME_DIR)"]
+fn sentinel_turns_through_a_right_angle_in_six_metres() {
+    use super::ai_controls::{AiControls, Intent, WiringAnalysis};
+    let mut d = duel("AI/Team0/Bot2.bot", Vec2::Y);
+    let mut session = d.app.world_mut().resource_mut::<Session>();
+    let bot = &mut session.robots[1];
+    let mut controls =
+        AiControls::computer(WiringAnalysis::new(&d.robot, bot.rig.as_ref().unwrap()));
+    let samples = controls.samples(Intent {
+        forward: 0.55,
+        turn: -1.,
+        fire: false,
+    });
+    bot.commands = bot.controls.evaluate(&d.robot, &samples);
+    let mut last = d.start.translation.xz();
+    let mut distance = 0.;
+    for _ in 0..(4. / crate::STEP) as usize {
+        d.app.update();
+        let pose = d.app.world().get::<Transform>(d.body).unwrap();
+        distance += last.distance(pose.translation.xz());
+        last = pose.translation.xz();
+        if distance >= 6. {
+            // Both Parking Lot starts in the original gave 126–127° at this distance.
+            let forward = |pose: &Transform| (pose.rotation * Vec3::NEG_Z).xz();
+            let yaw = forward(&d.start).angle_to(forward(pose)).to_degrees();
+            assert!(
+                (90.0..150.0).contains(&yaw),
+                "turned {yaw}° in {distance} m"
+            );
+            return;
+        }
+    }
+    panic!("only travelled {distance} m");
+}
+
+#[test]
+#[ignore = "requires original Sentinel (RA2_GAME_DIR)"]
+fn sentinel_charges_only_after_losing_its_flipper() {
+    let mut d = duel("AI/Team0/Bot2.bot", Vec2::Y);
+    start_ai(&mut d.app);
+    // Component 7 drives the steering axle. The binding tracks the wedge, not its motor.
+    let throttle = |app: &App| app.world().resource::<Session>().robots[1].commands[7].drive;
+    for _ in 0..20 {
+        d.app.update();
+    }
+    let approach = throttle(&d.app);
+    assert!((0.5..0.6).contains(&approach), "approach: {approach}");
+    d.app.world_mut().resource_mut::<Session>().robots[1]
+        .damage
+        .health
+        .disconnect(&d.robot, 11);
+    for _ in 0..20 {
+        d.app.update();
+    }
+    assert_eq!(throttle(&d.app), 1.);
+}
+
+#[test]
+#[ignore = "requires original Sentinel and Parking Lot (RA2_GAME_DIR)"]
+fn sentinel_turns_to_reach_opponents_on_either_side() {
+    for side in [-1., 1.] {
+        travels(
+            "AI/Team0/Bot2.bot",
+            "parkinglot",
+            Vec2::new(0., 2.),
+            Vec2::new(0., -6.),
+            side * std::f32::consts::FRAC_PI_2,
+            10,
+        );
+    }
+}
+
 /// Arc Pounder has two strong wheels. Without steering against it, it spun on for good.
 #[test]
 #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
