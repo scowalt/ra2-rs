@@ -21,7 +21,7 @@ fn stand_in(mut wanted: ResMut<rules::Wanted>) {
 mod tests {
     use super::*;
     use crate::{
-        battle::{Phase, computer_drives},
+        battle::{self, Phase, computer_drives},
         device_check::fit,
         frontend::{Navigation, Page},
         gameplay::{RobotInstance, devices::Device},
@@ -181,6 +181,24 @@ mod tests {
                 "the other silent guest is still there"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+    fn a_winner_who_leaves_the_results_screen_stays_the_winner() {
+        let mut room = room(false, BATTLE_ROYAL, "box", [scout(), scout()]);
+        room.play();
+        let mut s = room.app(0).world_mut().resource_mut::<battle::Session>();
+        s.score = [0., 50., 10., 0.];
+        s.remaining = 0.;
+        room.until(5., "The end", |room| {
+            matches!(session(room.app(0)).phase, Phase::Finished(_))
+        });
+        room.leave(1);
+        let app = room.app(0);
+        assert_eq!(session(app).winners, [false, true, false, false]);
+        // The results call a robot that is out of the match immobilized.
+        assert!(robot(app, 1).in_arena() && !session(app).eliminated[1]);
     }
 
     /// The guest leaves while the arena loads, so the match is decided before it begins.

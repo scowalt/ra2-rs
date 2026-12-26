@@ -48,7 +48,12 @@ pub(super) fn withdraw(
     if !s.network {
         return;
     }
+    let finished = matches!(s.phase, battle::Phase::Finished(_));
     for &slot in &net.withdrawn {
+        // The results of a finished match stand, whoever leaves them first.
+        if finished && !s.eliminated[usize::from(slot)] {
+            continue;
+        }
         let id = u32::from(slot) + 1;
         if let Some(robot) = s.robots.iter_mut().find(|r| r.id == id && r.in_arena()) {
             robot.withdraw(&mut commands);
