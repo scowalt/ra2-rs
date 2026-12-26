@@ -2364,6 +2364,87 @@ pub(crate) mod slot_tests {
         ));
     }
 
+    fn shortcut(app: &mut App, key: KeyCode) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(key);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    #[test]
+    fn undo_and_redo_keep_the_same_control_selected_after_a_swap() {
+        let mut app = workshop_with_panels();
+        let world = app.world_mut();
+        let mut editor = world.resource_mut::<Editor>();
+        let controls = &mut editor.document.robot.controllers;
+        controls[0].name = "LeftPaw".into();
+        controls.push(Controller {
+            name: "RightPaw".into(),
+            position: [3, 0],
+            ..controls[0].clone()
+        });
+        let rect = Rect::new(0., 0., 80., 80.);
+        world
+            .resource_mut::<Output>()
+            .hits
+            .push(legacy_ui::layout::Hit {
+                name: "control:0".into(),
+                owner: "control grid".into(),
+                kind: "Cell".into(),
+                rect,
+                clip: rect,
+                editable: false,
+                max_chars: 0,
+                horizontal: false,
+                reversed: false,
+            });
+        wiring_click(&mut app, "control:3");
+        app.world_mut()
+            .resource_mut::<Events>()
+            .0
+            .push(UiEvent::Release {
+                name: "control:3".into(),
+                point: rect.center(),
+                button: MouseButton::Left,
+            });
+        app.update();
+        let selected = |app: &App| {
+            let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+            cells
+                .iter()
+                .position(|cell| cell.selected && cell.label == "RightPaw")
+        };
+        assert_eq!(selected(&app), Some(0));
+        shortcut(&mut app, KeyCode::KeyZ);
+        assert_eq!(selected(&app), Some(3));
+        shortcut(&mut app, KeyCode::KeyY);
+        assert_eq!(selected(&app), Some(0));
+        wiring_click(&mut app, "undo button");
+        assert_eq!(selected(&app), Some(3));
+        wiring_click(&mut app, "delete button");
+        let controls = &app.world().resource::<Editor>().document.robot.controllers;
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].name, "LeftPaw");
+    }
+
+    #[test]
+    fn undoing_a_deletion_before_the_selected_control_keeps_its_slot() {
+        let mut app = workshop_with_panels();
+        wiring_click(&mut app, "new button");
+        wiring_click(&mut app, "ok button");
+        wiring_click(&mut app, "control:0");
+        wiring_click(&mut app, "delete button");
+        wiring_click(&mut app, "control:1");
+        for key in [KeyCode::KeyZ, KeyCode::KeyY] {
+            shortcut(&mut app, key);
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(editor.selected_controller().unwrap().position, [1, 0]);
+        }
+    }
+
     #[test]
     fn wiring_expands_only_for_a_robot_with_a_fourth_column() {
         let mut app = workshop_with_panels();
