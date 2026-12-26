@@ -232,7 +232,8 @@ impl Session {
     }
     /// Spectators move on to another robot, or straight to the one they picked.
     pub(crate) fn watch_next(&mut self, back: bool) {
-        let active = std::array::from_fn(|slot| self.robot(slot).is_some());
+        let active =
+            std::array::from_fn(|slot| self.robot(slot).is_some_and(RobotInstance::in_arena));
         self.watch(arena_core::match_rules::next_watched(
             self.watched,
             active,
@@ -241,7 +242,10 @@ impl Session {
         ));
     }
     pub(crate) fn watch(&mut self, slot: usize) {
-        if self.local_slot.is_none() && slot != self.watched && self.robot(slot).is_some() {
+        if self.local_slot.is_none()
+            && slot != self.watched
+            && self.robot(slot).is_some_and(RobotInstance::in_arena)
+        {
             self.watched = slot;
             self.follow.retarget();
             self.revision += 1;
@@ -251,9 +255,12 @@ impl Session {
         self.robots.iter().find(|r| r.id as usize == slot + 1)
     }
     pub fn ready(&self) -> bool {
-        // A multiplayer host can watch, which leaves the first slot free.
-        (self.network || self.selected[0].is_some())
-            && self.selected[..self.mode.slots()].iter().flatten().count() >= self.mode.minimum()
+        // The network host checked the players when it started the match. It can be watching,
+        // which leaves the first slot free, and players can leave while the arena loads.
+        (self.network
+            || self.selected[0].is_some()
+                && self.selected[..self.mode.slots()].iter().flatten().count()
+                    >= self.mode.minimum())
             && self
                 .arenas
                 .get(self.arena)

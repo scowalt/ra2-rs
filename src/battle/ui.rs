@@ -143,6 +143,15 @@ pub(crate) fn chat_keys(
     let focused = nav.page == Page::Match && state.focused == chat::FIELD;
     network.bypass_change_detection().chat.track(focused, &keys);
 }
+/// The parts of `common/statusmeters.gib` that go dark with a robot that was taken out.
+const DARKENED: [&str; 6] = [
+    "main background",
+    "battery bar",
+    "air bar",
+    "red dot",
+    "yellow dot",
+    "green dot",
+];
 fn status_card(slot: usize) -> String {
     format!("player{} status", slot + 1)
 }
@@ -335,6 +344,13 @@ pub(crate) fn bind(
                     &format!("{} 0 4 0", width * fraction),
                 );
             }
+            // The original darkens the card of a player who left, and keeps the name, the
+            // points and the armour as bright as before.
+            if s.network && !robot.in_arena() {
+                for key in DARKENED {
+                    patch(&mut card, key, "_ForeColor", "0.3 0.3 0.3 1");
+                }
+            }
             if !settings.damage_messages {
                 let Some(name) = card.find("name").cloned() else {
                     continue;
@@ -435,6 +451,49 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the original interface (RA2_GAME_DIR)"]
+    fn the_card_of_a_robot_taken_out_of_a_network_match_goes_dark() {
+        let assets = LegacyAssets::load(&crate::test_assets::game_dir()).unwrap();
+        let mut app = App::new();
+        let mut staying = RobotInstance::new(1, Entity::PLACEHOLDER, default());
+        staying.bodies.push(
+            app.world_mut()
+                .spawn((RobotBody, Transform::default()))
+                .id(),
+        );
+        let leaver = RobotInstance::new(2, Entity::PLACEHOLDER, default());
+        app.insert_resource(Session {
+            network: true,
+            robots: vec![staying, leaver],
+            phase: Phase::Playing,
+            ..default()
+        })
+        .insert_resource(Navigation {
+            page: Page::Match,
+            back: Page::Main,
+        })
+        .insert_resource(assets)
+        .init_resource::<State>()
+        .init_resource::<crate::settings::EngineSettings>()
+        .init_resource::<crate::multiplayer::Multiplayer>()
+        .init_resource::<Time<bevy::time::Real>>()
+        .add_systems(Update, bind);
+        app.update();
+        let tint = |slot, part| {
+            let card = &app.world().resource::<State>().slots[&status_card(slot)];
+            card.find(&format!("status{slot}/{part}"))
+                .unwrap()
+                .value("_ForeColor")
+                .to_owned()
+        };
+        for part in DARKENED {
+            assert_eq!(tint(0, part), "1 1 1 1", "{part}");
+            assert_eq!(tint(1, part), "0.3 0.3 0.3 1", "{part}");
+        }
+        assert_eq!(tint(1, "armor bar"), "1 1 1 1");
+    }
+
+    #[test]
     fn damage_messages_off_hides_status_bars_but_keeps_the_timer_and_results() {
         let assets = std::env::var_os("RA2_GAME_DIR").map_or_else(LegacyAssets::default, |root| {
             LegacyAssets::load(std::path::Path::new(&root)).unwrap()
@@ -510,7 +569,12 @@ mod tests {
             network: true,
             local_slot: None,
             robots: [1, 2]
-                .map(|id| RobotInstance::new(id, Entity::PLACEHOLDER, default()))
+                .map(|id| {
+                    let mut robot = RobotInstance::new(id, Entity::PLACEHOLDER, default());
+                    // Only a robot in the arena can be watched.
+                    robot.bodies.push(Entity::PLACEHOLDER);
+                    robot
+                })
                 .into(),
             phase: Phase::Playing,
             ..default()

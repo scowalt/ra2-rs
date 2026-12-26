@@ -38,6 +38,8 @@ struct Body {
     motor: Option<usize>,
     tyres: Option<gameplay::tyres::Tyres>,
 }
+/// What a robot is made of: its id, broken joints, loose bodies and attached bodies.
+type Topology = (u32, Vec<usize>, usize, usize);
 #[derive(Clone)]
 pub(super) struct Blueprint {
     bodies: Vec<Body>,
@@ -51,10 +53,10 @@ pub(super) struct Blueprint {
     configuration: RapierConfiguration,
     integration: bevy_rapier3d::rapier::dynamics::IntegrationParameters,
     pub topology: Vec<usize>,
-    pub world_topology: Vec<(u32, Vec<usize>, usize)>,
+    pub world_topology: Vec<Topology>,
 }
 impl Blueprint {
-    pub(super) fn topology(w: &World) -> Vec<(u32, Vec<usize>, usize)> {
+    pub(super) fn topology(w: &World) -> Vec<Topology> {
         w.get_resource::<crate::battle::Session>()
             .map(|s| {
                 s.robots
@@ -64,6 +66,7 @@ impl Blueprint {
                             r.id,
                             r.damage.detached_roots.clone(),
                             r.damage.fragments.len(),
+                            r.bodies.len(),
                         )
                     })
                     .collect()

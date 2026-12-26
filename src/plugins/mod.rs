@@ -6,12 +6,14 @@
 mod auto_gamepad;
 mod check;
 mod commentary;
+mod computer_takeover;
 mod cut_fades;
 mod enhanced_menus;
 #[cfg(any(target_os = "ios", test))]
 mod keyboard_arrows;
 mod league_promotion;
 mod round_calls;
+mod shared_textures;
 mod smart_driving;
 mod turning_prize;
 
@@ -88,6 +90,22 @@ const REGISTRY: &[Registered] = &[
             description: "Each Golden Sawblade moves the team up a league",
         },
         add: league_promotion::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: computer_takeover::ID,
+            name: "Computer Takeover",
+            description: "The computer drives on for a player who leaves online",
+        },
+        add: computer_takeover::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: shared_textures::ID,
+            name: "Shared Part Textures",
+            description: "Online players see each other's custom part textures",
+        },
+        add: shared_textures::add,
     },
     #[cfg(any(target_os = "ios", test))]
     Registered {
