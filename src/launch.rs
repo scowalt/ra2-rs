@@ -5,6 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 pub(crate) const USAGE: &str = concat!(
     "Usage: ",
     env!("CARGO_PKG_NAME"),
@@ -45,7 +48,7 @@ impl Locations {
             self.cwd.join(path)
         }
     }
-    fn game_root(&self, explicit: Option<PathBuf>, required: bool) -> Result<PathBuf, String> {
+    fn game_root(&self, explicit: Option<PathBuf>) -> Result<PathBuf, String> {
         if let Some(path) = explicit.or_else(|| self.environment_game.clone()) {
             let path = self.absolute(&path);
             return validate_game(&path);
@@ -78,8 +81,9 @@ impl Locations {
         if let Some(path) = candidates.into_iter().find(|p| is_game(p)) {
             return validate_game(&path);
         }
-        if !required {
-            return Ok(self.cwd.clone());
+        #[cfg(target_os = "macos")]
+        if self.executable.as_deref().and_then(bundle_parent).is_some() {
+            return macos::choose_game_folder();
         }
         let app = env!("CARGO_PKG_NAME");
         Err(format!(
@@ -88,14 +92,16 @@ impl Locations {
     }
 }
 fn install_directory(executable: &Path) -> Option<&Path> {
+    bundle_parent(executable).or_else(|| executable.parent())
+}
+fn bundle_parent(executable: &Path) -> Option<&Path> {
     let directory = executable.parent()?;
-    if directory.ends_with("Contents/MacOS")
-        && let Some(bundle) = directory.parent().and_then(Path::parent)
-        && bundle.extension().is_some_and(|ext| ext == "app")
-    {
-        return bundle.parent();
+    let bundle = directory.parent()?.parent()?;
+    if directory.ends_with("Contents/MacOS") && bundle.extension().is_some_and(|ext| ext == "app") {
+        bundle.parent()
+    } else {
+        None
     }
-    Some(directory)
 }
 fn is_game(path: &Path) -> bool {
     ["Components.cfz", "RA2.cfz"]
@@ -192,7 +198,7 @@ impl Options {
                 _ => return Err(format!("Unknown argument: {}", arg.to_string_lossy())),
             }
         }
-        o.game_dir = locations.game_root(game, true)?;
+        o.game_dir = locations.game_root(game)?;
         o.settings_file = settings.unwrap_or_else(|| o.game_dir.join(".ra2-rs/settings.ron"));
         Ok(o)
     }
@@ -310,6 +316,22 @@ mod tests {
         let sibling = s.game("Install/RobotArena2");
         paths.executable = Some(s.0.join("Install/ra2-rs.app/Contents/MacOS/ra2-rs"));
         assert_eq!(parse(&[], &paths).unwrap().game_dir, sibling);
+    }
+    #[test]
+    fn only_an_app_bundle_can_request_a_folder() {
+        assert_eq!(
+            bundle_parent(Path::new(
+                "Applications/BobotArena2.app/Contents/MacOS/ra2-rs"
+            )),
+            Some(Path::new("Applications"))
+        );
+        for executable in [
+            "bin/ra2-rs",
+            "dir/Contents/MacOS/ra2-rs",
+            "Game.app/bin/ra2-rs",
+        ] {
+            assert_eq!(bundle_parent(Path::new(executable)), None);
+        }
     }
     #[test]
     fn missing_and_invalid_games_fail_before_engine_startup() {
