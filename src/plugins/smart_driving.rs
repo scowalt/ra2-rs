@@ -4,7 +4,7 @@ use super::while_on;
 use crate::{
     battle::{
         Session,
-        ai::{self, Course, Courses},
+        ai::{self, Course},
         ai_tactics::{Rect, Tactic},
         arena::{Kind, Zone},
     },
@@ -104,10 +104,8 @@ struct Memory {
     backs: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn steer(
-    session: Res<Session>,
-    mut courses: ResMut<Courses>,
+    mut session: ResMut<Session>,
     poses: Query<&Transform, With<RobotBody>>,
     velocities: Query<&Velocity, With<RobotBody>>,
     tyres: Query<(&Transform, &Tyres)>,
@@ -115,12 +113,13 @@ fn steer(
     mut ground: Local<Ground>,
     mut memories: Local<BTreeMap<u32, Memory>>,
 ) {
-    if courses.0.is_empty() {
+    if session.drivers.courses.is_empty() {
         return;
     }
+    let session = &mut *session;
     let state = &session.arena_state;
     let part = |part: Entity| arena.get(part).ok().copied();
-    let Some(floors) = ground.look(&session, part) else {
+    let Some(floors) = ground.look(session, part) else {
         return;
     };
     let zones = session.hazards_runtime.iter().flat_map(|trap| &trap.zones);
@@ -135,7 +134,7 @@ fn steer(
         Some((robot, body, poses.get(body).ok()?))
     };
     let side = |id: u32| session.mode.side(id as usize - 1);
-    for course in &mut courses.0 {
+    for course in &mut session.drivers.courses {
         let Some((robot, body, pose)) = chassis(course.robot) else {
             continue;
         };

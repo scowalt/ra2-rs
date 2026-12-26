@@ -69,19 +69,24 @@ fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: 
         );
         robot
     });
-    app.insert_resource(Session {
+    let mut session = Session {
         phase: Phase::Playing,
         robots: robots.into(),
         arena_state,
         ..default()
-    })
-    .insert_resource(Courses(vec![Course {
+    };
+    session.drivers.courses.push(Course {
         forward,
         ..course(there.xz(), false)
-    }]));
+    });
+    app.insert_resource(session);
     install(&mut app, ID, enabled);
     app.world_mut().run_schedule(FixedUpdate);
-    app.world_mut().resource_mut::<Courses>().0.remove(0)
+    app.world_mut()
+        .resource_mut::<Session>()
+        .drivers
+        .courses
+        .remove(0)
 }
 
 #[test]
@@ -531,15 +536,16 @@ fn a_robot_only_follows_a_rival_onto_a_grate_to_finish_the_fight() {
     let third = RobotInstance::new(3, session.context, GarageConfig::default());
     session.robots.push(third);
     let mut drive = |another, speed: f32, rival_speed: f32| {
-        world.resource_mut::<Session>().robots[2].running = another;
-        world.get_mut::<Velocity>(driver).unwrap().linear = Vec3::Z * speed;
-        world.get_mut::<Velocity>(target).unwrap().linear = Vec3::Z * rival_speed;
-        world.insert_resource(Courses(vec![Course {
+        let mut session = world.resource_mut::<Session>();
+        session.robots[2].running = another;
+        session.drivers.courses = vec![Course {
             forward: Vec2::Y,
             ..course(opponent.xz(), false)
-        }]));
+        }];
+        world.get_mut::<Velocity>(driver).unwrap().linear = Vec3::Z * speed;
+        world.get_mut::<Velocity>(target).unwrap().linear = Vec3::Z * rival_speed;
         world.run_system_once(steer).unwrap();
-        world.resource::<Courses>().0[0].throttle
+        world.resource::<Session>().drivers.courses[0].throttle
     };
     assert!(drive(false, 0., 0.) > 0., "abandoned the last opponent");
     assert!(drive(false, 3., 2.) > 0., "broke off a push");

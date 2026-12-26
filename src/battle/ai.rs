@@ -16,21 +16,16 @@ use std::{collections::BTreeMap, f32::consts::PI};
 pub(crate) struct ComputerPlayers;
 impl Plugin for ComputerPlayers {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Brains>()
-            .init_resource::<Courses>()
-            .add_systems(
-                FixedUpdate,
-                (plan, act)
-                    .chain()
-                    .after(crate::multiplayer::world::controls)
-                    .before(crate::gameplay::smart_zones::update)
-                    .before(crate::gameplay::drive::motors),
-            );
+        app.add_systems(
+            FixedUpdate,
+            (plan, act)
+                .chain()
+                .after(crate::multiplayer::world::controls)
+                .before(crate::gameplay::smart_zones::update)
+                .before(crate::gameplay::drive::motors),
+        );
     }
 }
-
-#[derive(Resource, Default)]
-pub(crate) struct Courses(pub Vec<Course>);
 
 pub(crate) struct Course {
     pub robot: u32,
@@ -45,8 +40,9 @@ pub(crate) struct Course {
     pub turn: f32,
 }
 
-#[derive(Resource, Default)]
-pub(crate) struct Brains {
+#[derive(Default)]
+pub(crate) struct Drivers {
+    pub courses: Vec<Course>,
     by_robot: BTreeMap<u32, Brain>,
     facing: BTreeMap<Entity, f32>,
 }
@@ -128,26 +124,25 @@ pub(crate) fn computer_drives(net: Option<&crate::multiplayer::Multiplayer>, rob
 }
 
 pub(crate) fn plan(
-    session: Res<Session>,
+    mut session: ResMut<Session>,
     nav: Res<Navigation>,
     net: Res<crate::multiplayer::Multiplayer>,
     catalog: Res<crate::editor::catalog::Catalog>,
     poses: Query<&Transform, With<RobotBody>>,
     velocities: Query<&Velocity, With<RobotBody>>,
     arena_poses: Query<&Transform, Without<RobotBody>>,
-    mut brains: ResMut<Brains>,
-    mut courses: ResMut<Courses>,
 ) {
-    courses.0.clear();
-    let Brains { by_robot, facing } = &mut *brains;
+    let session = &mut *session;
+    let Drivers {
+        courses,
+        by_robot,
+        facing,
+    } = &mut session.drivers;
+    courses.clear();
     if (session.network && (!session.authority || session.net_waiting || session.net_paused))
         || (!session.network && nav.page != Page::Match)
         || session.phase != Phase::Playing
     {
-        if session.robots.is_empty() || session.phase == Phase::Setup {
-            by_robot.clear();
-            facing.clear();
-        }
         return;
     }
     let mode = session.mode;
@@ -396,7 +391,7 @@ pub(crate) fn plan(
         } else {
             (dot.max(0.25), turn)
         };
-        courses.0.push(Course {
+        courses.push(Course {
             robot: robot.id,
             forward,
             steers: brain.controls.steers(),
@@ -411,12 +406,11 @@ pub(crate) fn plan(
     }
 }
 
-pub(crate) fn act(
-    mut session: ResMut<Session>,
-    courses: Res<Courses>,
-    mut brains: ResMut<Brains>,
-    poses: Query<&Transform, With<RobotBody>>,
-) {
+pub(crate) fn act(mut session: ResMut<Session>, poses: Query<&Transform, With<RobotBody>>) {
+    if session.drivers.courses.is_empty() {
+        return;
+    }
+    let session = &mut *session;
     let positions: BTreeMap<u32, Vec3> = session
         .robots
         .iter()
@@ -425,14 +419,14 @@ pub(crate) fn act(
             Some((robot.id, pose.translation))
         })
         .collect();
-    for course in &courses.0 {
+    for course in &session.drivers.courses {
         let Some(robot) = session.robots.iter_mut().find(|r| r.id == course.robot) else {
             continue;
         };
         let (Some(document), Some(rig)) = (&robot.document, &robot.rig) else {
             continue;
         };
-        let Some(brain) = brains.by_robot.get_mut(&robot.id) else {
+        let Some(brain) = session.drivers.by_robot.get_mut(&robot.id) else {
             continue;
         };
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)

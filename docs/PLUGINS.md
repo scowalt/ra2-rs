@@ -67,7 +67,11 @@ default:
 | `touch::HardwareKeys`, the physical keys held this frame | combine them with touch buttons as pressed | `keyboard-arrows` |
 | `gamepad::Pads`, extra key and missing-device levels for this frame | no extra input | `auto-gamepad` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
-| `battle::ai::Courses`, throttle and turn of each computer robot in this step | the original's way of driving | `smart-driving` |
+| `session.drivers.courses`, throttle and turn of each computer robot in this step | the original's way of driving | `smart-driving` |
+
+`battle::ai::plan` sets the courses each step. Smart Driving can adjust them before `battle::ai::act`
+sends the commands. The courses belong to the match. A separate Bevy resource takes an entity ID
+before the robots spawn, which can change collision results even with the plugin off.
 
 ## Adding one
 
@@ -99,3 +103,5 @@ to Test Robot, battle controls, the multiplayer host and client prediction.
 To check Smart Driving, set `RA2_GAME_DIR` to a game installation and run
 `cargo test --locked --lib smart_driving -- --include-ignored`. The tests include matches
 on Bridge of Doom with opponents across the pit, on the bridge and by the flames.
+Run `cargo test --locked --lib idle_computer_players -- --ignored` to check that Scout hits the
+garage wall with the same damage and final pose whether or not the computer drivers are loaded.
