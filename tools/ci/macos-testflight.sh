@@ -45,7 +45,6 @@ info = dict(CFBundleIdentifier=bundle, CFBundleExecutable='ra2-rs', CFBundlePack
             LSApplicationCategoryType='public.app-category.games', NSHighResolutionCapable=True)
 (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
 PY
-chmod -R a+rX "$app"
 password=$(uuidgen)
 security list-keychains -d user > "$work/keychains"
 security create-keychain -p "$password" "$keychain"
@@ -59,8 +58,12 @@ security set-key-partition-list -S apple-tool:,apple:,codesign:,productbuild: -s
 xargs security list-keychains -d user -s "$keychain" < "$work/keychains"
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Apple Distribution/ {print $2; exit}')
 installer=$(security find-identity -v "$keychain" | awk '/3rd Party Mac Developer Installer|Mac Installer Distribution/ {print $2; exit}')
+# codesign creates _CodeSignature after the private signing files are written.
+umask 022
 codesign --force --options runtime --sign "${identity:?Missing Apple Distribution identity}" --keychain "$keychain" \
   --entitlements "$work/entitlements.plist" --generate-entitlement-der "$app"
+chmod -R a+rX "$app"
+test -z "$(find "$app" \( -type d ! -perm -005 -o -type f ! -perm -004 \) -print)"
 codesign --verify --strict "$app"
 productbuild --component "$app" /Applications --sign "${installer:?Missing installer identity}" \
   --keychain "$keychain" "$RUNNER_TEMP/BobotArena2.pkg"
