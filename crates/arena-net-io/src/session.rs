@@ -712,8 +712,8 @@ impl Node {
                 self.inputs.clear();
                 self.input_sequences.clear();
                 self.broadcast(Control::ReturnLobby { epoch: self.epoch })?;
-                self.notices.push_back(Notice::Lobby);
                 self.roster()?;
+                self.notices.push_back(Notice::Lobby);
                 self.apply_texture_rule()?;
             }
             Request::Leave => {
