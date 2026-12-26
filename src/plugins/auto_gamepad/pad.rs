@@ -105,6 +105,7 @@ mod tests {
         Spec {
             id: format!("{group}:{code}"),
             group,
+            slot: 0,
             role,
             name: format!("c{group}"),
             key: String::new(),
