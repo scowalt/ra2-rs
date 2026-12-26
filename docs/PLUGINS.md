@@ -33,10 +33,12 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `computer-takeover` | The host's computer drives the robot of a player who leaves an online match, and stands in for one who falls silent. | The robot is taken out of the arena at once, its status panel goes dark, and the others play on. |
 | `shared-textures` | Players see each other's custom part textures. | No texture is sent. Each machine draws every part from its own files. |
 | `keyboard-arrows` | On iPad, **Keyboard Arrows** swaps Up and Down or Left and Right on a physical keyboard while you drive. Each pair must be wired backward, with one key per direction. | The robot gets the key you press, even if Up drives it backward. |
+| `smart-driving` | Computer robots use the arena floor to plan routes around pits and across bridges. They brake near drops, look for a way out of traps and rock back and forth when stuck. | They follow the lines and points of the arena script ([NATIVE_ROUTE_AUDIT.md](NATIVE_ROUTE_AUDIT.md)). Some of those lead through a pit. |
 
-In multiplayer the host decides for the whole room. It decides whether `commentary` plays and sends
-the sounds to guests, and whether `computer-takeover` and `shared-textures` apply. A guest's own
-switches for these three change nothing.
+In multiplayer the host controls `commentary`, `computer-takeover`, `shared-textures` and
+`smart-driving` for the whole room. Guests hear the commentary the host sends. Only
+`computer-takeover` lets the computer stand in for a player. `smart-driving` changes how the
+computer drives, not which robots it controls.
 
 On iPad, turn on **Options > Plugins > Keyboard Arrows** and select **OK** to correct reversed
 arrows. The touch stick still steers toward your finger either way. The switch never rewrites
@@ -70,6 +72,11 @@ default:
 | `gamepad::Pads`, extra key and missing-device levels for this frame | no extra input | `auto-gamepad` |
 | `multiplayer::rules::Wanted`, what the host adds to online play in this frame | nothing | `computer-takeover`, `shared-textures` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
+| `session.drivers.courses`, throttle and turn of each computer robot in this step | the original's way of driving | `smart-driving` |
+
+`battle::ai::plan` sets the courses each step. Smart Driving can adjust them before `battle::ai::act`
+sends the commands. The courses belong to the match. A separate Bevy resource takes an entity ID
+before the robots spawn, which can change collision results even with the plugin off.
 
 ## Adding one
 
@@ -97,3 +104,9 @@ RA2_PLUGINS=round-calls,enhanced-menus,turning-prize,league-promotion tools/even
 To check Automatic Gamepad, set `RA2_GAME_DIR` to a game installation and run
 `cargo test --locked --lib auto_gamepad -- --include-ignored`. The tests feed Bevy pad readings
 to Test Robot, battle controls, the multiplayer host and client prediction.
+
+To check Smart Driving, set `RA2_GAME_DIR` to a game installation and run
+`cargo test --locked --lib smart_driving -- --include-ignored`. The tests include matches
+on Bridge of Doom with opponents across the pit, on the bridge and by the flames.
+Run `cargo test --locked --lib idle_computer_players -- --ignored` to check that Scout hits the
+garage wall with the same damage and final pose whether or not the computer drivers are loaded.

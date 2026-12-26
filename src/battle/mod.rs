@@ -1,8 +1,8 @@
 //! Original Exhibition workflow. Rules and articulated robots live in reusable modules.
-mod ai;
+pub(crate) mod ai;
 pub(crate) mod ai_controls;
-mod ai_obstacles;
-mod ai_tactics;
+pub(crate) mod ai_obstacles;
+pub(crate) mod ai_tactics;
 #[cfg(test)]
 pub(crate) mod ai_tests;
 mod announcer;
@@ -47,6 +47,7 @@ pub(crate) struct Session {
     pub net_waiting: bool,
     pub net_paused: bool,
     pub robots: Vec<RobotInstance>,
+    pub drivers: ai::Drivers,
     pub library: Vec<Entry>,
     pub arenas: Vec<Arena>,
     pub arena: usize,
@@ -99,6 +100,7 @@ impl Default for Session {
             net_waiting: false,
             net_paused: false,
             robots: vec![],
+            drivers: default(),
             library: vec![],
             arenas: vec![],
             arena: 0,
@@ -283,12 +285,7 @@ impl Plugin for BattlePlugin {
                     .after(legacy_ui::Input)
                     .before(legacy_ui::Paint),
             )
-            .add_systems(
-                FixedUpdate,
-                ai::update
-                    .after(crate::multiplayer::world::controls)
-                    .before(crate::gameplay::smart_zones::update),
-            )
+            .add_plugins(ai::ComputerPlayers)
             .add_systems(
                 FixedUpdate,
                 (arena::tick, step)
@@ -459,6 +456,7 @@ pub(crate) fn clear(session: &mut Session, commands: &mut Commands) {
         r.clear(commands);
     }
     session.robots.clear();
+    session.drivers = default();
     for e in session.environment.drain(..) {
         commands.entity(e).despawn();
     }

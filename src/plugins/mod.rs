@@ -14,6 +14,7 @@ mod keyboard_arrows;
 mod league_promotion;
 mod round_calls;
 mod shared_textures;
+mod smart_driving;
 mod turning_prize;
 
 use crate::{
@@ -114,6 +115,14 @@ const REGISTRY: &[Registered] = &[
             description: "Swap reversed arrow keys on an iPad keyboard",
         },
         add: keyboard_arrows::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: smart_driving::ID,
+            name: "Smart Driving",
+            description: "Robots steer around pits and brake near edges",
+        },
+        add: smart_driving::add,
     },
 ];
 

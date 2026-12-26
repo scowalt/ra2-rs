@@ -1,5 +1,8 @@
 //! Computer players use the same controller and actuator path as human players.
-use super::{Phase, Session, ai_controls, ai_tactics};
+use super::{
+    Phase, Session, ai_controls,
+    ai_tactics::{self, Tactic},
+};
 use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
@@ -10,7 +13,41 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude::Velocity;
 use std::{collections::BTreeMap, f32::consts::PI};
 
-pub(super) struct Brain {
+pub(crate) struct ComputerPlayers;
+impl Plugin for ComputerPlayers {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            FixedUpdate,
+            (plan, act)
+                .chain()
+                .after(crate::multiplayer::world::controls)
+                .before(crate::gameplay::smart_zones::update)
+                .before(crate::gameplay::drive::motors),
+        );
+    }
+}
+
+pub(crate) struct Course {
+    pub robot: u32,
+    pub forward: Vec2,
+    pub steers: bool,
+    pub tactic: Tactic,
+    pub target: Option<u32>,
+    pub destination: Option<Vec2>,
+    pub direction: Vec2,
+    pub waiting: bool,
+    pub throttle: f32,
+    pub turn: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct Drivers {
+    pub courses: Vec<Course>,
+    by_robot: BTreeMap<u32, Brain>,
+    facing: BTreeMap<Entity, f32>,
+}
+
+struct Brain {
     body: Entity,
     tactics: ai_tactics::Tactics,
     controls: AiControls,
@@ -86,7 +123,7 @@ pub(crate) fn computer_drives(net: Option<&crate::multiplayer::Multiplayer>, rob
     net.map_or(robot != 1, |net| net.computer_drives(robot as usize - 1))
 }
 
-pub(crate) fn update(
+pub(crate) fn plan(
     mut session: ResMut<Session>,
     nav: Res<Navigation>,
     net: Res<crate::multiplayer::Multiplayer>,
@@ -94,17 +131,18 @@ pub(crate) fn update(
     poses: Query<&Transform, With<RobotBody>>,
     velocities: Query<&Velocity, With<RobotBody>>,
     arena_poses: Query<&Transform, Without<RobotBody>>,
-    mut brains: Local<BTreeMap<u32, Brain>>,
-    mut facing_cache: Local<BTreeMap<Entity, f32>>,
 ) {
+    let session = &mut *session;
+    let Drivers {
+        courses,
+        by_robot,
+        facing,
+    } = &mut session.drivers;
+    courses.clear();
     if (session.network && (!session.authority || session.net_waiting || session.net_paused))
         || (!session.network && nav.page != Page::Match)
         || session.phase != Phase::Playing
     {
-        if session.robots.is_empty() || session.phase == Phase::Setup {
-            brains.clear();
-            facing_cache.clear();
-        }
         return;
     }
     let mode = session.mode;
@@ -114,7 +152,7 @@ pub(crate) fn update(
         .filter_map(|robot| {
             let body = *robot.bodies.first()?;
             let pose = poses.get(body).ok()?;
-            let nose = *facing_cache.entry(body).or_insert_with(|| {
+            let nose = *facing.entry(body).or_insert_with(|| {
                 let Some(document) = &robot.document else {
                     return 0.0;
                 };
@@ -191,10 +229,9 @@ pub(crate) fn update(
             })
         })
         .collect();
-    let session = &mut *session;
     let geometry = &session.arena_state.ai_obstacles;
     let network = session.network.then_some(&*net);
-    for robot in &mut session.robots {
+    for robot in &session.robots {
         if !computer_drives(network, robot.id) || !robot.running {
             continue;
         }
@@ -205,13 +242,13 @@ pub(crate) fn update(
             continue;
         };
         let body = robot.bodies[0];
-        if brains
+        if by_robot
             .get(&robot.id)
             .is_some_and(|brain| brain.body != body)
         {
-            brains.remove(&robot.id);
+            by_robot.remove(&robot.id);
         }
-        let brain = brains.entry(robot.id).or_insert_with(|| {
+        let brain = by_robot.entry(robot.id).or_insert_with(|| {
             let handling = native_handling(&bindings(&catalog), &document.name);
             Brain {
                 body,
@@ -219,7 +256,7 @@ pub(crate) fn update(
                 controls: AiControls::computer(ai_controls::WiringAnalysis::facing(
                     document,
                     rig,
-                    facing_cache[&body],
+                    facing[&body],
                 )),
                 obstacles: Vec::new(),
                 scan_timer: 0.0,
@@ -263,7 +300,7 @@ pub(crate) fn update(
         let waiting = brain.stuck.update(
             decision.target.zip(target.map(|p| Vec2::new(p.x, p.z))),
             location,
-            decision.tactic == ai_tactics::Tactic::Recover,
+            decision.tactic == Tactic::Recover,
             session.immobility_countdown[robot.id as usize - 1] > 0,
             crate::STEP as f32,
         );
@@ -339,48 +376,74 @@ pub(crate) fn update(
         }
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
-        let reverse_allowed = matches!(
-            decision.tactic,
-            ai_tactics::Tactic::Recover | ai_tactics::Tactic::Flee
-        );
+        let reverse_allowed = matches!(decision.tactic, Tactic::Recover | Tactic::Flee);
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
         let follows = brain.avoids_edge || faces || decision.destination.is_some() && !waiting;
         let drive = brain.drive.or(faces.then_some((0.0, 0.0)));
-        let intent = if let Some((forward, turn)) = drive.filter(|_| follows) {
-            ai_controls::Intent {
-                forward,
-                turn: -turn,
-                fire: false,
-            }
+        let (throttle, turn) = if let Some((throttle, turn)) = drive.filter(|_| follows) {
+            (throttle, -turn)
+        } else if waiting || direction == Vec2::ZERO {
+            (0.0, if waiting { 0.0 } else { turn })
+        } else if dot < -0.5 {
+            (if reverse_allowed { -0.5 } else { 0.0 }, turn)
         } else {
-            ai_controls::Intent {
-                forward: if direction == Vec2::ZERO {
-                    0.0
-                } else if dot < -0.5 && reverse_allowed {
-                    -0.5
-                } else if dot < -0.5 {
-                    0.0
-                } else {
-                    dot.max(0.25)
-                } * f32::from(!waiting),
-                turn: if waiting { 0.0 } else { turn },
-                fire: false,
-            }
+            (dot.max(0.25), turn)
+        };
+        courses.push(Course {
+            robot: robot.id,
+            forward,
+            steers: brain.controls.steers(),
+            tactic: decision.tactic,
+            target: decision.target,
+            destination: decision.destination.map(Vec2::from),
+            direction,
+            waiting,
+            throttle,
+            turn,
+        });
+    }
+}
+
+pub(crate) fn act(mut session: ResMut<Session>, poses: Query<&Transform, With<RobotBody>>) {
+    if session.drivers.courses.is_empty() {
+        return;
+    }
+    let session = &mut *session;
+    let positions: BTreeMap<u32, Vec3> = session
+        .robots
+        .iter()
+        .filter_map(|robot| {
+            let pose = poses.get(*robot.bodies.first()?).ok()?;
+            Some((robot.id, pose.translation))
+        })
+        .collect();
+    for course in &session.drivers.courses {
+        let Some(robot) = session.robots.iter_mut().find(|r| r.id == course.robot) else {
+            continue;
+        };
+        let (Some(document), Some(rig)) = (&robot.document, &robot.rig) else {
+            continue;
+        };
+        let Some(brain) = session.drivers.by_robot.get_mut(&robot.id) else {
+            continue;
         };
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
             && (rig.pneumatic.capacity <= 0.0 || rig.pneumatic.fraction() > 0.08);
         let (fire, spin_up) = weapon_intent(
-            self_position,
-            target,
-            forward,
+            positions.get(&robot.id).copied().unwrap_or(Vec3::ZERO),
+            course.target.and_then(|id| positions.get(&id).copied()),
+            course.forward,
             &brain.obstacles,
-            resources && !waiting && decision.tactic != ai_tactics::Tactic::Recover,
+            resources && !course.waiting && course.tactic != Tactic::Recover,
         );
-        let samples = brain
-            .controls
-            .samples_with_spin(ai_controls::Intent { fire, ..intent }, spin_up);
+        let intent = ai_controls::Intent {
+            forward: course.throttle,
+            turn: course.turn,
+            fire,
+        };
+        let samples = brain.controls.samples_with_spin(intent, spin_up);
         let mut commands = robot.controls.evaluate(document, &samples);
         for (command, old) in commands.iter_mut().zip(&robot.commands) {
             command.fire |= old.fire;
