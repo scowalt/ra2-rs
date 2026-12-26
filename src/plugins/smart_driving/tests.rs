@@ -145,6 +145,31 @@ fn hall() -> Floors {
 }
 
 #[test]
+fn a_robot_with_one_wheel_on_the_lip_drives_back_before_it_loses_grip() {
+    let floor = hall();
+    let at = Vec3::new(-18.8, 0.3, 0.);
+    let goal = Vec3::new(-19.9, 0.3, 4.);
+    let wheel = Vec3::new(-19.85, 0.2, -0.3);
+    for direction in [-1., 1.] {
+        let mut course = Course {
+            forward: Vec2::new(-0.25, 0.97).normalize() * direction,
+            ..course(goal.xz(), false)
+        };
+        memory().steer(
+            &mut course,
+            &floor,
+            &[],
+            at,
+            Some(goal),
+            Vec2::ZERO,
+            [wheel],
+            false,
+        );
+        assert_eq!((course.throttle * direction, course.turn), (-1., 0.));
+    }
+}
+
+#[test]
 fn a_wheel_already_over_the_edge_does_not_stop_the_robot_driving_back_on() {
     let mut course = course(Vec2::X, false);
     let at = Vec3::new(-19., 0.3, 0.);
@@ -368,6 +393,30 @@ fn a_robot_attacks_an_opponent_at_the_edge_from_the_side_of_the_floor() {
 }
 
 #[test]
+fn a_robot_pivoting_on_its_front_axle_brakes_instead_of_rushing_past_the_opponent() {
+    let floor = hall();
+    let motion = Vec2::X * 1.64;
+    let mut driver = memory();
+    driver.front_axle = 1.31;
+    for z in [-6., 6.] {
+        let goal = Vec3::new(4.3, 0.3, z);
+        let mut course = course(goal.xz(), false);
+        driver.steer(
+            &mut course,
+            &floor,
+            &[],
+            Vec3::Y * 0.3,
+            Some(goal),
+            motion,
+            [],
+            false,
+        );
+        assert!(course.throttle < 0., "accelerates towards {goal}");
+        assert!(course.turn * z < 0.);
+    }
+}
+
+#[test]
 fn a_robot_keeps_leaving_a_trap_after_its_front_axle_is_clear() {
     let mut driver = memory();
     driver.front_axle = 1.3;
@@ -508,6 +557,18 @@ fn a_robot_finds_its_way_out_of_the_pit_and_onto_the_bridge() {
     on_the_bridge("AI/Team0/Bot0.bot", start, opponent, |_, _, me| {
         me.x.abs() < 3. && me.z.abs() < 2.6 && me.y > -0.5
     });
+}
+
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_fast_turning_robot_rounds_the_corner_at_the_top_of_the_ramp() {
+    let start = Vec3::new(0., -2.23, 3.);
+    for opponent in [Vec3::new(8., -0.72, -6.), Vec3::new(6.7, -0.72, -11.5)] {
+        on_the_bridge("AI/Team3/Bot2.bot", start, opponent, |time, player, me| {
+            assert!(time < 30., "missed {opponent}, now at {me}");
+            me.distance(player) < 2.4
+        });
+    }
 }
 
 #[test]
