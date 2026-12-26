@@ -1,7 +1,9 @@
 //! Original team-selection/HQ layouts bound to native Teams.txt and team BOT slots.
 pub(crate) mod data;
 pub(crate) mod event;
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg_attr(not(any(target_os = "ios", target_os = "macos")), allow(dead_code))]
 pub(crate) mod pack;
 use crate::{
     Options,
@@ -285,7 +287,12 @@ impl Headquarters {
             return Ok(());
         }
         if name == "files button" {
-            return pick_files(self.root.clone());
+            #[cfg(target_os = "macos")]
+            return macos::pick(&self.root);
+            #[cfg(target_os = "ios")]
+            return crate::ios::robot_files::pick(self.root.clone());
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            return Err("Adding robots from Files works on Mac, iPhone and iPad.".into());
         }
         if name == "cancel button" || name == "no button" || name == "close button" {
             self.dialog = None;
@@ -490,6 +497,7 @@ pub(crate) fn input(
     data: Option<Res<data::NativeData>>,
     battle: Res<crate::battle::Session>,
     mut competition: ResMut<event::Event>,
+    #[cfg(target_os = "macos")] _: bevy::ecs::system::NonSendMarker,
 ) {
     if !matches!(nav.page, Page::TeamSelect | Page::TeamHQ) {
         return;
@@ -582,14 +590,6 @@ pub(crate) fn input(
         }
         hq.revision += 1;
     }
-}
-#[cfg(target_os = "ios")]
-fn pick_files(root: PathBuf) -> Result<(), String> {
-    crate::ios::robot_files::pick(root)
-}
-#[cfg(not(target_os = "ios"))]
-fn pick_files(_root: PathBuf) -> Result<(), String> {
-    Err("Adding robots from Files works on iPhone and iPad.".into())
 }
 fn receive_pack(
     mut hq: ResMut<Headquarters>,
@@ -1040,7 +1040,7 @@ mod tests {
             );
             assert_eq!(
                 routed,
-                Err("Adding robots from Files works on iPhone and iPad.".into())
+                Err("Adding robots from Files works on Mac, iPhone and iPad.".into())
             );
         }
         let _ = std::fs::remove_dir_all(&root);
