@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(target_os = "macos", test))]
+mod import;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -83,7 +85,7 @@ impl Locations {
         }
         #[cfg(target_os = "macos")]
         if self.executable.as_deref().and_then(bundle_parent).is_some() {
-            return macos::choose_game_folder();
+            return macos::choose_game_files();
         }
         let app = env!("CARGO_PKG_NAME");
         Err(format!(
@@ -211,9 +213,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    struct Sandbox(PathBuf);
+    pub(super) struct Sandbox(pub(super) PathBuf);
     impl Sandbox {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let p = std::env::temp_dir().join(format!(
                 "ra2-launch-{}-{}",
                 std::process::id(),
@@ -222,7 +224,7 @@ mod tests {
             std::fs::create_dir_all(&p).unwrap();
             Self(std::fs::canonicalize(p).unwrap())
         }
-        fn game(&self, name: impl AsRef<Path>) -> PathBuf {
+        pub(super) fn game(&self, name: impl AsRef<Path>) -> PathBuf {
             let p = self.0.join(name);
             for d in ["UI", "Components", "Arenas"] {
                 std::fs::create_dir_all(p.join(d)).unwrap();
