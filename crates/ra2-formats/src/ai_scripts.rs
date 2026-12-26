@@ -1,5 +1,6 @@
-//! Zone and trigger names from the original AI scripts. The scripts are only
-//! tokenized, never executed. Anything unusual yields no triggers, not an error.
+//! What the original AI scripts say about each robot: the controls that they press for a
+//! SmartZone, and what they do while the robot is upside down. The scripts are only
+//! tokenized, never executed. Anything unusual yields nothing, not an error.
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,11 +81,13 @@ fn texts(value: &[Token]) -> Option<Vec<String>> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Zone {
-    name: Option<String>,
+struct Script {
+    zone: Option<String>,
     triggers: Option<Vec<String>>,
+    own_invert_handler: bool,
+    invertible: bool,
 }
-fn class_defaults(source: &str, out: &mut BTreeMap<String, Zone>) {
+fn class_defaults(source: &str, out: &mut BTreeMap<String, Script>) {
     let tokens = tokens(source);
     let mut current: Option<String> = None;
     for i in 0..tokens.len() {
@@ -98,17 +101,20 @@ fn class_defaults(source: &str, out: &mut BTreeMap<String, Zone>) {
         let Some(class) = &current else {
             continue;
         };
+        if word(at(0), "def") && word(at(1), "InvertHandler") {
+            out.get_mut(class).unwrap().own_invert_handler = true;
+        }
         if word(at(0), "self")
             && mark(at(1), '.')
             && mark(at(3), '=')
             && let Some(Token::Word(field)) = at(2)
         {
             // The first literal is the constructor's default.
-            let zone = out.get_mut(class).unwrap();
+            let script = out.get_mut(class).unwrap();
             match field.as_str() {
-                "zone" if zone.name.is_none() => zone.name = text(at(4)).cloned(),
-                "trigger" | "triggers" if zone.triggers.is_none() => {
-                    zone.triggers = texts(&tokens[i + 4..])
+                "zone" if script.zone.is_none() => script.zone = text(at(4)).cloned(),
+                "trigger" | "triggers" if script.triggers.is_none() => {
+                    script.triggers = texts(&tokens[i + 4..])
                 }
                 _ => (),
             }
@@ -116,7 +122,7 @@ fn class_defaults(source: &str, out: &mut BTreeMap<String, Zone>) {
     }
 }
 /// `createAIForRobot` uses the first exact name in Bindings.py, even if its class is missing.
-fn robots(source: &str, classes: &BTreeMap<String, Zone>) -> BTreeMap<String, Zone> {
+fn robots(source: &str, classes: &BTreeMap<String, Script>) -> BTreeMap<String, Option<Script>> {
     let tokens = tokens(source);
     let mut out = BTreeMap::new();
     for i in 0..tokens.len() {
@@ -137,8 +143,8 @@ fn robots(source: &str, classes: &BTreeMap<String, Zone>) -> BTreeMap<String, Zo
         let std::collections::btree_map::Entry::Vacant(entry) = out.entry(robot.clone()) else {
             continue;
         };
-        let Some(mut zone) = classes.get(class).cloned() else {
-            entry.insert(Zone::default());
+        let Some(mut script) = classes.get(class).cloned() else {
+            entry.insert(None);
             continue;
         };
         for n in 5..call.len() {
@@ -146,24 +152,36 @@ fn robots(source: &str, classes: &BTreeMap<String, Zone>) -> BTreeMap<String, Zo
                 continue;
             }
             match text(call.get(n)).map(String::as_str) {
-                Some("zone") => zone.name = text(call.get(n + 2)).cloned().or(zone.name),
+                Some("zone") => script.zone = text(call.get(n + 2)).cloned().or(script.zone),
                 Some("trigger" | "triggers") => {
-                    zone.triggers = texts(&call[n + 2..]).or(zone.triggers)
+                    script.triggers = texts(&call[n + 2..]).or(script.triggers)
                 }
+                Some("invertible") => script.invertible = word(call.get(n + 2), "True"),
                 _ => (),
             }
         }
-        entry.insert(zone);
+        entry.insert(Some(script));
     }
     out
 }
 
-/// What the original computer players do with a named SmartZone.
-#[derive(Clone, Debug, Default)]
-pub struct ZoneTriggers {
-    robots: BTreeMap<String, Zone>,
+/// What a computer player of the original does while its robot is upside down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Overturned<Control = String> {
+    /// `'invertible': True`: it fights on, with throttle and turn reversed.
+    FightsOn,
+    /// The common `InvertHandler`: it drives in eight directions, one after the other.
+    DrivesAbout,
+    /// Its class's own `InvertHandler`: it presses these controls once a second.
+    Strikes(Vec<Control>),
 }
-impl ZoneTriggers {
+
+/// What the original computer players do, by the name of the robot.
+#[derive(Clone, Debug, Default)]
+pub struct AiScripts {
+    robots: BTreeMap<String, Option<Script>>,
+}
+impl AiScripts {
     pub fn load(root: &Path) -> Self {
         let mut bindings = String::new();
         let mut classes = vec![];
@@ -203,19 +221,33 @@ impl ZoneTriggers {
             robots: robots(bindings, &defaults),
         }
     }
+    fn script(&self, robot: &str) -> Option<&Script> {
+        self.robots.get(robot)?.as_ref()
+    }
+    /// The controls that it presses while an opponent is in the named SmartZone.
     pub fn triggers(&self, robot: &str, zone: &str) -> &[String] {
         let zone = zone.trim();
-        self.robots
-            .get(robot)
-            .filter(|binding| {
+        self.script(robot)
+            .filter(|script| {
                 !zone.is_empty()
-                    && binding
-                        .name
+                    && script
+                        .zone
                         .as_ref()
                         .is_some_and(|n| n.trim().eq_ignore_ascii_case(zone))
             })
-            .and_then(|binding| binding.triggers.as_deref())
+            .and_then(|script| script.triggers.as_deref())
             .unwrap_or_default()
+    }
+    /// `None` for a robot that has no script.
+    pub fn overturned(&self, robot: &str) -> Option<Overturned> {
+        let script = self.script(robot)?;
+        if script.invertible {
+            Some(Overturned::FightsOn)
+        } else if script.own_invert_handler {
+            script.triggers.clone().map(Overturned::Strikes)
+        } else {
+            Some(Overturned::DrivesAbout)
+        }
     }
 }
 
@@ -234,14 +266,22 @@ class Striker(AI.SuperAI):
         if 'triggers' in args: self.triggers = args['triggers']
     def Tick(self):
         self.zone = "later"
+    def InvertHandler(self):
+        while 1:
+            for trigger in self.triggers: self.Input(trigger, 0, 1)
 class Lifter(AI.SuperAI):
     def __init__(self, **args):
         self.zone = "flip"
         self.trigger = "Flip"
+    def InvertHandler(self):
+        while 1: self.Input(self.trigger, 0, 1)
 class Turner(AI.SuperAI):
     def __init__(self, **args):
         self.zone = "whipzone"
         if 'zone' in args: self.zone = args['zone']
+class Whirler(AI.SuperAI):
+    def __init__(self, **args):
+        self.trigger = 'Spin'
 "#;
     const BINDINGS: &str = r#"
 def load(list):
@@ -252,10 +292,13 @@ def load(list):
     list.append( ("Odd", "NoSuchClass", {
         'zone': "weapon", 'triggers': ['Fire'] }) )
     list.append( ("Single", "Lifter", { 'trigger': 'Up' }) )
+    list.append( ("Top", "Whirler", {}) )
+    list.append( ("Either Way", "Striker", { 'invertible': True, 'turn': 20 }) )
+    list.append( ("One Way", "Striker", { 'invertible': False }) )
 "#;
     #[test]
     fn robot_entries_override_class_defaults_and_comments_are_ignored() {
-        let z = ZoneTriggers::parse(BINDINGS, [CLASSES]);
+        let z = AiScripts::parse(BINDINGS, [CLASSES]);
         assert_eq!(z.triggers("Paws", "Weapon"), ["LeftPaw", "RightPaw"]);
         assert!(z.triggers("PAWS", "weapon").is_empty());
         assert_eq!(z.triggers("Plain", "weapon"), ["Fire"]);
@@ -270,6 +313,26 @@ def load(list):
         assert!(z.triggers("Someone", "").is_empty());
     }
     #[test]
+    fn a_script_says_what_its_robot_does_upside_down() {
+        let strikes = |controls: &[&str]| {
+            let controls = controls.iter().map(|c| c.to_string()).collect();
+            Some(Overturned::Strikes(controls))
+        };
+        let scripts = AiScripts::parse(BINDINGS, [CLASSES]);
+        assert_eq!(
+            scripts.overturned("Paws"),
+            strikes(&["LeftPaw", "RightPaw"])
+        );
+        assert_eq!(scripts.overturned("Plain"), strikes(&["Fire"]));
+        assert_eq!(scripts.overturned("Single"), strikes(&["Up"]));
+        assert_eq!(scripts.overturned("Top"), Some(Overturned::DrivesAbout));
+        assert_eq!(scripts.overturned("Either Way"), Some(Overturned::FightsOn));
+        assert_eq!(scripts.overturned("One Way"), strikes(&["Fire"]));
+        for unscripted in ["Odd", "PAWS", "Someone"] {
+            assert_eq!(scripts.overturned(unscripted), None, "{unscripted}");
+        }
+    }
+    #[test]
     fn odd_or_missing_scripts_give_no_triggers() {
         for (bindings, class) in [
             ("", ""),
@@ -279,17 +342,17 @@ def load(list):
             ("\"\"\"never closed", "class A:\n self.triggers = ["),
         ] {
             assert!(
-                ZoneTriggers::parse(bindings, [class])
+                AiScripts::parse(bindings, [class])
                     .triggers("A", "weapon")
                     .is_empty()
             );
         }
-        let none = ZoneTriggers::load(Path::new("/nonexistent"));
+        let none = AiScripts::load(Path::new("/nonexistent"));
         assert!(none.triggers("Scout", "flip").is_empty());
     }
     #[test]
     fn only_the_first_matching_robot_supplies_a_script() {
-        let z = ZoneTriggers::parse(
+        let z = AiScripts::parse(
             "list.append(('Mine','Lifter'))\nlist.append(('Mine','Striker'))\nlist.append(('Other','Missing'))\nlist.append(('Other','Lifter'))",
             [CLASSES],
         );
