@@ -251,7 +251,6 @@ pub(super) fn begin_connection(editor: &mut Editor, index: usize) -> Result<(), 
             | "Cannon"
             | "Hovercraft"
             | "Magnet"
-            | "SmartZone"
     ) {
         return Err("This component has no controllable actions".into());
     }
@@ -1159,10 +1158,6 @@ fn activate(
                     view.placement_pick(point, *rect, editor, catalog)
                 } else {
                     view.pick(point, *rect, true)
-                        .or_else(|| {
-                            (editor.mode == Mode::Wiring && editor.zone_wiring)
-                                .then(|| view.pick_zone(&editor.document.robot, point, *rect))?
-                        })
                         .or_else(|| view.pick(point, *rect, false))
                 }
             {
@@ -2130,22 +2125,19 @@ mod slot_tests {
     }
 
     #[test]
-    fn a_click_reaches_a_zone_in_wiring_only_when_it_may() {
-        for allowed in [false, true] {
-            let mut app = workshop();
-            app.world_mut().resource_mut::<Editor>().zone_wiring = allowed;
-            let click = UiEvent::Activate {
-                name: "3d component placeholder".into(),
-                owner: String::new(),
-                point: Vec2::splat(50.),
-                double: false,
-            };
-            app.world_mut().resource_mut::<Events>().0.push(click);
-            app.update();
-            let editor = app.world().resource::<Editor>();
-            assert_eq!(matches!(editor.dialog, Some(Dialog::Connection)), allowed);
-            assert_eq!(editor.selected, allowed.then_some(1));
-        }
+    fn a_click_on_a_smart_zone_in_wiring_does_nothing() {
+        let mut app = workshop();
+        let click = UiEvent::Activate {
+            name: "3d component placeholder".into(),
+            owner: String::new(),
+            point: Vec2::splat(50.),
+            double: false,
+        };
+        app.world_mut().resource_mut::<Events>().0.push(click);
+        app.update();
+        let editor = app.world().resource::<Editor>();
+        assert!(editor.dialog.is_none());
+        assert_eq!(editor.selected, None);
     }
 
     #[test]
@@ -2531,7 +2523,7 @@ mod slot_tests {
         }
     }
     #[test]
-    fn devices_and_zones_can_be_wired_and_native_flame_actions_survive_editing() {
+    fn devices_but_not_zones_can_be_wired_and_native_flame_actions_survive_editing() {
         let mut editor = Editor::default();
         for class in [
             "Flamethrower",
@@ -2588,8 +2580,8 @@ mod slot_tests {
         assert_eq!(choose(&mut editor, first + 1, 1), "Fire");
         assert_eq!(choose(&mut editor, first + 2, 0), "Forward");
         assert_eq!(choose(&mut editor, first + 3, 1), "Activate");
-        assert_eq!(choose(&mut editor, first + 4, 1), "Activate");
         editor.selected_controller = Some(1);
+        assert!(begin_connection(&mut editor, first + 4).is_err());
         assert!(begin_connection(&mut editor, first + 5).is_err());
         // Wiring from elsewhere opens and is saved back unchanged.
         for binding in &mut editor.document.robot.bindings {

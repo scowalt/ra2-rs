@@ -11,7 +11,6 @@ mod enhanced_menus;
 #[cfg(any(target_os = "ios", test))]
 mod keyboard_arrows;
 mod league_promotion;
-mod player_zones;
 mod round_calls;
 mod smart_driving;
 mod turning_prize;
@@ -98,14 +97,6 @@ const REGISTRY: &[Registered] = &[
             description: "Swap reversed arrow keys on an iPad keyboard",
         },
         add: keyboard_arrows::add,
-    },
-    Registered {
-        item: PluginItem {
-            id: player_zones::ID,
-            name: "SmartZones for Players",
-            description: "Zones also fire the weapons of robots you drive",
-        },
-        add: player_zones::add,
     },
     Registered {
         item: PluginItem {
