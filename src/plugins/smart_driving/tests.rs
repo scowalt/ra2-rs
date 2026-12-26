@@ -114,11 +114,11 @@ fn a_robot_brakes_before_its_drive_wheels_reach_the_drop() {
 fn a_robot_slows_down_for_the_next_turn_and_turns_before_it_drives_on() {
     let ahead = Vec2::NEG_Y;
     let rolling = ahead * 4.;
-    assert_eq!(follow(ahead, ahead, 8., rolling, 0.4), (1., 0.));
-    assert_eq!(follow(ahead, ahead, 1., rolling, 0.4), (-1., 0.));
-    let (throttle, turn) = follow(ahead, Vec2::NEG_X, 8., rolling, 0.4);
+    assert_eq!(follow(ahead, ahead, 8., rolling, 0.4, 0.), (1., 0.));
+    assert_eq!(follow(ahead, ahead, 1., rolling, 0.4, 0.), (-1., 0.));
+    let (throttle, turn) = follow(ahead, Vec2::NEG_X, 8., rolling, 0.4, 0.);
     assert_eq!((throttle, turn.abs()), (-1., 1.));
-    let (throttle, other) = follow(ahead, Vec2::X, 8., Vec2::ZERO, 0.4);
+    let (throttle, other) = follow(ahead, Vec2::X, 8., Vec2::ZERO, 0.4, 0.);
     assert!(throttle > 0. && throttle < 1., "{throttle}");
     assert_eq!(other, -turn);
 }
@@ -161,7 +161,7 @@ fn a_robot_with_one_wheel_on_the_lip_drives_back_before_it_loses_grip() {
             &[],
             at,
             Some(goal),
-            Vec2::ZERO,
+            Velocity::zero(),
             [wheel],
             false,
         );
@@ -180,7 +180,7 @@ fn a_wheel_already_over_the_edge_does_not_stop_the_robot_driving_back_on() {
         &[],
         at,
         Some(Vec3::ZERO),
-        Vec2::X * 0.5,
+        Velocity::linear(Vec3::X * 0.5),
         [wheel],
         false,
     );
@@ -205,7 +205,7 @@ fn a_robot_turning_to_face_an_opponent_on_the_hill_holds_its_ground() {
             &[],
             Vec3::Y * 0.3,
             None,
-            Vec2::ZERO,
+            Velocity::zero(),
             [],
             false,
         );
@@ -228,7 +228,7 @@ fn a_car_backs_away_with_its_wheels_the_other_way_until_it_is_in_line() {
             &[],
             at,
             Some(goal),
-            Vec2::ZERO,
+            Velocity::zero(),
             [],
             false,
         );
@@ -253,7 +253,7 @@ fn a_robot_that_stands_backs_off_and_goes_forward_until_it_is_free() {
         for _ in 0..(seconds * SECOND as f32) as usize {
             let mut course = course(goal.xz(), false);
             let at = Vec3::new(x, 0.3, 0.);
-            let velocity = Vec2::X * speed;
+            let velocity = Velocity::linear(Vec3::X * speed);
             memory.steer(
                 &mut course,
                 &floors,
@@ -292,7 +292,7 @@ fn a_robot_that_frees_itself_rocks_towards_an_edge_but_does_not_roll_over_it() {
             let mut course = course(goal.xz(), false);
             course.forward = Vec2::X;
             let at = Vec3::new(-19.2, 0.3, 0.);
-            let velocity = Vec2::X * speed;
+            let velocity = Velocity::linear(Vec3::X * speed);
             memory.steer(
                 &mut course,
                 &table,
@@ -323,7 +323,7 @@ fn in_the_hall(at: Vec2, forward: Vec2, goal: Vec2, velocity: Vec2) -> (f32, f32
         &[],
         at,
         Some(goal),
-        velocity,
+        Velocity::linear(Vec3::new(velocity.x, 0., velocity.y)),
         [],
         false,
     );
@@ -362,7 +362,7 @@ fn a_stuck_robot_drives_away_from_a_drop_even_when_it_would_normally_rock_toward
                 &[],
                 at,
                 Some(opponent),
-                Vec2::ZERO,
+                Velocity::zero(),
                 [],
                 true,
             );
@@ -395,7 +395,7 @@ fn a_robot_attacks_an_opponent_at_the_edge_from_the_side_of_the_floor() {
 #[test]
 fn a_robot_pivoting_on_its_front_axle_brakes_instead_of_rushing_past_the_opponent() {
     let floor = hall();
-    let motion = Vec2::X * 1.64;
+    let motion = Velocity::linear(Vec3::X * 1.64);
     let mut driver = memory();
     driver.front_axle = 1.31;
     for z in [-6., 6.] {
@@ -433,7 +433,7 @@ fn a_robot_keeps_leaving_a_trap_after_its_front_axle_is_clear() {
         &[trap],
         Vec3::new(3.4, 0.3, 0.),
         Some(goal),
-        Vec2::X * 0.2,
+        Velocity::linear(Vec3::X * 0.2),
         [],
         false,
     );
@@ -459,7 +459,7 @@ fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
                 &[trap],
                 Vec3::new(x, 0.3, 0.),
                 Some(goal),
-                Vec2::X,
+                Velocity::linear(Vec3::X),
                 [],
                 false,
             );

@@ -159,7 +159,7 @@ fn steer(
             (Some(_), None, target) => target,
             (None, ..) => None,
         };
-        let velocity = velocities.get(body).map_or(Vec2::ZERO, |v| v.linear.xz());
+        let motion = velocities.get(body).copied().unwrap_or_default();
         let counting_out = session.immobility_countdown[robot.id as usize - 1] > 0;
         let wheels = tyres
             .iter_many(&robot.bodies)
@@ -177,7 +177,7 @@ fn steer(
             &traps,
             at,
             goal,
-            velocity,
+            motion,
             wheels,
             counting_out,
         );
@@ -193,13 +193,14 @@ impl Memory {
         traps: &[Rect],
         at: Vec3,
         goal: Option<Vec3>,
-        velocity: Vec2,
+        motion: Velocity,
         wheels: impl IntoIterator<Item = Vec3>,
         counting_out: bool,
     ) {
         if course.tactic == Tactic::Face {
             return;
         }
+        let velocity = motion.linear.xz();
         let (step, location, radius) = (crate::STEP as f32, at.xz(), self.radius);
         let trapped = traps.iter().any(|&trap| inside(trap, location, SINGED));
         self.heat = if trapped { self.heat + step } else { 0.0 };
@@ -241,6 +242,8 @@ impl Memory {
             (floors.clear_way(at, way, clear.min(OUTLOOK), radius), to_go)
         };
         let backs_off = matches!(course.tactic, Tactic::Recover | Tactic::Flee);
+        let sliding =
+            self.front_axle > 0.0 && !backs_off && velocity.perp_dot(way).abs() > velocity.dot(way);
         let (mut throttle, mut turn) = if way == Vec2::ZERO {
             (0.0, 0.0)
         } else if course.steers && !backs_off {
@@ -251,9 +254,14 @@ impl Memory {
                 heading > FRAC_PI_2 || falls(forward * AHEAD)
             };
             let pace = if self.backs { -2.0 } else { 2.0 };
-            follow(forward, way, to_go, velocity, pace)
-        } else if detour.is_some() {
-            follow(forward, way, to_go, velocity, 0.4)
+            follow(forward, way, to_go, velocity, pace, 0.0)
+        } else if detour.is_some() || sliding {
+            let yaw = if detour.is_some() && !course.steers {
+                motion.angular.y
+            } else {
+                0.0
+            };
+            follow(forward, way, to_go, velocity, 0.4, yaw)
         } else {
             head(forward, way, backs_off, course.robot)
         };
@@ -278,14 +286,29 @@ impl Memory {
             0.0
         };
         let travel = velocity * REACTION;
-        let loses_support = |wheel: Vec3| {
-            !floors.carries(at, wheel.xz() + travel, 0.) && floors.carries(at, wheel.xz(), 0.)
-        };
-        if velocity.length() > 0.3 && (falls(travel) || wheels.into_iter().any(loses_support)) {
+        let ahead = forward * AHEAD;
+        let rolling = velocity.length() > 0.3;
+        let mut brake = rolling && falls(travel);
+        let mut front_drop = false;
+        let mut rear_drop = false;
+        for wheel in wheels {
+            let wheel = wheel.xz();
+            let supported = |point| floors.carries(at, point, 0.0);
+            if !floors.carries(at, wheel, BRINK) {
+                front_drop |= !supported(wheel + ahead);
+                rear_drop |= !supported(wheel - ahead);
+            }
+            brake |= rolling && !supported(wheel + travel) && supported(wheel);
+        }
+        let away = if front_drop { -1.0 } else { 1.0 };
+        if front_drop != rear_drop && !falls(ahead * away) {
+            throttle = away;
+            turn = 0.0;
+        } else if brake {
             throttle = -velocity.normalize().dot(forward);
             turn *= 1.0 - throttle.abs();
-        } else if floors.brink(at, BRINK) && falls(forward * AHEAD) != falls(-forward * AHEAD) {
-            throttle = if falls(forward * AHEAD) { -1.0 } else { 1.0 };
+        } else if floors.brink(at, BRINK) && falls(ahead) != falls(-ahead) {
+            throttle = if falls(ahead) { -1.0 } else { 1.0 };
             turn = 0.0;
         } else if self.freeing > 0.0 {
             let power = (0.5 + 0.4 * (self.freeing % 2.0)).min(1.0);
@@ -334,9 +357,23 @@ fn head(forward: Vec2, direction: Vec2, backs_off: bool, robot: u32) -> (f32, f3
     (throttle, turn)
 }
 
-fn follow(forward: Vec2, way: Vec2, to_go: f32, velocity: Vec2, slowest: f32) -> (f32, f32) {
+fn follow(
+    forward: Vec2,
+    way: Vec2,
+    to_go: f32,
+    velocity: Vec2,
+    slowest: f32,
+    yaw: f32,
+) -> (f32, f32) {
     let heading = -forward.angle_to(way);
-    let turn = (heading * 2.0).clamp(-1.0, 1.0);
+    let rotation = yaw * REACTION;
+    let overshoots = rotation.signum() == heading.signum() && rotation.abs() > heading.abs();
+    let aim = if overshoots {
+        heading - rotation
+    } else {
+        heading
+    };
+    let turn = (aim * 2.0).clamp(-1.0, 1.0);
     let pace = if slowest < 0.0 {
         slowest
     } else {
