@@ -393,6 +393,41 @@ fn a_robot_attacks_an_opponent_at_the_edge_from_the_side_of_the_floor() {
 }
 
 #[test]
+fn a_robot_attacks_down_a_shallow_step_but_brakes_at_a_pit() {
+    let approach = |depth: f32| {
+        let profile = [(-5., 0.), (0., 0.), (0., -depth), (5., -depth)];
+        let mut triangles = Vec::new();
+        for &[(x, y), (next_x, next_y)] in profile.array_windows() {
+            let a = Vec3::new(x, y, -5.);
+            let b = Vec3::new(x, y, 5.);
+            let c = Vec3::new(next_x, next_y, 5.);
+            let d = Vec3::new(next_x, next_y, -5.);
+            triangles.extend([[a, b, c], [a, c, d]]);
+        }
+        let floor = Floors::new(&triangles).unwrap();
+        let goal = Vec3::new(1.75, 0.2 - depth, 0.);
+        let mut course = course(goal.xz(), false);
+        memory().steer(
+            &mut course,
+            &floor,
+            &[],
+            Vec3::new(-0.75, 0.1, 0.),
+            Some(goal),
+            Velocity::linear(Vec3::X),
+            [],
+            false,
+        );
+        course
+    };
+    assert!(approach(1.5).throttle < 0., "drove over a drop");
+    let step = approach(0.27);
+    assert!(
+        step.throttle > 0.9 && step.turn.abs() < 0.1,
+        "turned away or backed up at a step"
+    );
+}
+
+#[test]
 fn a_robot_pivoting_on_its_front_axle_brakes_instead_of_rushing_past_the_opponent() {
     let floor = hall();
     let motion = Velocity::linear(Vec3::X * 1.64);
