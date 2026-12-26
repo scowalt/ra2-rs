@@ -130,7 +130,12 @@ fn rotate_attach_by_drag(editor: &mut Editor, delta: f32) {
     }
 }
 
-fn select_component(editor: &mut Editor, catalog: &Catalog, key: &str, preserve_socket: bool) {
+pub(crate) fn select_component(
+    editor: &mut Editor,
+    catalog: &Catalog,
+    key: &str,
+    preserve_socket: bool,
+) {
     editor.catalog_selection = true;
     let family = catalog
         .styles_for(key)
@@ -971,12 +976,8 @@ fn activate(
         "power button" | "extenders button" | "mechanics button" | "mobility button"
         | "weapons button" | "extras button" => {
             editor.category = name.trim_end_matches(" button").into();
-            ui.scroll.remove("components grid");
-            if let Some(first) = catalog
-                .browse(&editor.category, editor.experimental)
-                .first()
-            {
-                select_component(editor, catalog, &first.key, false);
+            if let Some(open) = editor.layout.on_category_open {
+                open(editor, catalog, ui);
             }
         }
         "attach button" => {
@@ -1389,6 +1390,11 @@ pub(super) fn input(
             finish_auto_placement(&mut editor);
         }
         return;
+    }
+    if let Some([column, _]) = editor.selected_control_slot
+        && column >= editor.control_columns()
+    {
+        editor.selected_control_slot = None;
     }
     // Touch: tell the input adapter whether a part is being placed, and apply the two-finger
     // twist as a continuous (not stepped) rotation of that part.
@@ -2004,7 +2010,7 @@ pub fn samples(
 }
 
 #[cfg(test)]
-mod slot_tests {
+pub(crate) mod slot_tests {
     use super::*;
 
     /// The workshop's input with a robot that has a SmartZone in front of the camera and a button
@@ -2032,8 +2038,8 @@ mod slot_tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<crate::ui_sound::Sounds>()
-            .init_resource::<super::super::fit_map::Cache>()
-            .add_systems(Update, input);
+            .init_resource::<super::super::fit_map::Cache>();
+        super::super::add_input(&mut app);
         let world = app.world_mut();
         let mut output = world.resource_mut::<Output>();
         let region = Rect::new(0., 0., 100., 100.);
@@ -2276,7 +2282,7 @@ mod slot_tests {
         assert_eq!(editor.document.robot.controllers.len(), 9);
     }
 
-    fn workshop_with_panels() -> App {
+    pub(crate) fn workshop_with_panels() -> App {
         let mut app = workshop();
         app.insert_resource(crate::garage::Garage::simulation(
             crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, default()),
@@ -2311,7 +2317,7 @@ mod slot_tests {
         }
     }
 
-    fn wiring_click(app: &mut App, name: &str) {
+    pub(crate) fn wiring_click(app: &mut App, name: &str) {
         let click = UiEvent::Activate {
             name: name.into(),
             owner: "control grid".into(),
@@ -2857,7 +2863,7 @@ mod slot_tests {
         }
         assert_eq!(bindings(&editor), saved);
     }
-    fn mechanics_catalog() -> Catalog {
+    pub(crate) fn mechanics_catalog() -> Catalog {
         use super::super::catalog::ComponentAsset;
         let asset = |(hidden, sort): (&str, &str)| ComponentAsset {
             key: format!("components/part{hidden}.txt"),
@@ -2874,45 +2880,6 @@ mod slot_tests {
                 .map(|part| (asset(part).key.clone(), asset(part)))
                 .into(),
             ..Default::default()
-        }
-    }
-
-    #[test]
-    fn opening_a_category_selects_the_first_visible_part() {
-        let mut app = workshop();
-        app.insert_resource(mechanics_catalog());
-        for (experimental, first) in [
-            (false, "components/part.txt"),
-            (true, "components/part2.txt"),
-        ] {
-            let world = app.world_mut();
-            let mut editor = world.resource_mut::<Editor>();
-            editor.mode = Mode::Components;
-            editor.experimental = experimental;
-            editor.category = "power".into();
-            editor.selected = Some(1);
-            world
-                .resource_mut::<legacy_ui::State>()
-                .scroll
-                .insert("components grid".into(), 5);
-            world.resource_mut::<Events>().0.push(UiEvent::Activate {
-                name: "mechanics button".into(),
-                owner: String::new(),
-                point: Vec2::ZERO,
-                double: false,
-            });
-            app.update();
-            let editor = app.world().resource::<Editor>();
-            assert_eq!(editor.category, "mechanics");
-            assert_eq!(editor.component, first);
-            assert!(editor.catalog_selection);
-            assert!(editor.selected.is_none());
-            assert!(
-                !app.world()
-                    .resource::<legacy_ui::State>()
-                    .scroll
-                    .contains_key("components grid")
-            );
         }
     }
 

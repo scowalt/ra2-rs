@@ -54,9 +54,18 @@ pub enum Dialog {
     PaintExport,
     Help,
 }
+
+/// Applied for one frame, after Options and before Workshop input.
+#[derive(Default)]
+pub(crate) struct WorkshopLayout {
+    pub reserve_fourth_column: bool,
+    pub on_category_open: Option<fn(&mut Editor, &Catalog, &mut legacy_ui::State)>,
+}
+
 #[derive(Resource)]
 pub struct Editor {
     pub document: Workshop,
+    pub(crate) layout: WorkshopLayout,
     pub team_slot: Option<(usize, usize)>,
     pub team_root: Option<std::path::PathBuf>,
     pub return_page: Page,
@@ -147,12 +156,13 @@ impl Editor {
     /// Wiring starts at 3 × 3. A saved control in column four (BEAR's right paw)
     /// expands the grid when the original loads it, despite wiring.gib saying four.
     fn control_columns(&self) -> i32 {
-        if self
-            .document
-            .robot
-            .controllers
-            .iter()
-            .any(|c| c.position[0] == 3)
+        if self.layout.reserve_fourth_column
+            || self
+                .document
+                .robot
+                .controllers
+                .iter()
+                .any(|c| c.position[0] == 3)
         {
             4
         } else {
@@ -174,6 +184,7 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             document: Workshop::new(),
+            layout: default(),
             team_slot: None,
             team_root: None,
             return_page: Page::Main,
@@ -268,9 +279,24 @@ impl Editor {
 }
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
 pub struct Edit;
+#[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
+pub(crate) struct Configure;
+
+fn add_input(app: &mut App) {
+    fn reset(mut editor: ResMut<Editor>) {
+        editor.layout = default();
+    }
+    app.configure_sets(Update, Configure.in_set(Edit))
+        .add_systems(
+            Update,
+            (reset.before(Configure), controls::input.after(Configure)).in_set(Edit),
+        );
+}
+
 pub struct EditorPlugin;
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
+        add_input(app);
         app.init_resource::<Editor>()
             .init_resource::<fit_map::Cache>()
             .add_systems(
@@ -288,13 +314,9 @@ impl Plugin for EditorPlugin {
             .configure_sets(Update, (legacy_ui::Input, Edit, legacy_ui::Paint).chain())
             .add_systems(
                 Update,
-                (
-                    controls::input,
-                    viewport::update,
-                    viewport::highlight_selection,
-                    sync,
-                )
+                (viewport::update, viewport::highlight_selection, sync)
                     .chain()
+                    .after(controls::input)
                     .in_set(Edit),
             )
             .add_systems(Update, smoke::run.after(Edit).before(legacy_ui::Paint));
@@ -358,25 +380,26 @@ fn sync(
     garage: Res<crate::garage::Garage>,
     nav: Res<Navigation>,
     mut ui: ResMut<legacy_ui::State>,
-    mut last: Local<(u64, u64, Option<Mode>, bool)>,
+    mut last: Local<(u64, u64, Option<Mode>, i32)>,
     mut tips: Local<tips::Tips>,
 ) {
     let visible =
         nav.page == Page::Workshop || (nav.page == Page::Settings && nav.back == Page::Workshop);
     if !visible {
-        last.3 = false;
+        last.2 = None;
         return;
     }
+    let columns = editor.control_columns();
     let stamp = (
         editor.document.revision,
         editor.ui_revision,
         Some(editor.mode),
-        true,
+        columns,
     );
     if *last == stamp {
         return;
     }
-    let entering = !last.3 || last.2 != Some(editor.mode);
+    let entering = last.2 != Some(editor.mode);
     *last = stamp;
     ui.values.retain(|key, _| {
         matches!(
@@ -433,8 +456,7 @@ fn sync(
         if editor.mode == Mode::Components {
             panels::placement_buttons(&mut panel);
         } else if editor.mode == Mode::Wiring {
-            let columns = editor.control_columns().to_string();
-            panels::patch(&mut panel, "control grid", "Columns", &columns);
+            panels::patch(&mut panel, "control grid", "Columns", &columns.to_string());
             panels::patch(&mut panel, "control grid", "FitCells", "true");
         }
         ui.slots
@@ -601,7 +623,6 @@ fn sync(
         ui.viewports.insert(name.into());
     }
     if editor.mode == Mode::Wiring {
-        let columns = editor.control_columns();
         ui.cells.insert(
             "control grid".into(),
             (0..3 * columns)
