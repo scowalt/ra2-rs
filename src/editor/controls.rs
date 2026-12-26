@@ -9,7 +9,7 @@ use crate::{
     settings::EngineSettings,
 };
 use arena_core::{
-    editor::{chassis, paint},
+    editor::{Workshop, chassis, paint},
     robot::*,
     *,
 };
@@ -66,6 +66,23 @@ fn new_control(
         creating: true,
     });
     Ok(())
+}
+
+fn restore_revision(editor: &mut Editor, step: fn(&mut Workshop) -> bool) {
+    let selected = editor.selected_controller_index();
+    let count = editor.document.robot.controllers.len();
+    step(&mut editor.document);
+    let robot = &editor.document.robot;
+    // Moves preserve controller order. Adding or deleting a control can shift indices, not slots.
+    if let Some(index) = selected
+        && robot.controllers.len() == count
+    {
+        editor.selected_control_slot = Some(robot.controllers[index].position);
+    }
+    editor.outline = robot.chassis.bottom.clone();
+    editor.top = robot.chassis.top.clone();
+    editor.height = robot.chassis.height;
+    editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
 }
 
 fn swap_controller_positions(robot: &mut RobotDefinition, from: [i32; 2], to: [i32; 2]) {
@@ -1040,13 +1057,7 @@ fn activate(
                 paint::fill(&mut r.chassis, None, color)
             })?;
         }
-        "undo button" => {
-            editor.document.undo();
-            editor.outline = editor.document.robot.chassis.bottom.clone();
-            editor.top = editor.document.robot.chassis.top.clone();
-            editor.height = editor.document.robot.chassis.height;
-            editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
-        }
+        "undo button" => restore_revision(editor, Workshop::undo),
         "export button" => {
             editor.dialog = Some(Dialog::PaintExport);
             ui.values.insert(
@@ -1509,21 +1520,13 @@ pub(super) fn input(
             if editor.auto_position_focus {
                 finish_auto_placement(&mut editor);
             }
-            editor.document.undo();
-            editor.outline = editor.document.robot.chassis.bottom.clone();
-            editor.top = editor.document.robot.chassis.top.clone();
-            editor.height = editor.document.robot.chassis.height;
-            editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
+            restore_revision(&mut editor, Workshop::undo);
         }
         if ctrl && keys.just_pressed(KeyCode::KeyY) {
             if editor.auto_position_focus {
                 finish_auto_placement(&mut editor);
             }
-            editor.document.redo();
-            editor.outline = editor.document.robot.chassis.bottom.clone();
-            editor.top = editor.document.robot.chassis.top.clone();
-            editor.height = editor.document.robot.chassis.height;
-            editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
+            restore_revision(&mut editor, Workshop::redo);
         }
         if ctrl && keys.just_pressed(KeyCode::KeyS) && editor.team_slot.is_some() {
             if let Err(message) = save_team_slot(&mut editor) {
