@@ -50,15 +50,11 @@ pub(super) fn withdraw(
     }
     for &slot in &net.withdrawn {
         let id = u32::from(slot) + 1;
-        let Some(robot) = s.robots.iter_mut().find(|r| r.id == id && r.in_arena()) else {
-            continue;
-        };
-        robot.withdraw(&mut commands);
-        s.eliminated[usize::from(slot)] = true;
-        s.revision += 1;
-    }
-    // A snapshot from before the departure must not bring the slot back.
-    for &slot in &net.withdrawn {
+        if let Some(robot) = s.robots.iter_mut().find(|r| r.id == id && r.in_arena()) {
+            robot.withdraw(&mut commands);
+            s.revision += 1;
+        }
+        // Every frame: a snapshot from before the departure says otherwise.
         s.eliminated[usize::from(slot)] = true;
     }
     if s.local_slot.is_none() && s.robot(s.watched).is_some_and(|r| !r.in_arena()) {
@@ -488,7 +484,7 @@ pub(super) fn apply(
         let has_new_detach = latest.robots.iter().any(|r| {
             s.robots
                 .iter()
-                .find(|b| b.id == r.slot as u32 + 1 && b.in_arena())
+                .find(|b| b.id == r.slot as u32 + 1)
                 .is_some_and(|b| {
                     r.detached
                         .iter()
@@ -513,12 +509,7 @@ pub(super) fn apply(
             }
         }
         for state in &latest.robots {
-            // Snapshots from before a departure still describe the robot that was taken out.
-            let Some(robot) = s
-                .robots
-                .iter_mut()
-                .find(|r| r.id == state.slot as u32 + 1 && r.in_arena())
-            else {
+            let Some(robot) = s.robots.iter_mut().find(|r| r.id == state.slot as u32 + 1) else {
                 continue;
             };
             for &root in &state.detached {

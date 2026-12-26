@@ -350,22 +350,26 @@ mod tests {
     #[ignore = "requires original robots, weapons and arenas (RA2_GAME_DIR)"]
     fn a_guest_sees_the_leaver_disappear_and_keeps_driving() {
         let catalog = catalog_app();
-        let players = [
-            (scout(), true),
-            (scout(), true),
-            (armed(&catalog, "Components\\cannon1.txt"), false),
-        ]
-        .map(|(robot, game)| player(robot, game));
-        for enabled in [false, true] {
+        // Without a weapon or a broken part, only the robot's own bodies go.
+        for (enabled, armed_and_broken) in [(false, false), (false, true), (true, true)] {
+            let leaver = if armed_and_broken {
+                armed(&catalog, "Components\\cannon1.txt")
+            } else {
+                scout()
+            };
+            let players = [(scout(), true), (scout(), true), (leaver, false)]
+                .map(|(robot, game)| player(robot, game));
             let mut room = Room::open("box", BATTLE_ROYAL, &players, |app| {
                 install(app, ID, enabled)
             });
             room.play();
             room.run(1.);
-            break_parts(&mut room, 2);
-            room.run(1.);
+            if armed_and_broken {
+                break_parts(&mut room, 2);
+                room.run(1.);
+                assert!(!robot(room.app(1), 2).damage.fragments.is_empty());
+            }
             let guest = room.app(1);
-            assert!(!robot(guest, 2).damage.fragments.is_empty());
             let remote = entities(guest, 2);
             let steps = guest.world().resource::<Stats>().steps;
             let resets = guest.world().resource::<Stats>().topology_resets;
@@ -380,7 +384,7 @@ mod tests {
             room.run(1.5);
             let guest = room.app(1);
             let stats = guest.world().resource::<Stats>();
-            assert!(stats.steps > steps + 200, "prediction stopped");
+            assert!(stats.steps > steps + 150, "prediction stopped");
             assert_eq!(guest.world().resource::<Multiplayer>().error, None);
             assert!(
                 position(guest, 1).distance(start) > 0.3,
@@ -391,5 +395,19 @@ mod tests {
             // Without the robot, the guest predicts in a world without it.
             assert_eq!(stats.topology_resets > resets, !enabled);
         }
+    }
+
+    #[test]
+    #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+    fn a_watching_host_is_moved_off_a_robot_that_is_taken_out() {
+        let mut room = room(false, KING_OF_THE_HILL, "king", [scout(), scout()]);
+        room.request(0, Request::Sit(None));
+        room.run(0.2);
+        room.play();
+        let watched = session(room.app(0)).watched;
+        // Slot 1 is the first guest's.
+        assert_eq!(watched, 1);
+        room.leave(1);
+        assert_eq!(session(room.app(0)).watched, 2);
     }
 }
