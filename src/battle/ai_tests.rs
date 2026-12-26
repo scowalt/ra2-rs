@@ -1,3 +1,5 @@
+mod overturned;
+
 use super::{Phase, Session, ai};
 use crate::{
     config::GarageConfig,
@@ -559,21 +561,18 @@ fn native_ai_robots_approach_and_contact_each_other() {
     );
 }
 
-/// What robot 2's parts are asked for in each physics step, on the way to the motors.
 #[derive(Resource, Default)]
-struct Requests(Vec<Vec<arena_core::mechanism::Command>>);
+struct CommandsPerStep(Vec<Vec<arena_core::mechanism::Command>>);
 
-/// Robot 2 lies on its back in a duel, its opponent `offset` metres to the left and in front.
-/// It is held there: a test of the driver should not depend on whether a push rights it.
-fn held_upside_down(path: &str, offset: Vec2, seconds: usize) -> (Duel, Requests) {
-    let mut d = duel(path, offset / 4.);
+fn held_upside_down(path: &str, seconds: usize) -> (Duel, CommandsPerStep) {
+    let mut d = duel(path, Vec2::Y * 2.);
     d.app.world_mut().resource_mut::<Navigation>().page = Page::Match;
     d.app.init_resource::<crate::multiplayer::Multiplayer>();
-    d.app.init_resource::<Requests>();
+    d.app.init_resource::<CommandsPerStep>();
     add_computers(&mut d.app);
     d.app.add_systems(
         FixedUpdate,
-        (|battle: Res<Session>, mut seen: ResMut<Requests>| {
+        (|battle: Res<Session>, mut seen: ResMut<CommandsPerStep>| {
             seen.0.push(battle.robots[1].commands.clone());
         })
         .after(ai::update)
@@ -598,7 +597,11 @@ fn held_upside_down(path: &str, offset: Vec2, seconds: usize) -> (Duel, Requests
         }
         d.app.update();
     }
-    let seen = std::mem::take(&mut *d.app.world_mut().resource_mut::<Requests>());
+    let seen = d
+        .app
+        .world_mut()
+        .remove_resource::<CommandsPerStep>()
+        .unwrap();
     (d, seen)
 }
 
@@ -615,7 +618,7 @@ fn an_upside_down_robot_presses_its_own_weapon_controls_once_a_second() {
         ("AI/Team2/Bot2.bot", &["LeftPaw", "RightPaw"]),
         ("AI/Team5/Bot1.bot", &["JabLeft", "JabRight"]),
     ] {
-        let (d, seen) = held_upside_down(path, Vec2::Y * 8., 4);
+        let (d, seen) = held_upside_down(path, 4);
         let name = &d.robot.name;
         for (part, component) in d.robot.components.iter().enumerate() {
             let own = d.robot.bindings.iter().any(|wire| {
