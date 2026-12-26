@@ -30,9 +30,13 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `enhanced-menus` | Quick Import fills the first empty slot when none is selected. Repair All repairs as many parts as time permits. | Import Bot waits for a slot selection. The repair bench has Repair Item and Finished. |
 | `turning-prize` | The prize turns in the event results window. | It stands still. |
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
+| `computer-takeover` | The host's computer drives the robot of a player who leaves an online match, and stands in for one who falls silent. | The robot is taken out of the arena at once, its status panel goes dark, and the others play on. |
+| `shared-textures` | Players see each other's custom part textures. | No texture is sent. Each machine draws every part from its own files. |
 | `keyboard-arrows` | On iPad, **Keyboard Arrows** swaps Up and Down or Left and Right on a physical keyboard while you drive. Each pair must be wired backward, with one key per direction. | The robot gets the key you press, even if Up drives it backward. |
 
-In multiplayer the host decides whether `commentary` plays and sends the sounds to guests.
+In multiplayer the host decides for the whole room. It decides whether `commentary` plays and sends
+the sounds to guests, and whether `computer-takeover` and `shared-textures` apply. A guest's own
+switches for these three change nothing.
 
 On iPad, turn on **Options > Plugins > Keyboard Arrows** and select **OK** to correct reversed
 arrows. The touch stick still steers toward your finger either way. The switch never rewrites
@@ -64,6 +68,7 @@ default:
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
 | `touch::HardwareKeys`, the physical keys held this frame | combine them with touch buttons as pressed | `keyboard-arrows` |
 | `gamepad::Pads`, extra key and missing-device levels for this frame | no extra input | `auto-gamepad` |
+| `multiplayer::rules::Wanted`, what the host adds to online play in this frame | nothing | `computer-takeover`, `shared-textures` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
 
 ## Adding one

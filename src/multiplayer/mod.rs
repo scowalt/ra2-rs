@@ -4,9 +4,12 @@ pub(crate) mod chat;
 pub(crate) mod check;
 mod contacts;
 pub(crate) mod prediction;
+pub(crate) mod rules;
 mod service;
 #[cfg(test)]
 mod takeover_tests;
+#[cfg(test)]
+pub(crate) mod testing;
 mod textures;
 mod ui;
 pub(crate) mod world;
@@ -114,6 +117,14 @@ pub(crate) struct Multiplayer {
     pub input_generation: u64,
     pub pause_barrier_tick: u64,
     settings: Settings,
+    /// What the host of this room adds to the original's online play.
+    rules: HostRules,
+    /// The rules this host last asked its session for.
+    wanted_rules: HostRules,
+    /// Slots of players who left, whose robots leave the arena.
+    withdrawn: BTreeSet<u8>,
+    /// By slot: what to say about images that are too large, once textures are shared.
+    unshared: BTreeMap<u8, String>,
     /// Password of the room this player hosts. Blank leaves it open.
     room_password: String,
     /// The password field of the settings screen, until the host accepts it.
@@ -186,6 +197,10 @@ impl Default for Multiplayer {
                 hazards: true,
                 weight: None,
             },
+            rules: HostRules::default(),
+            wanted_rules: HostRules::default(),
+            withdrawn: BTreeSet::new(),
+            unshared: BTreeMap::new(),
             room_password: String::new(),
             password_draft: String::new(),
             password_prompt: None,
@@ -314,6 +329,7 @@ impl Multiplayer {
     fn update_roster(
         &mut self,
         settings: Settings,
+        rules: HostRules,
         players: Vec<Player>,
         seats: Seats,
         epoch: u64,
@@ -336,6 +352,8 @@ impl Multiplayer {
             }
         }
         self.settings = settings;
+        self.rules = rules;
+        self.tell_unshared();
         self.textures
             .retain_slots(|slot| players.iter().any(|p| p.slot == slot));
         self.players = players;
@@ -355,16 +373,32 @@ impl Multiplayer {
         }
     }
     /// Images of a robot on this machine, for players whose files differ.
-    fn paint(&mut self, robot: &arena_core::robot::RobotDefinition, catalog: &Catalog) -> Paint {
+    fn paint(
+        &mut self,
+        slot: u8,
+        robot: &arena_core::robot::RobotDefinition,
+        catalog: &Catalog,
+    ) -> Paint {
         let (paint, too_large) = textures::collect(robot, catalog);
-        if !too_large.is_empty() {
-            self.chat.log.lobby_notice(&format!(
+        if too_large.is_empty() {
+            self.unshared.remove(&slot);
+        } else {
+            let line = format!(
                 "{}: too large to share with other players: {}",
                 robot.name,
                 too_large.join(", ")
-            ));
+            );
+            self.unshared.insert(slot, line);
+            self.tell_unshared();
         }
         paint
+    }
+    fn tell_unshared(&mut self) {
+        if self.rules.share_textures {
+            for line in std::mem::take(&mut self.unshared).into_values() {
+                self.chat.log.lobby_notice(&line);
+            }
+        }
     }
     fn choose(
         &mut self,
@@ -388,11 +422,12 @@ impl Multiplayer {
         let digest = *blake3::hash(&bytes).as_bytes();
         validate_bot(&e.robot)?;
         self.bots.insert(digest, e.robot.clone());
-        let paint = self.paint(&e.robot, catalog);
+        let slot = self.slot().unwrap_or(0) as u8;
+        let paint = self.paint(slot, &e.robot, catalog);
         self.selected = Some(index);
         Ok(Request::Select(
             Player {
-                slot: self.slot().unwrap_or(0) as u8,
+                slot,
                 computer: false,
                 alias: if self.name.trim().is_empty() {
                     "Player".into()
@@ -428,7 +463,7 @@ impl Multiplayer {
         let bytes = ra2_formats::bot::encode(&entry.robot)?;
         let digest = *blake3::hash(&bytes).as_bytes();
         self.bots.insert(digest, entry.robot.clone());
-        let paint = self.paint(&entry.robot, catalog);
+        let paint = self.paint(slot as u8, &entry.robot, catalog);
         self.send(Request::Computer(
             Player {
                 slot: slot as u8,
@@ -450,27 +485,34 @@ impl Multiplayer {
             .iter()
             .any(|p| p.slot as usize == slot && p.computer)
     }
-    /// Whether the host has heard nothing from this player for a few seconds.
+    /// Whether the computer stands in for a player the host has heard nothing from for a few
+    /// seconds. Without that rule their robot gets no input.
     fn silent(&self, slot: usize) -> bool {
         self.host
+            && self.rules.computer_stands_in
             && self.seats.iter().any(|(peer, seat)| {
                 *seat == Seat::Robot(slot as u8)
                     && self.peers.get(&(peer.0 as u8)).is_some_and(|p| p.stale)
             })
     }
-    /// The host's computer drives its own opponents and the robots of players who are gone.
-    /// It also stands in for a silent player: a robot that stops moving is counted out
-    /// after 15 seconds, no later than the connection times out.
+    /// The host's computer drives its own opponents. Under its rule it also drives the robots of
+    /// players who are gone, and stands in for a silent player: a robot that stops moving is
+    /// counted out after 15 seconds, no later than the connection times out.
     pub(crate) fn computer_drives(&self, slot: usize) -> bool {
         self.computer_slot(slot) || self.silent(slot)
     }
-    fn announce_departure(
+    /// A player is gone. Unless the computer takes their robot over, it leaves the arena.
+    fn departed(
         &mut self,
         slot: u8,
         how: Departure,
+        computer: bool,
         battle: &battle::Session,
         now: Duration,
     ) {
+        if !computer {
+            self.withdrawn.insert(slot);
+        }
         let Some(player) = self.players.iter().find(|p| p.slot == slot) else {
             return;
         };
@@ -482,7 +524,7 @@ impl Multiplayer {
         let fighting = matches!(self.screen, Screen::Loading | Screen::Playing)
             && !matches!(battle.phase, battle::Phase::Finished(_))
             && !battle.eliminated[slot as usize];
-        if fighting {
+        if computer && fighting {
             line += &format!(" The computer drives {} now.", player.bot_name);
         }
         self.chat.log.notice(&line, now);
@@ -571,6 +613,9 @@ impl Multiplayer {
             return Err(e);
         }
         self.host = true;
+        // A new session starts from the original's rules.
+        self.rules = HostRules::default();
+        self.wanted_rules = HostRules::default();
         self.screen = Screen::Lobby;
         self.status = "Hosting on LAN".into();
         Ok(())
@@ -611,6 +656,9 @@ impl Multiplayer {
         self.password_prompt = None;
         self.textures.retain_slots(|_| false);
         self.host = false;
+        self.rules = HostRules::default();
+        self.withdrawn.clear();
+        self.unshared.clear();
         self.search = SearchState::Idle;
         self.status.clear();
         self.ip_dialog = false;
@@ -666,14 +714,18 @@ impl Plugin for MultiplayerPlugin {
         app.init_resource::<world::AuthoritativeInputs>()
             .init_resource::<prediction::Stats>()
             .init_resource::<Multiplayer>()
+            .init_resource::<rules::Wanted>()
             .add_systems(
                 Update,
                 (
+                    rules::clear,
                     poll,
                     ui::input,
+                    rules::send,
                     persist_name,
                     world::prepare,
                     world::apply,
+                    world::withdraw,
                     prediction::reconcile,
                     prediction::send_input,
                     ui::bind,
@@ -995,11 +1047,11 @@ fn poll(
                         net.status = "Connected".into();
                         net.password_prompt = None;
                     }
-                    Notice::Roster(settings, players, seats, epoch) => {
+                    Notice::Roster(settings, rules, players, seats, epoch) => {
                         let slot = net.slot();
                         let known: Vec<_> = net.spectators().map(|(peer, _)| peer).collect();
                         let first = net.seats.is_empty();
-                        net.update_roster(settings, players, seats, epoch);
+                        net.update_roster(settings, rules, players, seats, epoch);
                         // Everybody hears a newcomer. The first roster lists earlier ones.
                         if net
                             .spectators()
@@ -1062,6 +1114,7 @@ fn poll(
                         net.loaded_sent = false;
                         net.frames.clear();
                         net.skins.clear();
+                        net.withdrawn.clear();
                         net.tick = 0;
                         net.input_generation = 0;
                         net.pause_barrier_tick = 0;
@@ -1107,8 +1160,8 @@ fn poll(
                         net.chat.log.push(&alias, &text, time.elapsed());
                         sounds.play("Sounds/chat.wav");
                     }
-                    Notice::Departed(slot, how) => {
-                        net.announce_departure(slot, how, &s, time.elapsed());
+                    Notice::Departed(slot, how, computer) => {
+                        net.departed(slot, how, computer, &s, time.elapsed());
                     }
                     Notice::Disconnected(reason) => {
                         net.disconnect();
@@ -1212,14 +1265,26 @@ mod readiness_tests {
         assert!(commands.try_recv().is_err());
         let mut players = net.players.clone();
         players[0].ready = true;
-        net.update_roster(net.settings.clone(), players.clone(), net.seats.clone(), 0);
+        net.update_roster(
+            net.settings.clone(),
+            net.rules,
+            players.clone(),
+            net.seats.clone(),
+            0,
+        );
         assert!(!net.local_ready());
         assert!(matches!(
             commands.try_recv(),
             Ok(service::Command::Game(Request::Ready(false)))
         ));
         players[0].ready = false;
-        net.update_roster(net.settings.clone(), players, net.seats.clone(), 0);
+        net.update_roster(
+            net.settings.clone(),
+            net.rules,
+            players,
+            net.seats.clone(),
+            0,
+        );
         assert!(!net.local_ready() && net.pending_ready.is_none());
         assert!(commands.try_recv().is_err());
     }

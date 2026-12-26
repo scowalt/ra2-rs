@@ -19,6 +19,10 @@ fn settings() -> Settings {
         weight: None,
     }
 }
+const SHARED: HostRules = HostRules {
+    computer_stands_in: false,
+    share_textures: true,
+};
 fn player(slot: u8) -> Player {
     Player {
         slot,
@@ -61,6 +65,8 @@ struct Machine {
     bot: u8,
     files: BTreeMap<Digest, Arc<[u8]>>,
     downloaded: Vec<Digest>,
+    /// The robots this machine's game was told textures of, with how many it has to draw.
+    told: BTreeMap<u8, usize>,
     /// A choice made before the host's first roster gave this guest a slot.
     waiting: Option<Request>,
 }
@@ -71,6 +77,7 @@ impl Machine {
             bot: peer.0 as u8,
             files: files.iter().map(|f| (digest(f), (*f).clone())).collect(),
             downloaded: vec![],
+            told: BTreeMap::new(),
             waiting: None,
         }
     }
@@ -92,6 +99,7 @@ impl Machine {
         for notice in std::mem::take(&mut self.node.notices) {
             match notice {
                 Notice::Textures(slot, textures) => {
+                    self.told.insert(slot, textures.len());
                     let found = textures
                         .iter()
                         .filter_map(|t| Some((t.digest, self.files.get(&t.digest)?.clone())))
@@ -118,7 +126,18 @@ struct Lobby {
     hangs: BTreeMap<usize, u64>,
 }
 impl Lobby {
-    fn new(profile: NetworkProfile, mut machines: Vec<Machine>) -> Self {
+    /// A lobby whose host shares textures.
+    fn new(profile: NetworkProfile, machines: Vec<Machine>) -> Self {
+        let mut lobby = Self::original(profile, machines);
+        lobby.rules(SHARED);
+        lobby
+    }
+    fn rules(&mut self, rules: HostRules) {
+        let host = &mut self.machines[0].node;
+        host.request(Request::Rules(rules)).unwrap();
+    }
+    /// A lobby under the original's rules, which send no textures.
+    fn original(profile: NetworkProfile, mut machines: Vec<Machine>) -> Self {
         let (host, guests) = machines.split_first_mut().unwrap();
         for g in guests {
             let session = SessionId(g.node.local.0 as u128);
@@ -610,4 +629,149 @@ fn a_bad_texture_list_is_refused_before_the_robot_changes() {
     assert_eq!(host.request(computer), Err(Error::Conflict));
     assert_eq!(host.players[&0].size, 0);
     assert_eq!(host.players.len(), 1);
+}
+
+/// A host and two guests whose repainted files nobody else has, each with a robot chosen.
+fn repainted() -> (Lobby, [Arc<[u8]>; 3]) {
+    let skins = [image(1, 40_000), image(2, 40_000), image(3, 40_000)];
+    let mut lobby = Lobby::original(
+        ideal(),
+        (0..3)
+            .map(|n| Machine::new(PeerId(n), &[&skins[n as usize]]))
+            .collect(),
+    );
+    for (slot, skin) in skins.iter().enumerate() {
+        lobby.machines[slot].choose(slot as u8, paint(&[("axe.bmp", skin)]));
+    }
+    lobby.until(5, "Everyone choosing a robot", |m| {
+        m[0].node.players.values().all(|p| p.size > 0)
+    });
+    lobby.ready();
+    lobby.until(5, "Start", |m| m[0].node.can_start());
+    (lobby, skins)
+}
+/// Which of the three robots each machine can draw as its owner does.
+fn drawn(lobby: &Lobby, skins: &[Arc<[u8]>; 3]) -> Vec<Vec<bool>> {
+    let machines = lobby.machines.iter();
+    machines
+        .map(|m| skins.iter().map(|s| m.has(s)).collect())
+        .collect()
+}
+/// Under the original's rules a machine has only the images of its own robot. The host has
+/// none in its network node.
+fn assert_nothing_shared(lobby: &Lobby, skins: &[Arc<[u8]>; 3]) {
+    assert_eq!(
+        drawn(lobby, skins),
+        [
+            [false, false, false],
+            [false, true, false],
+            [false, false, true]
+        ]
+    );
+}
+
+#[test]
+fn without_the_rule_no_texture_is_announced_requested_or_waited_for() {
+    let (mut lobby, skins) = repainted();
+    for _ in 0..HZ {
+        lobby.step();
+    }
+    assert_nothing_shared(&lobby, &skins);
+    for m in &lobby.machines {
+        assert!(m.told.is_empty() && m.downloaded.is_empty());
+    }
+    assert!(lobby.machines[0].node.textures.robots().is_empty());
+    assert!(lobby.machines[0].node.can_start());
+}
+
+#[test]
+fn the_rule_switched_in_the_lobby_shares_and_withdraws_the_chosen_robots_textures() {
+    let (mut lobby, skins) = repainted();
+    let ready = |lobby: &Lobby| {
+        lobby
+            .machines
+            .iter()
+            .all(|m| m.node.players.values().all(|p| p.ready))
+    };
+    for _ in 0..2 {
+        lobby.rules(SHARED);
+        assert!(!lobby.machines[0].node.can_start(), "nothing arrived yet");
+        lobby.until(20, "Sharing", |m| m[0].node.can_start());
+        assert_eq!(drawn(&lobby, &skins), [[true; 3]; 3]);
+        assert!(ready(&lobby));
+
+        lobby.rules(HostRules::default());
+        for _ in 0..HZ {
+            lobby.step();
+        }
+        assert!(lobby.machines[0].node.can_start() && ready(&lobby));
+        assert_nothing_shared(&lobby, &skins);
+        // Every machine's game was told to draw the others with its own files again.
+        for (n, m) in lobby.machines.iter().enumerate() {
+            let others = (0..3).filter(|&slot| slot != n as u8);
+            assert!(others.map(|slot| m.told[&slot]).all(|count| count == 0));
+        }
+    }
+}
+
+#[test]
+fn a_rule_switched_off_halfway_through_a_download_stops_it() {
+    let skin = image(7, 600_000);
+    let mut profile = ideal();
+    profile.upstream_ms = 40;
+    profile.downstream_ms = 40;
+    profile.bytes_per_second = 64 * 1024;
+    let mut lobby = Lobby::new(
+        profile,
+        vec![Machine::new(HOST, &[]), Machine::new(PeerId(1), &[&skin])],
+    );
+    lobby.machines[0].choose(0, vec![]);
+    lobby.machines[1].choose(1, paint(&[("axe.bmp", &skin)]));
+    for _ in 0..3 * HZ {
+        lobby.step();
+    }
+    assert!(!lobby.machines[0].has(&skin), "already downloaded");
+    lobby.rules(HostRules::default());
+    for _ in 0..2 * HZ {
+        lobby.step();
+    }
+    let sent = lobby.wire.metrics.bytes;
+    for _ in 0..2 * HZ {
+        lobby.step();
+    }
+    let idle = lobby.wire.metrics.bytes - sent;
+    assert!(idle < 20_000, "{idle} bytes in two seconds");
+    lobby.rules(SHARED);
+    lobby.until(60, "The whole file again", |m| m[0].has(&skin));
+}
+
+#[test]
+fn a_rule_switched_during_a_match_counts_from_the_next_one() {
+    let (mut lobby, skins) = repainted();
+    lobby.machines[0].node.request(Request::Start).unwrap();
+    for m in &mut lobby.machines {
+        m.node.request(Request::Loaded(1)).ok();
+    }
+    lobby.until(5, "Loading", |m| {
+        m.iter().all(|m| m.node.stage == Stage::Loading)
+    });
+    for m in &mut lobby.machines {
+        m.node.request(Request::Loaded(1)).unwrap();
+    }
+    lobby.until(5, "The match", |m| {
+        m.iter().all(|m| m.node.stage == Stage::Playing)
+    });
+    lobby.rules(SHARED);
+    for _ in 0..HZ {
+        lobby.step();
+    }
+    assert_nothing_shared(&lobby, &skins);
+    assert!(lobby.machines.iter().all(|m| m.told.is_empty()));
+    lobby.machines[0]
+        .node
+        .request(Request::ReturnLobby)
+        .unwrap();
+    lobby.ready();
+    lobby.until(20, "Sharing", |m| m[0].node.can_start());
+    assert_eq!(drawn(&lobby, &skins), [[true; 3]; 3]);
 }

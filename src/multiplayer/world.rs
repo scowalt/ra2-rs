@@ -39,6 +39,33 @@ impl Multiplayer {
         self.send(Request::Pause(tick, paused));
     }
 }
+/// Takes the robots of players who left out of the arena, as the original does.
+pub(super) fn withdraw(
+    mut commands: Commands,
+    net: Res<Multiplayer>,
+    mut s: ResMut<battle::Session>,
+) {
+    if !s.network {
+        return;
+    }
+    // The host decides, and its frames tell the guests: a notice can overtake the frame that says
+    // the match is over. The results of a finished match stand, whoever leaves them first.
+    let decides = net.host && !matches!(s.phase, battle::Phase::Finished(_));
+    for &slot in &net.withdrawn {
+        if !decides && !s.eliminated[usize::from(slot)] {
+            continue;
+        }
+        let id = u32::from(slot) + 1;
+        if let Some(robot) = s.robots.iter_mut().find(|r| r.id == id && r.in_arena()) {
+            robot.withdraw(&mut commands);
+            s.revision += 1;
+        }
+        s.eliminated[usize::from(slot)] = true;
+    }
+    if s.local_slot.is_none() && s.robot(s.watched).is_some_and(|r| !r.in_arena()) {
+        s.watch_next(false);
+    }
+}
 /// Queues the host's strikes on the guest's copies of the robots.
 pub(crate) fn receive_strikes(s: &mut battle::Session, strikes: Vec<(u8, Strike)>) {
     for (slot, strike) in strikes {
@@ -126,7 +153,8 @@ pub(super) fn prepare(
         net.error = Some(e);
         return;
     }
-    if s.start || s.robots.is_empty() {
+    // Every driver can leave before the arena is built, so there may be no robot at all.
+    if s.start {
         return;
     }
     let mut arena = bodies

@@ -26,6 +26,10 @@ fn host() -> Multiplayer {
         players: vec![player(0, "Host", "Rivet"), player(1, "Guest", "Scout")],
         // The guest's connection number is not their slot.
         seats: Seats::from([(HOST, Seat::Robot(0)), (GUEST, Seat::Robot(1))]),
+        rules: HostRules {
+            computer_stands_in: true,
+            share_textures: false,
+        },
         ..Default::default()
     }
 }
@@ -46,7 +50,7 @@ fn departure_lines_say_who_left_and_what_happens_to_the_robot() {
         ..default()
     };
     let line = |net: &mut Multiplayer, how, battle: &Session| {
-        net.announce_departure(1, how, battle, Duration::from_secs(10));
+        net.departed(1, how, true, battle, Duration::from_secs(10));
         net.chat.log.all().next_back().unwrap().to_owned()
     };
     let mut net = host();
@@ -70,6 +74,13 @@ fn departure_lines_say_who_left_and_what_happens_to_the_robot() {
         line(&mut net, Departure::Kicked, &battle),
         "Guest was removed by the host."
     );
+    assert!(net.withdrawn.is_empty());
+    // Under the original's rules the robot leaves with the player.
+    net.screen = Screen::Playing;
+    battle.phase = Phase::Playing;
+    net.departed(1, Departure::Left, false, &battle, Duration::from_secs(10));
+    assert_eq!(net.chat.log.all().next_back(), Some("Guest left."));
+    assert!(net.withdrawn.contains(&1));
 }
 
 #[test]
@@ -78,10 +89,11 @@ fn an_eject_prompt_closes_when_its_player_leaves_first() {
     net.ejecting = Some(1);
     let (settings, players) = (net.settings.clone(), net.players.clone());
     let mut seats = net.seats.clone();
-    net.update_roster(settings.clone(), players.clone(), seats.clone(), 0);
+    let rules = net.rules;
+    net.update_roster(settings.clone(), rules, players.clone(), seats.clone(), 0);
     assert_eq!(net.ejecting, Some(1));
     seats.remove(&GUEST);
-    net.update_roster(settings, players[..1].to_vec(), seats, 0);
+    net.update_roster(settings, rules, players[..1].to_vec(), seats, 0);
     assert_eq!(net.ejecting, None);
 }
 
@@ -99,7 +111,13 @@ fn a_guest_kicked_while_choosing_a_robot_lands_on_a_usable_browser() {
 }
 
 #[test]
-fn the_computer_drives_departed_and_silent_players_only_on_the_host() {
+fn the_computer_drives_departed_and_silent_players_only_on_the_host_that_allows_it() {
+    let mut original = Multiplayer {
+        rules: HostRules::default(),
+        ..host()
+    };
+    set_silent(&mut original, true);
+    assert!(!original.computer_drives(1));
     let mut net = host();
     assert!(!net.computer_drives(1));
     set_silent(&mut net, true);
