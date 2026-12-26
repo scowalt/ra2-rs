@@ -221,28 +221,30 @@ pub(crate) fn robot(
                     Some(o)
                 })
                 .collect();
-            let colliders =
-                if robot.components[i].class == "Wheel" && garage.tuning.smooth_wheel_contacts {
-                    arena_runtime::robot::wheel_collider(&asset.model)
-                        .map(|(name, position, rotation, shape)| {
-                            vec![(
-                                name,
-                                Mat4::from_rotation_translation(rotation, position),
-                                shape,
-                            )]
-                        })
-                        .unwrap_or_else(|| {
-                            arena_runtime::robot::collision_parts(&asset.model)
-                                .into_iter()
-                                .map(|(n, c)| (n, Mat4::IDENTITY, c))
-                                .collect()
-                        })
-                } else {
-                    arena_runtime::robot::collision_parts(&asset.model)
-                        .into_iter()
-                        .map(|(n, c)| (n, Mat4::IDENTITY, c))
-                        .collect()
-                };
+            let colliders = if robot.components[i].class == "Wheel"
+                && garage.tuning.smooth_wheel_contacts
+                && !arena_runtime::robot::has_physical_tyre(&asset.model)
+            {
+                arena_runtime::robot::wheel_collider(&asset.model)
+                    .map(|(name, position, rotation, shape)| {
+                        vec![(
+                            name,
+                            Mat4::from_rotation_translation(rotation, position),
+                            shape,
+                        )]
+                    })
+                    .unwrap_or_else(|| {
+                        arena_runtime::robot::collision_parts(&asset.model)
+                            .into_iter()
+                            .map(|(n, c)| (n, Mat4::IDENTITY, c))
+                            .collect()
+                    })
+            } else {
+                arena_runtime::robot::collision_parts(&asset.model)
+                    .into_iter()
+                    .map(|(n, c)| (n, Mat4::IDENTITY, c))
+                    .collect()
+            };
             for (name, local, collider) in colliders {
                 if let Some(object) = asset
                     .model

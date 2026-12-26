@@ -182,10 +182,35 @@ fn native_wheel_contacts_are_smooth_for_every_wheel_variant() {
 }
 
 #[test]
+#[ignore = "requires the community Bamm Bamm design and Hypno Wheel"]
+fn community_hypno_wheels_use_the_authored_facets_by_default() {
+    let (mut app, robot) = native_garage("Robot Designs/Bamm Bamm.bot");
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let mut wheels = 0;
+    for solid in garage.damage.bodies.iter().flat_map(|body| &body.solids) {
+        if robot.components[solid.component].class == "Wheel" {
+            let hull = solid
+                .collider
+                .raw
+                .as_convex_polyhedron()
+                .expect("faceted tyre");
+            assert_eq!(hull.points().len(), 28, "two 14-sided rims");
+            wheels += 1;
+        }
+    }
+    assert_eq!(wheels, 2);
+}
+
+#[test]
 #[ignore = "requires native C.R.U.S.H. and Scout wheel geometry"]
-fn native_wheels_rest_at_visible_tyre_height_without_polygon_colliders() {
+fn smooth_wheels_rest_at_visible_tyre_height_without_polygon_colliders() {
     for path in ["Teams/Team0/Bot0.bot", "AI/Team0/Bot0.bot"] {
         let (mut app, robot) = native_garage(path);
+        app.world_mut()
+            .resource_mut::<Garage>()
+            .tuning
+            .smooth_wheel_contacts = true;
         for _ in 0..360 {
             app.update();
         }

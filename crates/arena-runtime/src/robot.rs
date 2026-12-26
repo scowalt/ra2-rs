@@ -1,6 +1,6 @@
 //! Initial robot physics adapter: a welded compound body made from component hulls.
 //! Articulated joints/motors can be added independently of BOT decoding and rendering.
-use arena_core::{Model, Quat, Vec3, robot::RobotAssembly};
+use arena_core::{CollisionGeometry, Model, Quat, Vec3, robot::RobotAssembly};
 use bevy_rapier3d::prelude::Collider;
 use std::collections::BTreeMap;
 
@@ -42,9 +42,16 @@ pub fn compound(
 pub fn collision_parts(model: &Model) -> Vec<(String, Collider)> {
     let mut shapes = Vec::new();
     for body in model.all_bodies().into_iter().filter(|b| !b.disabled) {
-        let object = model
-            .object(&body.proxy)
-            .or_else(|| model.object(&body.name));
+        // Type 0 can name an unused proxy: angler1.gmf contacts the angled mesh, not its box.
+        let object = if body.geometry == CollisionGeometry::Other(0) {
+            model
+                .object(&body.name)
+                .or_else(|| model.object(&body.proxy))
+        } else {
+            model
+                .object(&body.proxy)
+                .or_else(|| model.object(&body.name))
+        };
         if let Some(object) = object {
             let vertices = object.positions().collect::<Vec<_>>();
             if let Some(shape) = Collider::convex_hull(&vertices) {
@@ -60,6 +67,20 @@ pub fn collision_parts(model: &Model) -> Vec<(String, Collider)> {
         }
     }
     shapes
+}
+
+/// With a separate display mesh, the named wheel body supplies the rolling facets.
+/// The disabled traction sensor can also set the display flag.
+pub fn has_physical_tyre(model: &Model) -> bool {
+    model.all_bodies().into_iter().any(|body| {
+        !body.disabled
+            && body.use_display_proxy
+            && !body.display_proxy.is_empty()
+            && model.object(&body.display_proxy).is_some()
+            && model
+                .object(&body.name)
+                .is_some_and(|mesh| !mesh.visible && !mesh.vertices.is_empty())
+    })
 }
 
 /// Smooth tyre contact independent of the old low-polygon display mesh. The
@@ -114,6 +135,42 @@ pub fn wheel_collider(model: &Model) -> Option<(String, Vec3, Quat, Collider)> {
 mod tests {
     use super::*;
     use arena_core::{Attachment, Face, Mat4, Object};
+
+    #[test]
+    fn geometry_zero_uses_the_body_mesh_even_when_a_proxy_is_named() {
+        use arena_core::Body;
+        let mesh = |name: &str, visible| Object {
+            name: name.into(),
+            visible,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            faces: vec![],
+            material: 0,
+            uv_channels: BTreeMap::new(),
+        };
+        let mut model = Model {
+            objects: vec![mesh("angler", true), mesh("angler_collision", false)],
+            bodies: vec![Body {
+                name: "angler".into(),
+                proxy: "angler_collision".into(),
+                geometry: CollisionGeometry::Other(0),
+                transform: Mat4::IDENTITY,
+                mass: 4.,
+                display_proxy: String::new(),
+                use_display_proxy: false,
+                disabled: false,
+                initially_sleeping: false,
+                friction: 0.3,
+                restitution: 0.3,
+                children: vec![],
+            }],
+            ..Default::default()
+        };
+        assert_eq!(collision_parts(&model)[0].0, "angler");
+        model.bodies[0].geometry = CollisionGeometry::ConvexProxy;
+        assert_eq!(collision_parts(&model)[0].0, "angler_collision");
+    }
 
     #[test]
     fn wheel_fits_rotated_display_geometry_and_ignores_oversized_contact_sensor() {
