@@ -291,8 +291,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                     Ok(())
                 })
                 .unwrap();
-            editor.selected_controller = None;
-            editor.selected_control_slot = [0, 0];
+            editor.selected_control_slot = None;
             editor.mode = Mode::Wiring;
             world.spawn(Gamepad::default());
             check.stage = 230;
@@ -359,7 +358,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                     (2, vec![vec![1, 0, 5, 0]]),
                 ]
             );
-            editor.selected_controller = Some(0);
+            editor.selected_control_slot = Some(editor.document.robot.controllers[0].position);
         }
         246 => {
             screenshot(world, "wiring-pad-cells");
@@ -505,7 +504,8 @@ fn run(world: &mut World, mut check: Local<Check>) {
         34 => {
             let output = world.resource::<Output>();
             let rect = output.regions["3d component placeholder"];
-            let point = output.origin + (rect.min + rect.size() * Vec2::splat(0.05)) * output.scale;
+            let point =
+                output.origin + (rect.min + rect.size() * Vec2::new(0.05, 0.35)) * output.scale;
             hover(world, point);
         }
         35 => {
@@ -594,8 +594,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 })
                 .unwrap();
             editor.team_slot = None;
-            editor.selected_controller = None;
-            editor.selected_control_slot = [0, 0];
+            editor.selected_control_slot = None;
             editor.mode = Mode::Wiring;
             editor.dialog = None;
             world.resource_mut::<Navigation>().page = Page::Workshop;
@@ -665,7 +664,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 std::path::Path::new("logs/wiring-check.bot"),
             )
             .unwrap();
-            editor.selected_controller = Some(0);
+            editor.selected_control_slot = Some(editor.document.robot.controllers[0].position);
         }
         63 => {
             let (point, _) = wiring_motor_point(world, check.wired_component);
@@ -814,7 +813,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
         }
         84 => {
             screenshot(world, "wiring-rotated-pointers");
-            check.release = Some(click(world, "control:11"));
+            check.release = Some(click(world, "control:8"));
         }
         85 => {
             assert_eq!(
@@ -857,7 +856,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
             check.release = Some(click(world, "delete button"));
         }
         92 => {
-            assert!(world.resource::<Editor>().selected_controller.is_none());
+            assert!(world.resource::<Editor>().selected_control_slot.is_none());
             assert_eq!(
                 world
                     .resource::<crate::editor::viewport::View>()
@@ -868,12 +867,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
             screenshot(world, "wiring-deleted-control");
             let mut editor = world.resource_mut::<Editor>();
             assert!(editor.document.undo());
-            editor.selected_controller = editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .position(|c| c.position == [0, 0]);
+            editor.selected_control_slot = Some([0, 0]);
         }
         93 => {
             assert_eq!(
@@ -894,12 +888,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 std::path::Path::new("logs/wiring-pointers-check.bot"),
             )
             .unwrap();
-            editor.selected_controller = editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .position(|c| c.position == [0, 0]);
+            editor.selected_control_slot = Some([0, 0]);
         }
         94 => {
             assert_eq!(

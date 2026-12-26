@@ -438,7 +438,7 @@ fn show(world: &mut World, mode: Mode) {
     editor.category = "mechanics".into();
     editor.ui_revision += 1;
 }
-/// Presses the mouse on the zone's outline where no part is in front of it.
+/// Clicks inside the zone where no part is in front of it.
 fn click_zone(world: &mut World) -> Entity {
     let output = world.resource::<legacy_ui::Output>();
     let view = world.resource::<crate::editor::viewport::View>();
@@ -558,7 +558,7 @@ fn workshop(world: &mut World, check: &mut Check) {
             let robot = ra2_formats::bot::decode(&std::fs::read(path).unwrap()).unwrap();
             let mut editor = world.resource_mut::<Editor>();
             editor.document.load(robot);
-            editor.selected_controller = Some(0);
+            editor.selected_control_slot = Some(editor.document.robot.controllers[0].position);
             show(world, Mode::Wiring);
             check.wait = 30;
         }

@@ -8,11 +8,13 @@ mod check;
 mod commentary;
 mod cut_fades;
 mod enhanced_menus;
+mod first_part_selection;
 #[cfg(any(target_os = "ios", test))]
 mod keyboard_arrows;
 mod league_promotion;
 mod round_calls;
 mod turning_prize;
+mod twelve_control_wiring;
 
 use crate::{
     Options,
@@ -87,6 +89,22 @@ const REGISTRY: &[Registered] = &[
             description: "Each Golden Sawblade moves the team up a league",
         },
         add: league_promotion::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: twelve_control_wiring::ID,
+            name: "12-Control Wiring",
+            description: "Always show four columns in Wiring",
+        },
+        add: twelve_control_wiring::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: first_part_selection::ID,
+            name: "First-Part Selection",
+            description: "Select the first part when opening a category",
+        },
+        add: first_part_selection::add,
     },
     #[cfg(any(target_os = "ios", test))]
     Registered {

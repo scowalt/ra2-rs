@@ -12,6 +12,7 @@ pub(crate) mod panels;
 mod placement;
 mod preview;
 mod smoke;
+mod tips;
 pub(crate) mod viewport;
 mod wiring;
 mod zones;
@@ -20,7 +21,7 @@ use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Cell, Lines, assets::LegacyAssets},
 };
-use arena_core::editor::Workshop;
+use arena_core::{editor::Workshop, robot::Controller};
 use bevy::prelude::*;
 use catalog::Catalog;
 pub(crate) use placement::default_socket;
@@ -53,9 +54,18 @@ pub enum Dialog {
     PaintExport,
     Help,
 }
+
+/// Applied for one frame, after Options and before Workshop input.
+#[derive(Default)]
+pub(crate) struct WorkshopLayout {
+    pub reserve_fourth_column: bool,
+    pub on_category_open: Option<fn(&mut Editor, &Catalog, &mut legacy_ui::State)>,
+}
+
 #[derive(Resource)]
 pub struct Editor {
     pub document: Workshop,
+    pub(crate) layout: WorkshopLayout,
     pub team_slot: Option<(usize, usize)>,
     pub team_root: Option<std::path::PathBuf>,
     pub return_page: Page,
@@ -92,8 +102,7 @@ pub struct Editor {
     pub hue_color: [u8; 4],
     pub luminance: f32,
     pub paint_effect: usize,
-    pub selected_controller: Option<usize>,
-    pub selected_control_slot: [i32; 2],
+    pub selected_control_slot: Option<[i32; 2]>,
     pub source: Option<std::path::PathBuf>,
     pub status: String,
     pub ui_revision: u64,
@@ -130,6 +139,37 @@ pub struct Editor {
     pub ghost_valid: bool,
 }
 impl Editor {
+    fn selected_controller_index(&self) -> Option<usize> {
+        let slot = self.selected_control_slot?;
+        self.document
+            .robot
+            .controllers
+            .iter()
+            .position(|c| c.position == slot)
+    }
+
+    fn selected_controller(&self) -> Option<&Controller> {
+        self.selected_controller_index()
+            .map(|i| &self.document.robot.controllers[i])
+    }
+
+    /// Wiring starts at 3 × 3. A saved control in column four (BEAR's right paw)
+    /// expands the grid when the original loads it, despite wiring.gib saying four.
+    fn control_columns(&self) -> i32 {
+        if self.layout.reserve_fourth_column
+            || self
+                .document
+                .robot
+                .controllers
+                .iter()
+                .any(|c| c.position[0] == 3)
+        {
+            4
+        } else {
+            3
+        }
+    }
+
     /// Starts an empty robot. The parts that the player has revealed stay.
     pub fn start_over(&mut self) {
         let revision = self.document.revision + 1;
@@ -144,6 +184,7 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             document: Workshop::new(),
+            layout: default(),
             team_slot: None,
             team_root: None,
             return_page: Page::Main,
@@ -175,8 +216,7 @@ impl Default for Editor {
             hue_color: [190, 190, 190, 255],
             luminance: 0.5,
             paint_effect: 0,
-            selected_controller: None,
-            selected_control_slot: [0, 0],
+            selected_control_slot: None,
             source: None,
             status: String::new(),
             ui_revision: 0,
@@ -239,9 +279,24 @@ impl Editor {
 }
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
 pub struct Edit;
+#[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
+pub(crate) struct Configure;
+
+fn add_input(app: &mut App) {
+    fn reset(mut editor: ResMut<Editor>) {
+        editor.layout = default();
+    }
+    app.configure_sets(Update, Configure.in_set(Edit))
+        .add_systems(
+            Update,
+            (reset.before(Configure), controls::input.after(Configure)).in_set(Edit),
+        );
+}
+
 pub struct EditorPlugin;
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
+        add_input(app);
         app.init_resource::<Editor>()
             .init_resource::<fit_map::Cache>()
             .add_systems(
@@ -259,13 +314,9 @@ impl Plugin for EditorPlugin {
             .configure_sets(Update, (legacy_ui::Input, Edit, legacy_ui::Paint).chain())
             .add_systems(
                 Update,
-                (
-                    controls::input,
-                    viewport::update,
-                    viewport::highlight_selection,
-                    sync,
-                )
+                (viewport::update, viewport::highlight_selection, sync)
                     .chain()
+                    .after(controls::input)
                     .in_set(Edit),
             )
             .add_systems(Update, smoke::run.after(Edit).before(legacy_ui::Paint));
@@ -329,23 +380,26 @@ fn sync(
     garage: Res<crate::garage::Garage>,
     nav: Res<Navigation>,
     mut ui: ResMut<legacy_ui::State>,
-    mut last: Local<(u64, u64, Option<Mode>, bool)>,
+    mut last: Local<(u64, u64, Option<Mode>, i32)>,
+    mut tips: Local<tips::Tips>,
 ) {
     let visible =
         nav.page == Page::Workshop || (nav.page == Page::Settings && nav.back == Page::Workshop);
     if !visible {
-        last.3 = false;
+        last.2 = None;
         return;
     }
+    let columns = editor.control_columns();
     let stamp = (
         editor.document.revision,
         editor.ui_revision,
         Some(editor.mode),
-        true,
+        columns,
     );
     if *last == stamp {
         return;
     }
+    let entering = last.2 != Some(editor.mode);
     *last = stamp;
     ui.values.retain(|key, _| {
         matches!(
@@ -385,6 +439,7 @@ fn sync(
     }
 
     ui.attachments.clear();
+    tips.show(&editor, &catalog, &assets, &mut ui, entering);
     let panel = match editor.mode {
         Mode::Overview => "overview",
         Mode::Chassis => "chassis",
@@ -400,6 +455,9 @@ fn sync(
         let mut panel = (*panel).clone();
         if editor.mode == Mode::Components {
             panels::placement_buttons(&mut panel);
+        } else if editor.mode == Mode::Wiring {
+            panels::patch(&mut panel, "control grid", "Columns", &columns.to_string());
+            panels::patch(&mut panel, "control grid", "FitCells", "true");
         }
         ui.slots
             .insert("content slot".into(), std::sync::Arc::new(panel));
@@ -567,25 +625,28 @@ fn sync(
     if editor.mode == Mode::Wiring {
         ui.cells.insert(
             "control grid".into(),
-            (0..12)
+            (0..3 * columns)
                 .map(|i| {
-                    let position = [i % 4, i / 4];
+                    let position = [i % columns, i / columns];
                     let controller = editor
                         .document
                         .robot
                         .controllers
                         .iter()
                         .find(|c| c.position == position);
+                    let template =
+                        controller.and_then(|c| panels::control_cell(c, i as usize, &assets));
+                    let fallback = controller.filter(|_| template.is_none());
                     Cell {
                         key: format!("control:{i}"),
-                        label: controller
+                        template,
+                        label: fallback
                             .map(|c| c.name.trim_start_matches("Name: ").to_string())
                             .unwrap_or_default(),
-                        image: controller
+                        image: fallback
                             .map(|c| panels::control_image(c.kind).to_string())
                             .unwrap_or_default(),
-                        selected: editor.selected_control_slot == position,
-                        ..default()
+                        selected: editor.selected_control_slot == Some(position),
                     }
                 })
                 .collect(),
@@ -610,11 +671,7 @@ fn sync(
             Dialog::Controller { kind: 1, .. } => "botlab/ctrl_analog_props",
             Dialog::Controller { kind: 2, .. } => "botlab/ctrl_switch_props",
             Dialog::Controller { .. } => "botlab/ctrl_button_props",
-            Dialog::Connection => match editor
-                .selected_controller
-                .and_then(|i| editor.document.robot.controllers.get(i))
-                .map(|c| c.kind)
-            {
+            Dialog::Connection => match editor.selected_controller().map(|c| c.kind) {
                 Some(2) => "botlab/wiring_connection_switch",
                 Some(4) => "botlab/wiring_connection_button",
                 _ => "botlab/wiring_connection_analog",

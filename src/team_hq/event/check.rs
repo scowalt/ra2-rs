@@ -266,6 +266,10 @@ fn fight(shots: Option<&'static str>, finish: Action) -> Vec<Step> {
         w.resource::<Session>().phase == Phase::Playing
     }));
     steps.push(Step::Wait(30));
+    steps.push(act(|w| {
+        assert_eq!(w.resource::<Session>().minutes, 3);
+        assert!(w.resource::<legacy_ui::State>().visibility["time group"]);
+    }));
     if let Some(name) = shots {
         steps.push(Step::Shot(name));
         steps.push(Step::Wait(8));
@@ -393,7 +397,13 @@ fn end_match(shot: &'static str) -> Vec<Step> {
 fn script() -> Vec<Step> {
     let mut s = vec![];
     s.push(act(|w| {
+        w.resource_mut::<Navigation>().page = Page::Exhibition;
+    }));
+    s.extend(click("time dropdown"));
+    s.extend(click("choice:time dropdown:0"));
+    s.push(act(|w| {
         let s = w.resource::<Session>();
+        assert_eq!(s.minutes, 0);
         let baseline = Baseline {
             arena: s.arena,
             mode: s.mode,
@@ -525,7 +535,7 @@ fn script() -> Vec<Step> {
         );
         let session = w.resource::<Session>();
         assert_eq!(session.after_match, Page::Exhibition);
-        assert_eq!(session.minutes, 3);
+        assert_eq!(session.minutes, w.resource::<Baseline>().minutes);
     }));
 
     s.extend(click("Help button"));

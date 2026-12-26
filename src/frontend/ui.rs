@@ -98,7 +98,7 @@ pub(super) fn refresh(
     mut version: Single<&mut Visibility, With<MenuVersion>>,
 ) {
     if nav.is_changed() {
-        **version = if nav.page == Page::Match {
+        **version = if matches!(nav.page, Page::Match | Page::Workshop) {
             Visibility::Hidden
         } else {
             Visibility::Inherited
@@ -108,6 +108,31 @@ pub(super) fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_version_does_not_cover_workshop_tips() {
+        let mut app = App::new();
+        app.insert_resource(Navigation {
+            page: Page::Workshop,
+            back: Page::TeamHQ,
+        })
+        .add_systems(Update, refresh);
+        let version = app
+            .world_mut()
+            .spawn((MenuVersion, Visibility::Inherited))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(version),
+            Some(&Visibility::Hidden)
+        );
+        app.world_mut().resource_mut::<Navigation>().page = Page::TeamHQ;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(version),
+            Some(&Visibility::Inherited)
+        );
+    }
+
     #[test]
     fn team_hq_opens_team_selection_before_workshop() {
         let mut nav = Navigation {

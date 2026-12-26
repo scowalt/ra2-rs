@@ -132,24 +132,13 @@ impl Overlay {
         materials: &mut Assets<StandardMaterial>,
     ) {
         let enabled = editor.mode == Mode::Wiring;
-        let stamp = (
-            editor.document.revision,
-            editor.selected_controller,
-            scene,
-            enabled,
-        );
+        let selected = editor.selected_controller_index();
+        let stamp = (editor.document.revision, selected, scene, enabled);
         let changed = self.stamp != Some(stamp);
         if changed {
             self.routes = assembly
                 .filter(|_| enabled)
-                .map(|a| {
-                    routes(
-                        &editor.document.robot,
-                        a,
-                        models,
-                        editor.selected_controller,
-                    )
-                })
+                .map(|a| routes(&editor.document.robot, a, models, selected))
                 .unwrap_or_default();
             self.stamp = Some(stamp);
         }

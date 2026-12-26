@@ -19,6 +19,12 @@ The settings file stores the ids in `plugins`. An id that a build does not know 
 Fire to the right trigger, the trigger still fires. The plugin skips it when assigning keys.
 Switching the plugin off leaves Wiring and the saved robot unchanged.
 
+The Workshop switches are independent. **12-Control Wiring** reserves a fourth column even on a new
+robot. Switch it off and the column stays until you move or delete its last control. **First-Part
+Selection** is an exception to the usual default: changing categories keeps the previous selection
+as in the upstream remake. Turn it on for the 2003 game's behavior. For example, opening Mechanics
+on Walrus selects Powered Steering Unit.
+
 ## What there is
 
 | Plugin id | What it adds | The original |
@@ -28,6 +34,8 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `cut-fades` | Introductions dip to black at camera cuts and where the match camera takes over. | Hard cuts. Only the opening fades from black. |
 | `auto-gamepad` | The left stick drives. Free pad inputs press the robot's other keys. If a saved pad is missing, any connected pad can take its place. | Wiring assigns each input to a key or to a particular control on a particular joystick. A missing joystick gives no input. |
 | `enhanced-menus` | Quick Import fills the first empty slot when none is selected. Repair All repairs as many parts as time permits. | Import Bot waits for a slot selection. The repair bench has Repair Item and Finished. |
+| `twelve-control-wiring` | Always show twelve Wiring slots, even when the fourth column is empty. | Nine slots unless a saved control needs a fourth column. |
+| `first-part-selection` | Scroll to the start of a category and select its first available part. | The original does this on every category click. |
 | `turning-prize` | The prize turns in the event results window. | It stands still. |
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
 | `keyboard-arrows` | On iPad, **Keyboard Arrows** swaps Up and Down or Left and Right on a physical keyboard while you drive. Each pair must be wired backward, with one key per direction. | The robot gets the key you press, even if Up drives it backward. |
@@ -60,6 +68,7 @@ default:
 
 | In the core | Default | Used by |
 | --- | --- | --- |
+| `editor::WorkshopLayout`, set before each frame's input | fit the controls and keep the selected part | `twelve-control-wiring`, `first-part-selection` |
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
 | `touch::HardwareKeys`, the physical keys held this frame | combine them with touch buttons as pressed | `keyboard-arrows` |

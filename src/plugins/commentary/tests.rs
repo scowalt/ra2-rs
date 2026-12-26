@@ -117,6 +117,16 @@ fn a_flip_a_lost_part_and_a_stalled_robot_are_called() {
 }
 
 #[test]
+fn no_limit_keeps_the_announcer_but_has_no_last_half_minute() {
+    let mut app = arena(2, Mode::Deathmatch);
+    session(&mut app).minutes = 0;
+    session(&mut app).remaining = 0.;
+    assert!(play(&mut app, 10.).is_empty());
+    session(&mut app).robots[1].damage.detached_roots.push(3);
+    assert!(said(&play(&mut app, 1.), Moment::PartLost));
+}
+
+#[test]
 fn the_last_half_minute_is_called_once() {
     let mut app = arena(2, Mode::Deathmatch);
     session(&mut app).remaining = 45.;

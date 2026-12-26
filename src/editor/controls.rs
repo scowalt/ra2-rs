@@ -9,7 +9,7 @@ use crate::{
     settings::EngineSettings,
 };
 use arena_core::{
-    editor::{chassis, paint},
+    editor::{Workshop, chassis, paint},
     robot::*,
     *,
 };
@@ -24,16 +24,25 @@ pub(super) fn default_inputs() -> [Vec<i32>; 2] {
     [17, 31].map(|key| BotInput::Key(key).record())
 }
 
+fn control_position(editor: &Editor, name: &str) -> Option<[i32; 2]> {
+    let slot = name.strip_prefix("control:")?.parse::<i32>().ok()?;
+    let columns = editor.control_columns();
+    (0..3 * columns)
+        .contains(&slot)
+        .then_some([slot % columns, slot / columns])
+}
+
 fn new_control(
     editor: &mut Editor,
     ui: &mut legacy_ui::State,
     name: &str,
     preferred: [i32; 2],
 ) -> Result<(), String> {
+    let columns = editor.control_columns();
     let position = std::iter::once(preferred)
-        .chain((0..12).map(|i| [i % 4, i / 4]))
+        .chain((0..3 * columns).map(|i| [i % columns, i / columns]))
         .find(|p| {
-            (0..4).contains(&p[0])
+            (0..columns).contains(&p[0])
                 && (0..3).contains(&p[1])
                 && !editor
                     .document
@@ -57,6 +66,23 @@ fn new_control(
         creating: true,
     });
     Ok(())
+}
+
+fn restore_revision(editor: &mut Editor, step: fn(&mut Workshop) -> bool) {
+    let selected = editor.selected_controller_index();
+    let count = editor.document.robot.controllers.len();
+    step(&mut editor.document);
+    let robot = &editor.document.robot;
+    // Moves preserve controller order. Adding or deleting a control can shift indices, not slots.
+    if let Some(index) = selected
+        && robot.controllers.len() == count
+    {
+        editor.selected_control_slot = Some(robot.controllers[index].position);
+    }
+    editor.outline = robot.chassis.bottom.clone();
+    editor.top = robot.chassis.top.clone();
+    editor.height = robot.chassis.height;
+    editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
 }
 
 fn swap_controller_positions(robot: &mut RobotDefinition, from: [i32; 2], to: [i32; 2]) {
@@ -121,7 +147,12 @@ fn rotate_attach_by_drag(editor: &mut Editor, delta: f32) {
     }
 }
 
-fn select_component(editor: &mut Editor, catalog: &Catalog, key: &str, preserve_socket: bool) {
+pub(crate) fn select_component(
+    editor: &mut Editor,
+    catalog: &Catalog,
+    key: &str,
+    preserve_socket: bool,
+) {
     editor.catalog_selection = true;
     let family = catalog
         .styles_for(key)
@@ -236,8 +267,7 @@ pub(super) fn begin_connection(editor: &mut Editor, index: usize) -> Result<(), 
     let robot = &editor.document.robot;
     let part = robot.components.get(index).ok_or("Missing component")?;
     let controller = editor
-        .selected_controller
-        .and_then(|i| robot.controllers.get(i))
+        .selected_controller()
         .ok_or("Select a controller from the grid first")?;
     if !matches!(
         part.class.as_str(),
@@ -350,6 +380,9 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
     editor.height = robot.chassis.height;
     editor.closed = editor.outline.len() >= 3;
     editor.document.load(robot);
+    if editor.source.as_deref() != Some(path) {
+        editor.selected_control_slot = None;
+    }
     editor.catalog_selection = false;
     editor.source = Some(path.into());
     editor.auto_position_focus = false;
@@ -609,23 +642,14 @@ fn dialog_ok(
                 }
                 Ok(())
             })?;
-            editor.selected_control_slot = position;
-            editor.selected_controller = editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .position(|c| c.position == position);
+            editor.selected_control_slot = Some(position);
             editor.dialog = None;
         }
         Some(Dialog::Connection) => {
             let index = editor.selected.ok_or("Select a component")?;
             let controller = editor
-                .document
-                .robot
-                .controllers
-                .get(editor.selected_controller.ok_or("Select a control")?)
-                .ok_or("Missing controller")?
+                .selected_controller()
+                .ok_or("Select a control")?
                 .clone();
             let choices = actions(
                 &editor.document.robot.components[index].class,
@@ -831,20 +855,10 @@ fn activate(
     if let Some(index) = name.strip_prefix("armor:").and_then(|s| s.parse().ok()) {
         return armor(editor, assets, index);
     }
-    if let Some(slot) = name
-        .strip_prefix("control:")
-        .and_then(|s| s.parse::<i32>().ok())
-    {
-        let position = [slot % 4, slot / 4];
-        if editor.selected_control_slot == position
-            && let Some(c) = editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .find(|c| c.position == position)
+    if let Some(position) = control_position(editor, name) {
+        if editor.selected_control_slot == Some(position)
+            && let Some(c) = editor.selected_controller().cloned()
         {
-            let c = c.clone();
             editor.control_inputs = default_inputs();
             for (input, record) in editor.control_inputs.iter_mut().zip(c.keys) {
                 *input = record;
@@ -859,13 +873,7 @@ fn activate(
                 creating: false,
             });
         }
-        editor.selected_control_slot = position;
-        editor.selected_controller = editor
-            .document
-            .robot
-            .controllers
-            .iter()
-            .position(|c| c.position == editor.selected_control_slot);
+        editor.selected_control_slot = Some(position);
         return Ok(());
     }
     if let Some(file) = name.strip_prefix("file:") {
@@ -982,12 +990,13 @@ fn activate(
             editor.mode = Mode::Chassis;
         }
         "snap checkbox" => editor.snap = !editor.snap,
-        "power button" => editor.category = "power".into(),
-        "extenders button" => editor.category = "extenders".into(),
-        "mechanics button" => editor.category = "mechanics".into(),
-        "mobility button" => editor.category = "mobility".into(),
-        "weapons button" => editor.category = "weapons".into(),
-        "extras button" => editor.category = "extras".into(),
+        "power button" | "extenders button" | "mechanics button" | "mobility button"
+        | "weapons button" | "extras button" => {
+            editor.category = name.trim_end_matches(" button").into();
+            if let Some(open) = editor.layout.on_category_open {
+                open(editor, catalog, ui);
+            }
+        }
         "attach button" => {
             editor.moving = None;
             if editor.document.robot.chassis.model.is_none() {
@@ -1016,25 +1025,23 @@ fn activate(
         super::guides::help::BODY => return Ok(()),
         "snapshot button" => editor.snapshot_requested = true,
         "new analog" | "new switch" | "new button" => {
-            new_control(editor, ui, name, editor.selected_control_slot)?;
+            new_control(
+                editor,
+                ui,
+                name,
+                editor.selected_control_slot.unwrap_or_default(),
+            )?;
         }
         "delete button" if editor.mode == Mode::Wiring => {
-            let position = editor.selected_control_slot;
-            if !editor
-                .document
-                .robot
-                .controllers
-                .iter()
-                .any(|c| c.position == position)
-            {
+            let Some(position) = editor.selected_controller().map(|c| c.position) else {
                 return Ok(());
-            }
+            };
             editor.document.edit("Delete controller", |r| {
                 r.controllers.retain(|c| c.position != position);
                 r.bindings.retain(|b| b.controller != position);
                 Ok(())
             })?;
-            editor.selected_controller = None;
+            editor.selected_control_slot = None;
         }
         "input1" => editor.capture_key = Some(0),
         "input2" => editor.capture_key = Some(1),
@@ -1050,13 +1057,7 @@ fn activate(
                 paint::fill(&mut r.chassis, None, color)
             })?;
         }
-        "undo button" => {
-            editor.document.undo();
-            editor.outline = editor.document.robot.chassis.bottom.clone();
-            editor.top = editor.document.robot.chassis.top.clone();
-            editor.height = editor.document.robot.chassis.height;
-            editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
-        }
+        "undo button" => restore_revision(editor, Workshop::undo),
         "export button" => {
             editor.dialog = Some(Dialog::PaintExport);
             ui.values.insert(
@@ -1401,6 +1402,11 @@ pub(super) fn input(
         }
         return;
     }
+    if let Some([column, _]) = editor.selected_control_slot
+        && column >= editor.control_columns()
+    {
+        editor.selected_control_slot = None;
+    }
     // Touch: tell the input adapter whether a part is being placed, and apply the two-finger
     // twist as a continuous (not stepped) rotation of that part.
     let placing = editor.pending.is_some() || editor.moving.is_some() || editor.auto_position_focus;
@@ -1514,21 +1520,13 @@ pub(super) fn input(
             if editor.auto_position_focus {
                 finish_auto_placement(&mut editor);
             }
-            editor.document.undo();
-            editor.outline = editor.document.robot.chassis.bottom.clone();
-            editor.top = editor.document.robot.chassis.top.clone();
-            editor.height = editor.document.robot.chassis.height;
-            editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
+            restore_revision(&mut editor, Workshop::undo);
         }
         if ctrl && keys.just_pressed(KeyCode::KeyY) {
             if editor.auto_position_focus {
                 finish_auto_placement(&mut editor);
             }
-            editor.document.redo();
-            editor.outline = editor.document.robot.chassis.bottom.clone();
-            editor.top = editor.document.robot.chassis.top.clone();
-            editor.height = editor.document.robot.chassis.height;
-            editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
+            restore_revision(&mut editor, Workshop::redo);
         }
         if ctrl && keys.just_pressed(KeyCode::KeyS) && editor.team_slot.is_some() {
             if let Err(message) = save_team_slot(&mut editor) {
@@ -1906,12 +1904,9 @@ pub(super) fn input(
                                 && h.rect.contains(point)
                                 && h.clip.contains(point)
                         })
-                        .and_then(|h| h.name.strip_prefix("control:"))
-                        .and_then(|s| s.parse::<i32>().ok())
+                        .and_then(|h| control_position(&editor, &h.name))
                 {
-                    if let Err(message) =
-                        new_control(&mut editor, &mut ui, &name, [slot % 4, slot / 4])
-                    {
+                    if let Err(message) = new_control(&mut editor, &mut ui, &name, slot) {
                         editor.dialog = Some(Dialog::Message(message));
                     }
                 }
@@ -1923,21 +1918,18 @@ pub(super) fn input(
                             && h.clip.contains(point)
                     })
                     && target.name != name
-                    && let (Some(from), Some(to)) = (
-                        name.strip_prefix("control:")
-                            .and_then(|s| s.parse::<i32>().ok()),
-                        target
-                            .name
-                            .strip_prefix("control:")
-                            .and_then(|s| s.parse::<i32>().ok()),
+                    && let (Some(a), Some(b)) = (
+                        control_position(&editor, &name),
+                        control_position(&editor, &target.name),
                     )
                 {
-                    let a = [from % 4, from / 4];
-                    let b = [to % 4, to / 4];
+                    let selected = editor.selected_controller_index();
                     let _ = editor.document.edit("Move controller", |r| {
                         swap_controller_positions(r, a, b);
                         Ok(())
                     });
+                    editor.selected_control_slot =
+                        selected.map(|i| editor.document.robot.controllers[i].position);
                 }
 
                 editor.active_point = None;
@@ -2021,7 +2013,7 @@ pub fn samples(
 }
 
 #[cfg(test)]
-mod slot_tests {
+pub(crate) mod slot_tests {
     use super::*;
 
     /// The workshop's input with a robot that has a SmartZone in front of the camera and a button
@@ -2049,8 +2041,8 @@ mod slot_tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<crate::ui_sound::Sounds>()
-            .init_resource::<super::super::fit_map::Cache>()
-            .add_systems(Update, input);
+            .init_resource::<super::super::fit_map::Cache>();
+        super::super::add_input(&mut app);
         let world = app.world_mut();
         let mut output = world.resource_mut::<Output>();
         let region = Rect::new(0., 0., 100., 100.);
@@ -2068,7 +2060,7 @@ mod slot_tests {
             kind: 4,
             keys: vec![vec![]],
         });
-        editor.selected_controller = Some(0);
+        editor.selected_control_slot = Some([0, 0]);
         editor.mode = Mode::Wiring;
         let mut view = world.resource_mut::<View>();
         view.pose = Transform::from_xyz(0., 0., 5.);
@@ -2122,6 +2114,42 @@ mod slot_tests {
             app.world().resource::<Editor>().control_inputs[1],
             [1, 1, 3, 0]
         );
+    }
+
+    #[test]
+    #[ignore = "requires the stock SmartZone mesh and a robot with one fitted"]
+    fn wiring_shows_the_translucent_zone_but_overview_does_not() {
+        let mut app = workshop();
+        let catalog = Catalog::load(
+            &crate::test_assets::game_dir(),
+            &mut LegacyAssets::default(),
+        )
+        .unwrap();
+        app.insert_resource(catalog)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Time<Real>>()
+            .add_systems(Update, super::super::viewport::update.after(input));
+        app.world_mut().resource_mut::<Editor>().document.robot =
+            crate::test_assets::robot("AI/Team5/Bot0.bot");
+        for mode in [Mode::Wiring, Mode::Overview] {
+            app.world_mut().resource_mut::<Editor>().mode = mode;
+            app.update();
+            let world = app.world_mut();
+            let zone = world
+                .query::<(&Name, &MeshMaterial3d<StandardMaterial>)>()
+                .iter(world)
+                .find(|(name, _)| name.starts_with("smart_zone / "));
+            assert_eq!(zone.is_some(), mode == Mode::Wiring);
+            if let Some((_, handle)) = zone {
+                let material = world
+                    .resource::<Assets<StandardMaterial>>()
+                    .get(&handle.0)
+                    .unwrap();
+                assert_eq!(material.alpha_mode, AlphaMode::Blend);
+                assert_eq!(material.base_color.alpha(), 0.25);
+            }
+        }
     }
 
     #[test]
@@ -2237,7 +2265,7 @@ mod slot_tests {
             back: Page::TeamHQ,
         };
         let catalog = Catalog::default();
-        for i in 0..12 {
+        for i in 0..9 {
             new_control(
                 &mut editor,
                 &mut ui,
@@ -2249,12 +2277,332 @@ mod slot_tests {
             assert_eq!(editor.document.robot.controllers.len(), i + 1);
             assert_eq!(
                 editor.selected_control_slot,
-                [(i % 4) as i32, (i / 4) as i32]
+                Some([(i % 3) as i32, (i / 3) as i32])
             );
             assert_eq!(editor.document.robot.controllers[0].kind, 4);
         }
         assert!(new_control(&mut editor, &mut ui, "new analog", [0, 0]).is_err());
-        assert_eq!(editor.document.robot.controllers.len(), 12);
+        assert_eq!(editor.document.robot.controllers.len(), 9);
+    }
+
+    pub(crate) fn workshop_with_panels() -> App {
+        let mut app = workshop();
+        app.insert_resource(crate::garage::Garage::simulation(
+            crate::gameplay::RobotInstance::new(1, Entity::PLACEHOLDER, default()),
+        ))
+        .add_systems(Update, super::super::sync.after(input));
+        app
+    }
+
+    #[test]
+    fn the_workshop_tip_follows_the_build_even_without_the_executable() {
+        let mut app = workshop_with_panels();
+        for (mode, action) in [
+            (Mode::Overview, "Chassis"),
+            (Mode::Chassis, "Structure Design"),
+            (Mode::Base, "points"),
+        ] {
+            app.world_mut().resource_mut::<Editor>().mode = mode;
+            app.update();
+            let ui = app.world().resource::<legacy_ui::State>();
+            let line = ui
+                .attachments
+                .iter()
+                .find_map(|(_, w)| w.find("workshop tip"))
+                .unwrap();
+            assert_eq!(
+                line.find("tip icon").unwrap().value("_Filename"),
+                "botlab/tip.bmp"
+            );
+            let text = line.find("tip text").unwrap();
+            assert_eq!(text.value("_Font"), "fg_mcn14");
+            assert!(text.value("_Text").contains(action));
+        }
+    }
+
+    pub(crate) fn wiring_click(app: &mut App, name: &str) {
+        let click = UiEvent::Activate {
+            name: name.into(),
+            owner: "control grid".into(),
+            point: Vec2::ZERO,
+            double: false,
+        };
+        app.world_mut().resource_mut::<Events>().0.push(click);
+        app.update();
+    }
+
+    #[test]
+    fn empty_wiring_slots_are_for_creation_not_deletion() {
+        let mut app = workshop_with_panels();
+        app.world_mut()
+            .resource_mut::<Editor>()
+            .selected_control_slot = None;
+        app.update();
+        wiring_click(&mut app, "delete button");
+        wiring_click(&mut app, "control:0");
+        let editor = app.world().resource::<Editor>();
+        assert!(editor.dialog.is_none());
+        assert_eq!(editor.selected_controller().unwrap().name, "Fire");
+        wiring_click(&mut app, "control:0");
+        assert!(matches!(
+            app.world().resource::<Editor>().dialog,
+            Some(Dialog::Controller {
+                creating: false,
+                ..
+            })
+        ));
+        wiring_click(&mut app, "cancel button");
+        wiring_click(&mut app, "control:8");
+        wiring_click(&mut app, "delete button");
+        wiring_click(&mut app, "new button");
+        let editor = app.world().resource::<Editor>();
+        assert_eq!(editor.document.robot.controllers.len(), 1);
+        assert!(matches!(
+            editor.dialog,
+            Some(Dialog::Controller {
+                creating: true,
+                position: [2, 2],
+                ..
+            })
+        ));
+    }
+
+    fn shortcut(app: &mut App, key: KeyCode) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(key);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    #[test]
+    fn undo_and_redo_keep_the_same_control_selected_after_a_swap() {
+        let mut app = workshop_with_panels();
+        let world = app.world_mut();
+        let mut editor = world.resource_mut::<Editor>();
+        let controls = &mut editor.document.robot.controllers;
+        controls[0].name = "LeftPaw".into();
+        controls.push(Controller {
+            name: "RightPaw".into(),
+            position: [3, 0],
+            ..controls[0].clone()
+        });
+        let rect = Rect::new(0., 0., 80., 80.);
+        world
+            .resource_mut::<Output>()
+            .hits
+            .push(legacy_ui::layout::Hit {
+                name: "control:0".into(),
+                owner: "control grid".into(),
+                kind: "Cell".into(),
+                rect,
+                clip: rect,
+                editable: false,
+                max_chars: 0,
+                horizontal: false,
+                reversed: false,
+            });
+        wiring_click(&mut app, "control:3");
+        app.world_mut()
+            .resource_mut::<Events>()
+            .0
+            .push(UiEvent::Release {
+                name: "control:3".into(),
+                point: rect.center(),
+                button: MouseButton::Left,
+            });
+        app.update();
+        let selected = |app: &App| {
+            let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+            cells
+                .iter()
+                .position(|cell| cell.selected && cell.label == "RightPaw")
+        };
+        assert_eq!(selected(&app), Some(0));
+        shortcut(&mut app, KeyCode::KeyZ);
+        assert_eq!(selected(&app), Some(3));
+        shortcut(&mut app, KeyCode::KeyY);
+        assert_eq!(selected(&app), Some(0));
+        wiring_click(&mut app, "undo button");
+        assert_eq!(selected(&app), Some(3));
+        wiring_click(&mut app, "delete button");
+        let controls = &app.world().resource::<Editor>().document.robot.controllers;
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].name, "LeftPaw");
+    }
+
+    #[test]
+    fn undoing_a_deletion_before_the_selected_control_keeps_its_slot() {
+        let mut app = workshop_with_panels();
+        wiring_click(&mut app, "new button");
+        wiring_click(&mut app, "ok button");
+        wiring_click(&mut app, "control:0");
+        wiring_click(&mut app, "delete button");
+        wiring_click(&mut app, "control:1");
+        for key in [KeyCode::KeyZ, KeyCode::KeyY] {
+            shortcut(&mut app, key);
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(editor.selected_controller().unwrap().position, [1, 0]);
+        }
+    }
+
+    #[test]
+    fn wiring_expands_only_for_a_robot_with_a_fourth_column() {
+        let mut app = workshop_with_panels();
+        for (last_column, width) in [(2, 3), (3, 4), (2, 3)] {
+            let mut editor = app.world_mut().resource_mut::<Editor>();
+            editor.document.robot.controllers[0].position = [last_column, 1];
+            editor.ui_revision += 1;
+            app.update();
+            let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+            assert_eq!(cells.len(), width * 3);
+            let cell = &cells[width * 2 - 1];
+            assert_eq!(cell.label, "Fire");
+            let key = cell.key.clone();
+            wiring_click(&mut app, &key);
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(editor.selected_control_slot, Some([last_column, 1]));
+            assert_eq!(editor.selected_controller().unwrap().name, "Fire");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the stock workshop panels, BEAR and Walrus"]
+    fn wiring_fills_the_controller_and_leaves_the_tip_above_navigation() {
+        let root = crate::test_assets::game_dir();
+        let mut app = workshop_with_panels();
+        app.insert_resource(LegacyAssets::load(&root).unwrap());
+        for (path, count) in [("AI/Team2/Bot2.bot", 12), ("Teams/Team0/Bot5.bot", 9)] {
+            load(
+                &mut app.world_mut().resource_mut::<Editor>(),
+                &root.join(path),
+            )
+            .unwrap();
+            app.update();
+            let frame = legacy_ui::layout::compose(
+                app.world().resource::<LegacyAssets>(),
+                app.world().resource::<legacy_ui::State>(),
+                800,
+                600,
+            );
+            let cells: Vec<_> = frame
+                .hits
+                .iter()
+                .filter(|h| h.owner == "control grid" && h.kind == "Cell")
+                .collect();
+            assert_eq!(cells.len(), count);
+            let grid = frame.regions["control grid"];
+            assert!(cells.last().unwrap().rect.max.distance(grid.max) < 1.);
+            let tip = frame.regions["tip icon"];
+            assert!((tip.center().y - 549.).abs() < 2.);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the stock workshop panels and BEAR"]
+    fn delete_only_removes_the_highlighted_control_after_the_grid_shrinks() {
+        let root = crate::test_assets::game_dir();
+        let mut app = workshop_with_panels();
+        app.insert_resource(LegacyAssets::load(&root).unwrap());
+        load(
+            &mut app.world_mut().resource_mut::<Editor>(),
+            &root.join("AI/Team2/Bot2.bot"),
+        )
+        .unwrap();
+        app.update();
+        wiring_click(&mut app, "control:3");
+        let frame = legacy_ui::layout::compose(
+            app.world().resource::<LegacyAssets>(),
+            app.world().resource::<legacy_ui::State>(),
+            800,
+            600,
+        );
+        let target = frame
+            .hits
+            .iter()
+            .find(|hit| hit.name == "control:5")
+            .unwrap()
+            .rect
+            .center();
+        app.world_mut().resource_mut::<Output>().hits = frame.hits;
+        let release = UiEvent::Release {
+            name: "control:3".into(),
+            point: target,
+            button: MouseButton::Left,
+        };
+        app.world_mut().resource_mut::<Events>().0.push(release);
+        app.update();
+        let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+        assert_eq!(cells.len(), 9);
+        assert_eq!(cells.iter().position(|cell| cell.selected), Some(4));
+        wiring_click(&mut app, "delete button");
+        let robot = &app.world().resource::<Editor>().document.robot;
+        assert_eq!(robot.controllers.len(), 3);
+        assert!(robot.controllers.iter().all(|c| c.position[1] == 0));
+        assert!(robot.bindings.iter().all(|b| b.controller != [1, 1]));
+        assert!(app.world_mut().resource_mut::<Editor>().document.undo());
+        app.update();
+        let robot = &app.world().resource::<Editor>().document.robot;
+        assert!(
+            robot
+                .bindings
+                .iter()
+                .any(|b| b.controller == [1, 1] && b.action == "Fire")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires BEAR and Walrus from the original installation"]
+    fn bears_right_paw_works_after_saving_and_walrus_goes_back_to_three_columns() {
+        let root = crate::test_assets::game_dir();
+        let mut app = workshop_with_panels();
+        load(
+            &mut app.world_mut().resource_mut::<Editor>(),
+            &root.join("AI/Team2/Bot2.bot"),
+        )
+        .unwrap();
+        app.update();
+        let cells = &app.world().resource::<legacy_ui::State>().cells["control grid"];
+        assert_eq!(cells.len(), 12);
+        assert_eq!(cells[3].label, "RightPaw");
+        wiring_click(&mut app, "control:3");
+        let mut editor = app.world_mut().resource_mut::<Editor>();
+        assert_eq!(editor.selected_controller().unwrap().position, [3, 0]);
+        let path = std::env::temp_dir().join(format!("ra2-paw-{}.bot", std::process::id()));
+        save(&mut editor, &path).unwrap();
+        load(&mut editor, &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let robot = &editor.document.robot;
+        assert_eq!(editor.selected_controller().unwrap().position, [3, 0]);
+        let paw = robot
+            .bindings
+            .iter()
+            .find(|b| b.controller == [3, 0] && b.action == "Fire")
+            .unwrap();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::KeyE);
+        let commands = arena_core::mechanism::Controls::default()
+            .evaluate(robot, &samples(robot, &keys, None, true));
+        assert!(commands[paw.component].fire);
+        assert_eq!(commands.iter().filter(|c| c.fire).count(), 1);
+        load(&mut editor, &root.join("Teams/Team0/Bot5.bot")).unwrap();
+        app.update();
+        assert_eq!(
+            app.world().resource::<legacy_ui::State>().cells["control grid"].len(),
+            9
+        );
+        let editor = app.world().resource::<Editor>();
+        assert_eq!(editor.selected_control_slot, None);
+        let controls = editor.document.robot.controllers.len();
+        wiring_click(&mut app, "delete button");
+        let robot = &app.world().resource::<Editor>().document.robot;
+        assert_eq!(robot.controllers.len(), controls);
+        wiring_click(&mut app, "control:0");
+        let editor = app.world().resource::<Editor>();
+        assert!(editor.dialog.is_none());
+        assert!(editor.selected_controller().is_some());
     }
 
     #[test]
@@ -2464,7 +2812,7 @@ mod slot_tests {
                     action: "Spin Clockwise".into(),
                 });
             }
-            editor.selected_controller = Some(0);
+            editor.selected_control_slot = Some([0, 0]);
             begin_connection(&mut editor, 1).unwrap();
             assert_eq!(editor.binding_actions, [0, 0]);
             let expected = if kind == 1 { [1, 2] } else { [2, 0] };
@@ -2558,7 +2906,8 @@ mod slot_tests {
             back: Page::TeamHQ,
         };
         let mut choose = |editor: &mut Editor, component: usize, control: usize| {
-            editor.selected_controller = Some(control);
+            editor.selected_control_slot =
+                Some(editor.document.robot.controllers[control].position);
             begin_connection(editor, component).unwrap();
             editor.binding_actions[0] = 1;
             dialog_ok(editor, &ui, &Catalog::default(), &mut nav).unwrap();
@@ -2580,7 +2929,7 @@ mod slot_tests {
         assert_eq!(choose(&mut editor, first + 1, 1), "Fire");
         assert_eq!(choose(&mut editor, first + 2, 0), "Forward");
         assert_eq!(choose(&mut editor, first + 3, 1), "Activate");
-        editor.selected_controller = Some(1);
+        editor.selected_control_slot = Some([1, 0]);
         assert!(begin_connection(&mut editor, first + 4).is_err());
         assert!(begin_connection(&mut editor, first + 5).is_err());
         // Wiring from elsewhere opens and is saved back unchanged.
@@ -2591,14 +2940,14 @@ mod slot_tests {
         }
         let saved = bindings(&editor);
         for control in [0, 1] {
-            editor.selected_controller = Some(control);
+            editor.selected_control_slot =
+                Some(editor.document.robot.controllers[control].position);
             begin_connection(&mut editor, first).unwrap();
             dialog_ok(&mut editor, &ui, &Catalog::default(), &mut nav).unwrap();
         }
         assert_eq!(bindings(&editor), saved);
     }
-    #[test]
-    fn the_cheat_name_reveals_experimental_parts_for_the_session() {
+    pub(crate) fn mechanics_catalog() -> Catalog {
         use super::super::catalog::ComponentAsset;
         let asset = |(hidden, sort): (&str, &str)| ComponentAsset {
             key: format!("components/part{hidden}.txt"),
@@ -2610,12 +2959,17 @@ mod slot_tests {
             source: Default::default(),
             preview: String::new(),
         };
-        let catalog = Catalog {
+        Catalog {
             components: [("", "1"), ("0", "2"), ("1", ""), ("2", "")]
                 .map(|part| (asset(part).key.clone(), asset(part)))
                 .into(),
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn the_cheat_name_reveals_experimental_parts_for_the_session() {
+        let catalog = mechanics_catalog();
         let offered = |editor: &Editor| catalog.browse("mechanics", editor.experimental).len();
         let mut editor = Editor::default();
         assert_eq!(offered(&editor), 2);
