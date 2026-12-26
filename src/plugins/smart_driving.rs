@@ -223,7 +223,11 @@ impl Memory {
         let detour = self
             .detour
             .filter(|_| course.tactic != Tactic::Recover && (leaves || goal.is_some()));
-        let falls = |by: Vec2| !floors.carries(at, location + by, BRINK);
+        let steps_down = !leaves
+            && detour.is_none()
+            && goal.is_some_and(|goal| floors.steps_down(at, goal.xz()));
+        let margin = if steps_down { 0. } else { BRINK };
+        let falls = |by: Vec2| !floors.carries(at, location + by, margin);
         let (way, to_go) = if let Some(next) = detour {
             (next - pivot.xz()).normalize_and_length()
         } else {
@@ -239,7 +243,12 @@ impl Memory {
             } else {
                 to_go
             };
-            (floors.clear_way(at, way, clear.min(OUTLOOK), radius), to_go)
+            let way = if steps_down && staged.is_none() {
+                way
+            } else {
+                floors.clear_way(at, way, clear.min(OUTLOOK), radius)
+            };
+            (way, to_go)
         };
         let backs_off = matches!(course.tactic, Tactic::Recover | Tactic::Flee);
         let sliding =
@@ -307,7 +316,7 @@ impl Memory {
         } else if brake {
             throttle = -velocity.normalize().dot(forward);
             turn *= 1.0 - throttle.abs();
-        } else if floors.brink(at, BRINK) && falls(ahead) != falls(-ahead) {
+        } else if floors.brink(at, margin) && falls(ahead) != falls(-ahead) {
             throttle = if falls(ahead) { -1.0 } else { 1.0 };
             turn = 0.0;
         } else if self.freeing > 0.0 {

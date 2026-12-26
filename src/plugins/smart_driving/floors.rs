@@ -322,6 +322,22 @@ impl Floors {
         true
     }
 
+    pub(super) fn steps_down(&self, from: Vec3, to: Vec2) -> bool {
+        if self.carries(from, to, super::BRINK) || !self.carries(from, to, 0.) {
+            return false;
+        }
+        let Some(start) = self.locate(from) else {
+            return false;
+        };
+        let end = self
+            .line(from.xz(), to)
+            .try_fold(start, |at, (_, cell)| self.enter(at, cell?));
+        end.is_some_and(|end| {
+            let descent = self.spots[start].y - self.spots[end].y;
+            (CURB..=self.cell * SLOPE).contains(&descent)
+        })
+    }
+
     pub(super) fn brink(&self, at: Vec3, margin: f32) -> bool {
         self.locate(at)
             .is_some_and(|spot| self.drop_at(spot, at.xz()) < margin)
