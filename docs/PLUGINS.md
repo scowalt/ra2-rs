@@ -28,10 +28,8 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `turning-prize` | The prize turns in the event results window. | It stands still. |
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
 | `keyboard-arrows` | On iPad, **Keyboard Arrows** swaps Up and Down or Left and Right on a physical keyboard while you drive. Each pair must be wired backward, with one key per direction. | The robot gets the key you press, even if Up drives it backward. |
-| `player-zones` | SmartZones also fire for robots that a person drives, in matches and in Test Robot. A click on one in Wiring wires it. | They fire only for robots that the computer drives. A click on one in Wiring does nothing. |
 
-In a multiplayer match the host's settings decide about `commentary` and `player-zones`, because the
-host's game runs the match and sends its sounds to the guests.
+In multiplayer the host decides whether `commentary` plays and sends the sounds to guests.
 
 On iPad, turn on **Options > Plugins > Keyboard Arrows** and select **OK** to correct reversed
 arrows. The touch stick still steers toward your finger either way. The switch never rewrites
@@ -62,7 +60,6 @@ default:
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
 | `touch::HardwareKeys`, the physical keys held this frame | combine them with touch buttons as pressed | `keyboard-arrows` |
-| `editor::Editor::zone_wiring`, whether a click in Wiring reaches a SmartZone | it doesn't | `player-zones` |
 | `gamepad::Pads`, extra key and missing-device levels for this frame | no extra input | `auto-gamepad` |
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
 

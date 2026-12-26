@@ -3,7 +3,7 @@ pub(crate) mod camera;
 pub(crate) mod damage;
 pub(crate) mod device_effects;
 #[cfg(test)]
-pub(crate) mod device_tests;
+mod device_tests;
 pub(crate) mod devices;
 pub(crate) mod drive;
 #[cfg(test)]
@@ -107,25 +107,6 @@ impl RobotInstance {
     pub fn command(&self, component: usize) -> Command {
         let of = |list: &[Command]| list.get(component).copied().unwrap_or_default();
         of(&self.commands).merge(of(&self.automatic))
-    }
-    /// On a client, prediction replaces the local robot's commands and knows nothing
-    /// of its zones. Keep what the host says about the parts that zones control.
-    pub fn show_zones(&mut self, local: bool) {
-        self.automatic.clear();
-        if !local || self.zones.is_empty() {
-            return;
-        }
-        self.automatic = self.commands.clone();
-        for (i, command) in self.automatic.iter_mut().enumerate() {
-            let pressed = self.zones.iter().any(|z| {
-                z.presses
-                    .get(i)
-                    .is_some_and(|c| c.fire || c.drive != 0. || c.steer != 0.)
-            });
-            if !pressed {
-                *command = Command::default();
-            }
-        }
     }
     /// A working control board in a living chassis.
     pub fn controllable(&self) -> bool {

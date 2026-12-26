@@ -529,7 +529,6 @@ pub(super) fn apply(
                     fire: c[2] > 0.,
                 })
                 .collect();
-            robot.show_zones(net.is_local(state.slot as usize));
             robot.damage.health.numbers = state
                 .numbers
                 .iter()
