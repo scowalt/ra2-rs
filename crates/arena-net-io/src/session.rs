@@ -16,7 +16,7 @@ use std::{
 #[derive(Clone, Debug)]
 pub enum Notice {
     Connected(PeerId),
-    Roster(Settings, Vec<Player>, Seats, u64),
+    Roster(Settings, HostRules, Vec<Player>, Seats, u64),
     StartAvailable(bool),
     Bot(Digest, Vec<u8>),
     /// Textures of a robot from another machine. Answer with `Request::Textures`.
@@ -37,7 +37,8 @@ pub enum Notice {
     Pause(u64, bool),
     Chat(String, String),
     /// A player other than this one is gone; the roster that follows has the new state.
-    Departed(u8, Departure),
+    /// The flag says that the computer drives their robot on.
+    Departed(u8, Departure, bool),
     Disconnected(String),
 }
 #[derive(Clone, Debug)]
@@ -53,6 +54,8 @@ pub enum Request {
     /// Take a free robot slot, or give up the robot and watch.
     Sit(Option<u8>),
     Settings(Settings),
+    /// Host only. Unlike the settings, a change clears nobody's Ready.
+    Rules(HostRules),
     Start,
     Loaded(u64),
     Frame(Frame),
@@ -80,10 +83,17 @@ struct Closing {
     link: LinkEndpoint,
     since: Option<u64>,
 }
+/// What the owner of a robot chose to draw it with. The host keeps it whether or not textures
+/// are shared, so that the rule can change without anybody choosing a robot again.
+enum Look {
+    Here(Paint),
+    There(PeerId, Vec<TextureRef>),
+}
 pub struct Node {
     pub local: PeerId,
     pub stage: Stage,
     pub settings: Settings,
+    pub rules: HostRules,
     pub players: BTreeMap<u8, Player>,
     pub seats: Seats,
     pub epoch: u64,
@@ -102,6 +112,10 @@ pub struct Node {
     installed: BTreeMap<PeerId, BTreeSet<Digest>>,
     loaded: BTreeSet<PeerId>,
     closing: BTreeMap<PeerId, Closing>,
+    /// Host only, per slot.
+    looks: BTreeMap<u8, Look>,
+    /// Host only: whether `textures` follows `looks`. The rule takes effect in the lobby.
+    sharing: bool,
     /// Slots the computer took over during this match; they are freed after it.
     abandoned: BTreeSet<u8>,
     last_seen: BTreeMap<PeerId, u64>,
@@ -141,6 +155,7 @@ impl Node {
             local,
             stage: Stage::Lobby,
             settings,
+            rules: HostRules::default(),
             players: if local == HOST {
                 BTreeMap::from([(0, empty(0))])
             } else {
@@ -166,6 +181,8 @@ impl Node {
             installed: BTreeMap::new(),
             loaded: BTreeSet::new(),
             closing: BTreeMap::new(),
+            looks: BTreeMap::new(),
+            sharing: false,
             abandoned: BTreeSet::new(),
             last_seen: BTreeMap::new(),
             last_ping: 0,
@@ -294,12 +311,14 @@ impl Node {
         let ps = self.players.values().cloned().collect::<Vec<_>>();
         self.broadcast(Control::Roster {
             settings: self.settings.clone(),
+            rules: self.rules,
             players: ps.clone(),
             seats: self.seats.clone(),
             epoch: self.epoch,
         })?;
         self.notices.push_back(Notice::Roster(
             self.settings.clone(),
+            self.rules,
             ps,
             self.seats.clone(),
             self.epoch,
@@ -328,17 +347,65 @@ impl Node {
     fn textures_control(&self, slot: u8) -> Control {
         Control::Textures {
             slot,
-            textures: self.textures.robots()[&slot].clone(),
+            textures: self
+                .textures
+                .robots()
+                .get(&slot)
+                .cloned()
+                .unwrap_or_default(),
         }
     }
-    /// The roster goes first: guests keep textures only for slots that are in it.
-    fn announce_robot(&mut self, slot: u8) -> Result<()> {
-        self.roster()?;
+    fn send_textures(&mut self, slot: u8) -> Result<()> {
         for peer in self.links.keys().copied().collect::<Vec<_>>() {
             // The owner told us what they are.
             if self.slot(peer) != Some(slot) {
                 self.send(peer, self.textures_control(slot))?;
             }
+        }
+        Ok(())
+    }
+    /// The roster goes first: guests keep textures only for slots that are in it.
+    fn announce_robot(&mut self, slot: u8) -> Result<()> {
+        self.roster()?;
+        if self.sharing {
+            self.send_textures(slot)?;
+        }
+        Ok(())
+    }
+    /// Puts a slot's choice into the exchange, and asks this machine for a guest's images.
+    fn share(&mut self, slot: u8) {
+        if !self.sharing {
+            return;
+        }
+        match self.looks.get(&slot) {
+            Some(Look::Here(paint)) => self.textures.select(slot, paint.clone()),
+            Some(Look::There(peer, textures)) => {
+                self.textures.declare(slot, *peer, textures.clone());
+                self.notices
+                    .push_back(Notice::Textures(slot, textures.clone()));
+            }
+            None => {}
+        }
+    }
+    /// Starts or stops the sending of textures. A running match already has its robots, so a
+    /// change made during one waits for the lobby.
+    fn apply_texture_rule(&mut self) -> Result<()> {
+        if self.stage != Stage::Lobby || self.sharing == self.rules.share_textures {
+            return Ok(());
+        }
+        self.sharing = self.rules.share_textures;
+        if !self.sharing {
+            // An empty list makes every machine drop what it had of a slot.
+            self.textures = TextureSync::new(true);
+        }
+        let slots = self.looks.keys().copied().collect::<Vec<_>>();
+        for slot in slots {
+            if self.sharing {
+                self.share(slot);
+            } else if matches!(self.looks[&slot], Look::There(..)) {
+                self.notices.push_back(Notice::Textures(slot, vec![]));
+            }
+            self.send_textures(slot)?;
         }
         Ok(())
     }
@@ -424,7 +491,8 @@ impl Node {
                 p.validate()?;
                 validate_paint(&paint)?;
                 self.bots.insert(p.digest, bytes);
-                self.textures.select(p.slot, paint);
+                self.looks.insert(p.slot, Look::Here(paint));
+                self.share(p.slot);
                 self.players.insert(p.slot, p.clone());
                 self.update_transfers()?;
                 for peer in self.links.keys().copied().collect::<Vec<_>>() {
@@ -470,10 +538,13 @@ impl Node {
                 p.validate()?;
                 let textures = validate_paint(&paint)?;
                 self.bots.insert(p.digest, bytes);
-                self.textures.select(p.slot, paint);
                 if self.local == HOST {
+                    self.looks.insert(p.slot, Look::Here(paint));
+                    self.share(p.slot);
                     self.selected(HOST, p)?;
                 } else {
+                    // Kept in case the host asks for them, now or after a change of its rule.
+                    self.textures.select(p.slot, paint);
                     self.outbound.retain(|(_, d, _)| *d == p.digest);
                     self.send(HOST, Control::Select(p, textures))?;
                 }
@@ -515,6 +586,19 @@ impl Node {
                     p.ready = p.computer;
                 }
                 self.roster()?;
+            }
+            Request::Rules(rules) => {
+                if self.local != HOST {
+                    return Err(Error::Unauthorized);
+                }
+                if self.stage == Stage::Closed {
+                    return Err(Error::Phase);
+                }
+                if rules != self.rules {
+                    self.rules = rules;
+                    self.roster()?;
+                    self.apply_texture_rule()?;
+                }
             }
             Request::Start => {
                 if !self.can_start() {
@@ -628,8 +712,9 @@ impl Node {
                 self.inputs.clear();
                 self.input_sequences.clear();
                 self.broadcast(Control::ReturnLobby { epoch: self.epoch })?;
-                self.roster()?;
                 self.notices.push_back(Notice::Lobby);
+                self.roster()?;
+                self.apply_texture_rule()?;
             }
             Request::Leave => {
                 let reason = if self.local == HOST {
@@ -708,8 +793,8 @@ impl Node {
                     if self.stage == Stage::Lobby
                         && let Some(slot) = self.slot(from)
                     {
-                        self.textures.declare(slot, from, textures.clone());
-                        self.notices.push_back(Notice::Textures(slot, textures));
+                        self.looks.insert(slot, Look::There(from, textures));
+                        self.share(slot);
                         self.selected(from, p)?;
                     }
                 }
@@ -759,18 +844,28 @@ impl Node {
             match c {
                 Control::Roster {
                     settings,
+                    rules,
                     players,
                     seats,
                     epoch,
                 } => {
                     self.settings = settings.clone();
+                    self.rules = rules;
+                    if !rules.share_textures {
+                        self.textures.stop_sending();
+                    }
                     self.epoch = epoch;
                     self.players = players.iter().cloned().map(|p| (p.slot, p)).collect();
                     self.seats = seats.clone();
                     self.forget_textures();
                     self.update_transfers()?;
-                    self.notices
-                        .push_back(Notice::Roster(settings, players.clone(), seats, epoch));
+                    self.notices.push_back(Notice::Roster(
+                        settings,
+                        rules,
+                        players.clone(),
+                        seats,
+                        epoch,
+                    ));
                     for p in players {
                         if p.size > 0 && !self.bots.contains_key(&p.digest) {
                             self.send(HOST, Control::Need(p.digest))?;
@@ -848,8 +943,13 @@ impl Node {
                     }
                 }
                 Control::Chat { alias, text } => self.notices.push_back(Notice::Chat(alias, text)),
-                Control::Departed { slot, how } => {
-                    self.notices.push_back(Notice::Departed(slot, how));
+                Control::Departed {
+                    slot,
+                    how,
+                    computer,
+                } => {
+                    self.notices
+                        .push_back(Notice::Departed(slot, how, computer));
                 }
                 Control::Ping(t) => self.send(HOST, Control::Pong(t))?,
                 Control::Pong(_) => {}
@@ -916,9 +1016,11 @@ impl Node {
     fn forget_textures(&mut self) {
         self.textures
             .retain_slots(|slot| self.players.contains_key(&slot));
+        self.looks.retain(|slot, _| self.players.contains_key(slot));
     }
-    /// Only the loss of the host ends a session. A player who goes missing leaves an
-    /// empty lobby slot, or a robot for the host's computer once the match has started.
+    /// Only the loss of the host ends a session. A player who goes missing leaves their slot
+    /// empty, and a running match loses the robot. Under the host's rule the robot stays and the
+    /// host's computer drives it.
     pub fn drop_peer(&mut self, peer: PeerId, how: Departure) -> Result<()> {
         let Some(link) = self.links.remove(&peer) else {
             self.closing.remove(&peer);
@@ -950,7 +1052,8 @@ impl Node {
         if let Some(slot) = slot {
             self.inputs.remove(&slot);
             self.input_sequences.remove(&slot);
-            if self.stage == Stage::Lobby {
+            let computer = self.stage != Stage::Lobby && self.rules.computer_stands_in;
+            if !computer {
                 self.players.remove(&slot);
                 self.forget_textures();
                 self.update_transfers()?;
@@ -958,8 +1061,13 @@ impl Node {
                 p.computer = true;
                 self.abandoned.insert(slot);
             }
-            self.broadcast(Control::Departed { slot, how })?;
-            self.notices.push_back(Notice::Departed(slot, how));
+            self.broadcast(Control::Departed {
+                slot,
+                how,
+                computer,
+            })?;
+            self.notices
+                .push_back(Notice::Departed(slot, how, computer));
         }
         self.roster()?;
         self.begin_when_loaded()

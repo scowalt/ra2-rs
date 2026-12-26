@@ -39,6 +39,32 @@ impl Multiplayer {
         self.send(Request::Pause(tick, paused));
     }
 }
+/// Takes the robots of players who left out of the arena, as the original does.
+pub(super) fn withdraw(
+    mut commands: Commands,
+    net: Res<Multiplayer>,
+    mut s: ResMut<battle::Session>,
+) {
+    if !s.network {
+        return;
+    }
+    for &slot in &net.withdrawn {
+        let id = u32::from(slot) + 1;
+        let Some(robot) = s.robots.iter_mut().find(|r| r.id == id && r.in_arena()) else {
+            continue;
+        };
+        robot.withdraw(&mut commands);
+        s.eliminated[usize::from(slot)] = true;
+        s.revision += 1;
+    }
+    // A snapshot from before the departure must not bring the slot back.
+    for &slot in &net.withdrawn {
+        s.eliminated[usize::from(slot)] = true;
+    }
+    if s.local_slot.is_none() && s.robot(s.watched).is_some_and(|r| !r.in_arena()) {
+        s.watch_next(false);
+    }
+}
 /// Queues the host's strikes on the guest's copies of the robots.
 pub(crate) fn receive_strikes(s: &mut battle::Session, strikes: Vec<(u8, Strike)>) {
     for (slot, strike) in strikes {
@@ -126,7 +152,8 @@ pub(super) fn prepare(
         net.error = Some(e);
         return;
     }
-    if s.start || s.robots.is_empty() {
+    // Every driver can leave before the arena is built, so there may be no robot at all.
+    if s.start {
         return;
     }
     let mut arena = bodies
@@ -461,7 +488,7 @@ pub(super) fn apply(
         let has_new_detach = latest.robots.iter().any(|r| {
             s.robots
                 .iter()
-                .find(|b| b.id == r.slot as u32 + 1)
+                .find(|b| b.id == r.slot as u32 + 1 && b.in_arena())
                 .is_some_and(|b| {
                     r.detached
                         .iter()
@@ -486,7 +513,12 @@ pub(super) fn apply(
             }
         }
         for state in &latest.robots {
-            let Some(robot) = s.robots.iter_mut().find(|r| r.id == state.slot as u32 + 1) else {
+            // Snapshots from before a departure still describe the robot that was taken out.
+            let Some(robot) = s
+                .robots
+                .iter_mut()
+                .find(|r| r.id == state.slot as u32 + 1 && r.in_arena())
+            else {
                 continue;
             };
             for &root in &state.detached {

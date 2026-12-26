@@ -15,6 +15,16 @@ fn start_ai(app: &mut App) {
         .add_systems(FixedUpdate, ai::update.before(drive::motors));
 }
 
+/// The computer drivers, where the game runs them.
+pub(crate) fn add_computers(app: &mut App) {
+    app.add_systems(
+        FixedUpdate,
+        ai::update
+            .after(crate::multiplayer::world::controls)
+            .before(crate::gameplay::smart_zones::update),
+    );
+}
+
 /// The control systems of a multiplayer host, in the order the game runs them.
 pub(crate) fn start_hosting(app: &mut App) {
     app.world_mut().resource_mut::<Navigation>().page = Page::Match;

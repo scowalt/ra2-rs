@@ -143,6 +143,15 @@ pub(crate) fn chat_keys(
     let focused = nav.page == Page::Match && state.focused == chat::FIELD;
     network.bypass_change_detection().chat.track(focused, &keys);
 }
+/// The parts of `common/statusmeters.gib` that go dark with a robot that was taken out.
+const DARKENED: [&str; 6] = [
+    "main background",
+    "battery bar",
+    "air bar",
+    "red dot",
+    "yellow dot",
+    "green dot",
+];
 fn status_card(slot: usize) -> String {
     format!("player{} status", slot + 1)
 }
@@ -334,6 +343,13 @@ pub(crate) fn bind(
                     "Size",
                     &format!("{} 0 4 0", width * fraction),
                 );
+            }
+            // The original darkens the card of a player who left, and keeps the name, the
+            // points and the armour as bright as before.
+            if s.network && !robot.in_arena() {
+                for key in DARKENED {
+                    patch(&mut card, key, "_ForeColor", "0.3 0.3 0.3 1");
+                }
             }
             if !settings.damage_messages {
                 let Some(name) = card.find("name").cloned() else {

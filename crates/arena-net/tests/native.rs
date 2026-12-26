@@ -118,6 +118,7 @@ fn roster_seats_match_the_robots_people_drive_and_survive_the_codec() {
             hazards: false,
             weight: None,
         },
+        rules: HostRules::default(),
         players: vec![driver(0, false), driver(1, true)],
         seats: seats.iter().cloned().map(|(p, s)| (PeerId(p), s)).collect(),
         epoch: 3,
@@ -304,8 +305,12 @@ fn native_history_gap_resync_skips_sequences_without_simulating_extra_steps() {
 #[test]
 fn departure_notices_name_a_guest_slot_and_survive_the_codec() {
     for how in [Departure::Left, Departure::Lost, Departure::Kicked] {
-        for slot in 0..=4 {
-            let notice = Control::Departed { slot, how };
+        for (slot, computer) in (0..=4).flat_map(|slot| [(slot, false), (slot, true)]) {
+            let notice = Control::Departed {
+                slot,
+                how,
+                computer,
+            };
             // The host never departs this way: losing it ends the session.
             assert_eq!(notice.validate().is_ok(), slot < 4);
             let bytes = encode(&notice).unwrap();
