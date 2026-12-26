@@ -85,6 +85,12 @@ impl Ground {
     }
 }
 
+enum Descent {
+    StopShort,
+    SlowDown,
+    Follow,
+}
+
 struct Memory {
     body: Entity,
     radius: f32,
@@ -123,13 +129,16 @@ fn steer(
         .king
         .as_ref()
         .filter(|_| session.mode == Mode::KingOfHill);
-    let robot = |id: u32| session.robots.iter().find(|robot| robot.id == id);
-    let chassis = |id: u32| poses.get(*robot(id)?.bodies.first()?).ok();
+    let chassis = |id| {
+        let robot = session.robots.iter().find(|r| r.id == id)?;
+        let body = *robot.bodies.first()?;
+        Some((robot, body, poses.get(body).ok()?))
+    };
+    let side = |id: u32| session.mode.side(id as usize - 1);
     for course in &mut courses.0 {
-        let (Some(robot), Some(pose)) = (robot(course.robot), chassis(course.robot)) else {
+        let Some((robot, body, pose)) = chassis(course.robot) else {
             continue;
         };
-        let body = robot.bodies[0];
         let at = pose.translation;
         let known = memories.get(&robot.id).is_some_and(|m| m.body == body);
         if !known {
@@ -153,12 +162,29 @@ fn steer(
         let Some(memory) = memories.get_mut(&robot.id) else {
             continue;
         };
-        let target = course.target.and_then(chassis).map(|p| p.translation);
-        let goal = match (course.destination, hill, target) {
-            (Some(_), Some(hill), _) => Some(((hill.min + hill.max) * 0.5).with_y(hill.min.y)),
-            (Some(_), None, target) => target,
-            (None, ..) => None,
-        };
+        let goal = course.destination.and_then(|_| {
+            if let Some(hill) = hill {
+                let centre = ((hill.min + hill.max) * 0.5).with_y(hill.min.y);
+                return Some((centre, Descent::SlowDown));
+            }
+            let (rival, body, pose) = chassis(course.target?)?;
+            let target = pose.translation;
+            let another = session
+                .robots
+                .iter()
+                .any(|r| r.running && r.id != rival.id && side(r.id) != side(robot.id));
+            let descent = if another && traps.iter().any(|&t| inside(t, target.xz(), SINGED)) {
+                Descent::StopShort
+            } else if velocities
+                .get(body)
+                .is_ok_and(|v| v.linear.xz().dot(target.xz() - at.xz()) > 0.)
+            {
+                Descent::Follow
+            } else {
+                Descent::SlowDown
+            };
+            Some((target, descent))
+        });
         let motion = velocities.get(body).copied().unwrap_or_default();
         let counting_out = session.immobility_countdown[robot.id as usize - 1] > 0;
         let wheels = tyres
@@ -192,7 +218,7 @@ impl Memory {
         floors: &Floors,
         traps: &[Rect],
         at: Vec3,
-        goal: Option<Vec3>,
+        target: Option<(Vec3, Descent)>,
         motion: Velocity,
         wheels: impl IntoIterator<Item = Vec3>,
         counting_out: bool,
@@ -200,6 +226,7 @@ impl Memory {
         if course.tactic == Tactic::Face {
             return;
         }
+        let (goal, descent) = target.unzip();
         let velocity = motion.linear.xz();
         let (step, location, radius) = (crate::STEP as f32, at.xz(), self.radius);
         let trapped = traps.iter().any(|&trap| inside(trap, location, SINGED));
@@ -226,7 +253,11 @@ impl Memory {
         let steps_down = !leaves
             && detour.is_none()
             && goal.is_some_and(|goal| floors.steps_down(at, goal.xz()));
-        let margin = if steps_down { 0. } else { BRINK };
+        let (margin, brake_margin) = match descent.filter(|_| steps_down) {
+            Some(Descent::Follow) => (0., 0.),
+            Some(Descent::SlowDown) => (0., BRINK),
+            Some(Descent::StopShort) | None => (BRINK, BRINK),
+        };
         let falls = |by: Vec2| !floors.carries(at, location + by, margin);
         let (way, to_go) = if let Some(next) = detour {
             (next - pivot.xz()).normalize_and_length()
@@ -297,7 +328,7 @@ impl Memory {
         let travel = velocity * REACTION;
         let ahead = forward * AHEAD;
         let rolling = velocity.length() > 0.3;
-        let mut brake = rolling && falls(travel);
+        let mut brake = rolling && !floors.carries(at, location + travel, brake_margin);
         let mut front_drop = false;
         let mut rear_drop = false;
         for wheel in wheels {
