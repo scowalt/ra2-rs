@@ -16,5 +16,20 @@ play, look and sound like the game from 2003 until the player chooses otherwise.
 - What earlier work found out about the original is in `docs/NATIVE_*_AUDIT.md` and
   `docs/COMPETITION_EVENTS.md`. Correct them when you find out more.
 
+## Where a change goes
+
+| The change | Goes in | Example |
+| --- | --- | --- |
+| Makes the game match the original | The core | Robots start facing the way the arena file says (#63) |
+| Adds something the original never did | A plugin, off by default | `commentary` |
+| Gives a plugin something it needs from the core | A small extension point in the core. Its default is what the original does. | `battle::Darkness`, used by `cut-fades` |
+| Lets the game run on a device the original didn't support | The core. A convenience on top of it is a plugin. | Touch controls are core. `auto-gamepad` is a plugin. |
+| Differs because the physics engine is a different one | The core. Say so in the PR. | Rapier's wheel friction |
+| Fixes a crash or wrong text that the original has too | The core. Say so in the PR. | Robo-Depot's prize photo. The original's file list leaves out its name. |
+| Fixes any other fault of the original that changes how a match plays | A plugin. The core keeps the fault. | Computer robots drive into the Bridge of Doom pit |
+| Adds to online play | Upstream's own network design is core. Anything we add to it that the original didn't do is a plugin. | Internet rooms are core. A computer that drives on for a player who left belongs in a plugin. |
+
+If no row fits, ask before you build it.
+
 Before a PR: `cargo fmt --all --check` and `cargo test --workspace --locked`. Tests that need the
 original game are ignored by default; run them with `RA2_GAME_DIR` set to an installation.

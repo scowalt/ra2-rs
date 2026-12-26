@@ -4,6 +4,9 @@ The default game is meant to be the original Robot Arena 2. Anything that goes b
 in `src/plugins/`, and every plugin is off until the player switches it on. The core
 still differs from the original in places. Those are faults to correct there, not plugins.
 
+[AGENTS.md](../AGENTS.md#where-a-change-goes) says which kinds of change belong in the core and which
+in a plugin.
+
 ## Switching them on
 
 - **Options > Plugins** lists every plugin. **OK** applies the switches at once, without a restart.
