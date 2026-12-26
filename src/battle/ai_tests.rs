@@ -101,6 +101,28 @@ fn sentinel_turns_through_a_right_angle_in_six_metres() {
 }
 
 #[test]
+#[ignore = "requires original Sentinel (RA2_GAME_DIR)"]
+fn sentinel_charges_only_after_losing_its_flipper() {
+    let mut d = duel("AI/Team0/Bot2.bot", Vec2::Y);
+    start_ai(&mut d.app);
+    // Component 7 drives the steering axle. The binding tracks the wedge, not its motor.
+    let throttle = |app: &App| app.world().resource::<Session>().robots[1].commands[7].drive;
+    for _ in 0..20 {
+        d.app.update();
+    }
+    let approach = throttle(&d.app);
+    assert!((0.5..0.6).contains(&approach), "approach: {approach}");
+    d.app.world_mut().resource_mut::<Session>().robots[1]
+        .damage
+        .health
+        .disconnect(&d.robot, 11);
+    for _ in 0..20 {
+        d.app.update();
+    }
+    assert_eq!(throttle(&d.app), 1.);
+}
+
+#[test]
 #[ignore = "requires original Sentinel and Parking Lot (RA2_GAME_DIR)"]
 fn sentinel_turns_to_reach_opponents_on_either_side() {
     for side in [-1., 1.] {
