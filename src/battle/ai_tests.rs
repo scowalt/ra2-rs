@@ -558,3 +558,94 @@ fn native_ai_robots_approach_and_contact_each_other() {
         "no damage attributed to the opposing robot: HP loss {damage:?}"
     );
 }
+
+/// What robot 2's parts are asked for in each physics step, on the way to the motors.
+#[derive(Resource, Default)]
+struct Requests(Vec<Vec<arena_core::mechanism::Command>>);
+
+/// Robot 2 lies on its back in a duel, its opponent `offset` metres to the left and in front.
+/// It is held there: a test of the driver should not depend on whether a push rights it.
+fn held_upside_down(path: &str, offset: Vec2, seconds: usize) -> (Duel, Requests) {
+    let mut d = duel(path, offset / 4.);
+    d.app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    d.app.init_resource::<crate::multiplayer::Multiplayer>();
+    d.app.init_resource::<Requests>();
+    add_computers(&mut d.app);
+    d.app.add_systems(
+        FixedUpdate,
+        (|battle: Res<Session>, mut seen: ResMut<Requests>| {
+            seen.0.push(battle.robots[1].commands.clone());
+        })
+        .after(ai::update)
+        .before(drive::motors),
+    );
+    let roll = Quat::from_axis_angle(d.start.rotation * Vec3::Z, std::f32::consts::PI);
+    let bodies = d.app.world().resource::<Session>().robots[1].bodies.clone();
+    let lying: Vec<_> = bodies
+        .iter()
+        .map(|&body| {
+            let mut pose = *d.app.world().get::<Transform>(body).unwrap();
+            pose.translation =
+                d.start.translation + roll * (pose.translation - d.start.translation) + Vec3::Y;
+            pose.rotation = roll * pose.rotation;
+            pose
+        })
+        .collect();
+    for _ in 0..crate::STEP.recip() as usize * seconds {
+        for (&body, &pose) in bodies.iter().zip(&lying) {
+            *d.app.world_mut().get_mut::<Transform>(body).unwrap() = pose;
+            *d.app.world_mut().get_mut::<Velocity>(body).unwrap() = Velocity::zero();
+        }
+        d.app.update();
+    }
+    let seen = std::mem::take(&mut *d.app.world_mut().resource_mut::<Requests>());
+    (d, seen)
+}
+
+/// `InvertHandler` in the original's Flipper.py, Chopper.py and Poker.py. The opponent is far
+/// out of a weapon's reach: these robots strike the floor to get back on their wheels.
+#[test]
+#[ignore = "requires original computer robots (RA2_GAME_DIR)"]
+fn an_upside_down_robot_presses_its_own_weapon_controls_once_a_second() {
+    for (path, controls) in [
+        ("AI/Team0/Bot0.bot", &["Flip"][..]),
+        ("AI/Team0/Bot2.bot", &["Flip"]),
+        ("AI/Team1/Bot2.bot", &["Fire"]),
+        ("AI/Team0/Bot1.bot", &["Fire"]),
+        ("AI/Team2/Bot2.bot", &["LeftPaw", "RightPaw"]),
+        ("AI/Team5/Bot1.bot", &["JabLeft", "JabRight"]),
+    ] {
+        let (d, seen) = held_upside_down(path, Vec2::Y * 8., 4);
+        let name = &d.robot.name;
+        for (part, component) in d.robot.components.iter().enumerate() {
+            let own = d.robot.bindings.iter().any(|wire| {
+                let control = d.robot.controllers.iter().find(|c| {
+                    controls.contains(&c.name.trim_start_matches("Name: "))
+                        && c.position == wire.controller
+                });
+                wire.component == part && control.is_some()
+            });
+            let presses: Vec<_> = (0..seen.0.len())
+                .filter(|&t| seen.0[t][part].fire)
+                .collect();
+            let what = format!("{name}, part {part} ({}): {presses:?}", component.class);
+            if !own {
+                assert!(presses.is_empty(), "{what}: not one of {controls:?}");
+                continue;
+            }
+            // The script chooses what to do at its first tick, and does it from the second.
+            assert_eq!(presses.len(), 4, "{what}");
+            assert!((14..=18).contains(&presses[0]), "{what}");
+            for pair in presses.windows(2) {
+                assert!((118..=130).contains(&(pair[1] - pair[0])), "{what}");
+            }
+        }
+        assert!(
+            seen.0
+                .iter()
+                .flatten()
+                .all(|c| c.drive == 0. && c.steer == 0.),
+            "{name} lets go of the wheels while it strikes"
+        );
+    }
+}
