@@ -64,6 +64,57 @@ fn a_strong_robot_does_not_circle_on_its_way() {
     }
 }
 
+#[test]
+#[ignore = "requires original Sentinel (RA2_GAME_DIR)"]
+fn sentinel_turns_through_a_right_angle_in_six_metres() {
+    use super::ai_controls::{AiControls, Intent, WiringAnalysis};
+    let mut d = duel("AI/Team0/Bot2.bot", Vec2::Y);
+    let mut session = d.app.world_mut().resource_mut::<Session>();
+    let bot = &mut session.robots[1];
+    let mut controls =
+        AiControls::computer(WiringAnalysis::new(&d.robot, bot.rig.as_ref().unwrap()));
+    let samples = controls.samples(Intent {
+        forward: 0.55,
+        turn: -1.,
+        fire: false,
+    });
+    bot.commands = bot.controls.evaluate(&d.robot, &samples);
+    let mut last = d.start.translation.xz();
+    let mut distance = 0.;
+    for _ in 0..(4. / crate::STEP) as usize {
+        d.app.update();
+        let pose = d.app.world().get::<Transform>(d.body).unwrap();
+        distance += last.distance(pose.translation.xz());
+        last = pose.translation.xz();
+        if distance >= 6. {
+            // Both Parking Lot starts in the original gave 126–127° at this distance.
+            let forward = |pose: &Transform| (pose.rotation * Vec3::NEG_Z).xz();
+            let yaw = forward(&d.start).angle_to(forward(pose)).to_degrees();
+            assert!(
+                (90.0..150.0).contains(&yaw),
+                "turned {yaw}° in {distance} m"
+            );
+            return;
+        }
+    }
+    panic!("only travelled {distance} m");
+}
+
+#[test]
+#[ignore = "requires original Sentinel and Parking Lot (RA2_GAME_DIR)"]
+fn sentinel_turns_to_reach_opponents_on_either_side() {
+    for side in [-1., 1.] {
+        travels(
+            "AI/Team0/Bot2.bot",
+            "parkinglot",
+            Vec2::new(0., 2.),
+            Vec2::new(0., -6.),
+            side * std::f32::consts::FRAC_PI_2,
+            10,
+        );
+    }
+}
+
 /// Drives a robot across an arena with its traps on, to within 3 m of a target. At the start
 /// it faces the target, but for `aside` radians.
 fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
