@@ -569,7 +569,12 @@ mod tests {
             network: true,
             local_slot: None,
             robots: [1, 2]
-                .map(|id| RobotInstance::new(id, Entity::PLACEHOLDER, default()))
+                .map(|id| {
+                    let mut robot = RobotInstance::new(id, Entity::PLACEHOLDER, default());
+                    // Only a robot in the arena can be watched.
+                    robot.bodies.push(Entity::PLACEHOLDER);
+                    robot
+                })
                 .into(),
             phase: Phase::Playing,
             ..default()
