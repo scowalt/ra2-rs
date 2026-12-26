@@ -108,6 +108,11 @@ impl Tactics {
         }
     }
 
+    pub fn reset_recovery(&mut self) {
+        self.last_direction = [0.0, 0.0];
+        self.recovery_time = 0.0;
+    }
+
     fn random(&mut self) -> f32 {
         // SplitMix64 also has a valid, non-degenerate zero seed.
         self.rng = self.rng.wrapping_add(0x9e3779b97f4a7c15);

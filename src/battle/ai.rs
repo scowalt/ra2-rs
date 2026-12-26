@@ -1,5 +1,5 @@
 //! Computer players use the same controller and actuator path as human players.
-use super::{Phase, Session, ai_controls, ai_tactics};
+use super::{Phase, Session, ai_controls, ai_invert::Invert, ai_tactics};
 use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
@@ -22,9 +22,16 @@ pub(super) struct Brain {
     flipper_weapons: Vec<usize>,
     /// Throttle and turn since the last tick, for a robot that follows its way.
     drive: Option<(f32, f32)>,
-    /// Whether the robot drives away from the edge of a tabletop.
-    avoids_edge: bool,
+    plan: Plan,
+    invert: Invert,
     stuck: StuckPolicy,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Plan {
+    Fight,
+    AvoidEdge,
+    Invert,
 }
 
 /// The arena scripts have z the other way round.
@@ -211,8 +218,11 @@ pub(crate) fn update(
         {
             brains.remove(&robot.id);
         }
+        let upside_down = poses.get(body).is_ok_and(|pose| pose.up().y < 0.0);
+        let counting_out = session.immobility_countdown[robot.id as usize - 1] > 0;
         let brain = brains.entry(robot.id).or_insert_with(|| {
             let handling = native_handling(&bindings(&catalog), &document.name);
+            let script = catalog.ai_scripts.overturned(&document.name);
             Brain {
                 body,
                 tactics: ai_tactics::Tactics::new(robot.id as u64),
@@ -227,7 +237,8 @@ pub(crate) fn update(
                 driver: Driver::new(handling.drive),
                 flipper_weapons: handling.flipper_weapons,
                 drive: None,
-                avoids_edge: false,
+                plan: Plan::Fight,
+                invert: Invert::new(document, script),
                 stuck: StuckPolicy::default(),
             }
         });
@@ -251,10 +262,14 @@ pub(crate) fn update(
             objective,
             obstacles: &brain.obstacles,
             hazards: &hazards,
-            counting_out: session.immobility_countdown[robot.id as usize - 1] > 0,
+            counting_out,
             radius: 0.6,
         };
         let decision = brain.tactics.decide(&world, crate::STEP as f32);
+        if brain.plan == Plan::Invert {
+            brain.tactics.reset_recovery();
+            brain.stuck = StuckPolicy::default();
+        }
         let forward = Vec2::from_array(me.forward).normalize_or_zero();
         let direction = Vec2::from_array(decision.direction).normalize_or_zero();
         let location = Vec2::from_array(me.position);
@@ -264,7 +279,7 @@ pub(crate) fn update(
             decision.target.zip(target.map(|p| Vec2::new(p.x, p.z))),
             location,
             decision.tactic == ai_tactics::Tactic::Recover,
-            session.immobility_countdown[robot.id as usize - 1] > 0,
+            counting_out,
             crate::STEP as f32,
         );
         let faces = decision.tactic == ai_tactics::Tactic::Face;
@@ -300,9 +315,11 @@ pub(crate) fn update(
             let edge = routes
                 .edge
                 .filter(|_| mode == arena_core::match_rules::Mode::TableTop);
-            brain.drive = if let Some(edge) = edge.filter(|_| brain.avoids_edge) {
+            brain.drive = if let Some(edge) = edge.filter(|_| brain.plan == Plan::AvoidEdge) {
                 let (throttle, heading) = edge.avoid(location * script, forward * script);
                 Some((throttle, brain.driver.turn(heading, turning)))
+            } else if brain.plan == Plan::Invert {
+                Some(brain.invert.execute())
             } else if faces {
                 let heading = forward.angle_to(direction);
                 Some((0.0, brain.driver.turn(heading, turning)))
@@ -323,14 +340,29 @@ pub(crate) fn update(
             // The original's robots stop turning when they let go of the steering. On our tyres
             // some spin on under power, so steer against a turn that is too fast.
             let excess = turning.abs() / brain.driver.handling.turn_speed - 1.0;
-            if excess > 0.0 {
+            if excess > 0.0 && brain.plan != Plan::Invert {
                 let against = -turning.signum() * excess.min(1.0);
                 brain.drive = brain.drive.map(|(throttle, _)| (throttle, against));
             }
             let near = edge.is_some_and(|edge| edge.near(location * script, ahead * script));
             let charges = way.is_some_and(|(.., charges)| charges);
-            if brain.driver.thinks(near && charges && !brain.avoids_edge) {
-                brain.avoids_edge = near;
+            if brain
+                .driver
+                .thinks(near && charges && brain.plan == Plan::Fight)
+            {
+                // `Unstuck` waits while the opponent has been stuck for longer.
+                let warned = |id: u32| session.immobility[id as usize - 1].warned_for();
+                let enemy_first = decision
+                    .target
+                    .is_some_and(|enemy| warned(enemy) > warned(robot.id));
+                let inverts = brain.invert.wins(upside_down, counting_out && !enemy_first);
+                brain.plan = if near {
+                    Plan::AvoidEdge
+                } else if inverts {
+                    Plan::Invert
+                } else {
+                    Plan::Fight
+                };
                 brain.drive = brain.drive.map(|_| (0.0, 0.0));
             }
             if let Some(throttle) = brain.driver.throttle_override(previous, speed) {
@@ -346,8 +378,10 @@ pub(crate) fn update(
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
-        let follows = brain.avoids_edge || faces || decision.destination.is_some() && !waiting;
-        let drive = brain.drive.or(faces.then_some((0.0, 0.0)));
+        let follows =
+            brain.plan != Plan::Fight || faces || decision.destination.is_some() && !waiting;
+        let still = faces || brain.plan == Plan::Invert;
+        let drive = brain.drive.or(still.then_some((0.0, 0.0)));
         let intent = if let Some((forward, turn)) = drive.filter(|_| follows) {
             ai_controls::Intent {
                 forward,
@@ -378,9 +412,19 @@ pub(crate) fn update(
             &brain.obstacles,
             resources && !waiting && decision.tactic != ai_tactics::Tactic::Recover,
         );
-        let samples = brain
-            .controls
-            .samples_with_spin(ai_controls::Intent { fire, ..intent }, spin_up);
+        let samples = if brain.plan == Plan::Invert
+            && let Some(keys) = brain.invert.strikes()
+        {
+            brain.controls.press(keys)
+        } else {
+            let mut intent = ai_controls::Intent { fire, ..intent };
+            // SuperAI reverses both axes. On Rapier tyres a robot on its back still turns
+            // the same way, so reversing the turn would steer it away from its opponent.
+            if brain.invert.fights_on(upside_down) {
+                intent.forward = -intent.forward;
+            }
+            brain.controls.samples_with_spin(intent, spin_up)
+        };
         let mut commands = robot.controls.evaluate(document, &samples);
         for (command, old) in commands.iter_mut().zip(&robot.commands) {
             command.fire |= old.fire;
