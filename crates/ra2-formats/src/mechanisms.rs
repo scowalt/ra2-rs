@@ -91,6 +91,31 @@ pub fn weighs(class: &str, body: &Body) -> bool {
     !(body.disabled && matches!(class, "Wheel" | "SmartZone"))
 }
 
+/// Whether the original gets a downward contact vector for a wheel, which reverses its
+/// drive. The vector starts as up (0x507a77) and follows the collision shape that `passthru`
+/// names (0x507e45). GMF types 3 and 6 name their shape after the proxy, the others after
+/// the body (0x4afda4). On a floor only types 5 and 6 report down.
+fn contact_points_down(model: &Model, definition: &ComponentDefinition) -> bool {
+    let name = definition.value("passthru");
+    !name.is_empty()
+        && model
+            .all_bodies()
+            .into_iter()
+            .filter(|b| !b.disabled)
+            .find(|b| {
+                name == match b.geometry {
+                    CollisionGeometry::TriangleMeshProxy | CollisionGeometry::Other(6) => &b.proxy,
+                    _ => &b.name,
+                }
+            })
+            .is_some_and(|b| {
+                matches!(
+                    b.geometry,
+                    CollisionGeometry::Box | CollisionGeometry::Other(6)
+                )
+            })
+}
+
 pub fn build(
     robot: &RobotDefinition,
     assembly: &RobotAssembly,
@@ -417,6 +442,9 @@ pub fn build(
         rig.electrical.max_rate += scalar(d, "elecmaxinoutrate").max(0.0);
         rig.pneumatic.capacity += scalar(d, "airtotal").max(0.0);
         rig.pneumatic.max_rate += scalar(d, "airmaxinoutrate").max(0.0);
+        if robot.components[i].class == "Wheel" && contact_points_down(&models[i].model, d) {
+            rig.reversed_wheels.push(i);
+        }
         rig.control_board |= robot.components[i].class == "ControlBoard";
         if let Some(kind) = DeviceKind::of(&robot.components[i].class) {
             let body = rig.component_bodies[i];
@@ -507,6 +535,72 @@ mod tests {
             model.bodies.push(body("ball", 25., true));
         }
         model
+    }
+    fn wheel_rig(geometry: CollisionGeometry, disabled: bool, passthru: &str) -> Rig {
+        let mut robot = editor::Workshop::new().robot;
+        robot.components.push(RobotComponent {
+            parent: Some(0),
+            class: "Wheel".into(),
+            ..robot.components[0].clone()
+        });
+        let wheel = Body {
+            geometry,
+            proxy: "hull".into(),
+            ..body("wheel", 5., disabled)
+        };
+        let sensor = Body {
+            geometry: CollisionGeometry::Box,
+            ..body("wheel_traction", 1., true)
+        };
+        let model = Model {
+            bodies: vec![body("group", 0., false), wheel, sensor],
+            ..Default::default()
+        };
+        let part = |component| AssemblyPart {
+            component,
+            model: String::new(),
+            transform: Mat4::IDENTITY,
+            mass: 5.,
+            visible: true,
+        };
+        let assembly = RobotAssembly {
+            name: String::new(),
+            parts: vec![part(0), part(1)],
+            mass: 10.,
+            bounds: (Vec3::ZERO, Vec3::ZERO),
+        };
+        let models = [Model::default(), model].map(|model| ResolvedComponent {
+            key: String::new(),
+            model: model.into(),
+            hidden: false,
+        });
+        let definitions = ["", &format!("passthru = {passthru}")].map(ComponentDefinition::parse);
+        build(&robot, &assembly, &models, &definitions).unwrap()
+    }
+    #[test]
+    fn a_wheel_is_reversed_by_the_collision_type_that_passthru_names() {
+        use CollisionGeometry::*;
+        for (geometry, passthru, sign) in [
+            (Other(0), "wheel", 1.),
+            (Convex, "wheel", 1.),
+            (TriangleMesh, "wheel", 1.),
+            (ConvexProxy, "wheel", 1.),
+            (Box, "wheel", -1.),
+            (TriangleMeshProxy, "hull", 1.),
+            (Other(6), "hull", -1.),
+            // A name that no collision shape has leaves the vector up.
+            (Box, "hull", 1.),
+            (Other(6), "wheel", 1.),
+            (Box, "absent", 1.),
+            (Other(6), "absent", 1.),
+            (Box, "", 1.),
+            (Box, "wheel_traction", 1.),
+        ] {
+            let rig = wheel_rig(geometry.clone(), false, passthru);
+            assert_eq!(rig.drive_sign(1), sign, "{geometry:?} {passthru:?}");
+            assert_eq!(rig.drive_sign(0), 1.);
+        }
+        assert_eq!(wheel_rig(Box, true, "wheel").drive_sign(1), 1.);
     }
     #[test]
     fn devices_get_their_outlet_ball_and_rates_from_the_model_and_definition() {
