@@ -43,11 +43,12 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tools/ci/install-toolchain.sh
-      - run: cargo build --locked --release --bin ra2-rs
+      - run: cargo build --locked --release --bin ra2-rs --target aarch64-apple-darwin
       - name: Check and archive the executable
         run: |
-          target/release/ra2-rs --version
-          tar -cf macos.tar -C target/release ra2-rs
+          release=target/aarch64-apple-darwin/release
+          "$release/ra2-rs" --version
+          tar -cf macos.tar -C "$release" ra2-rs
       - uses: actions/upload-artifact@v7
         with:
           name: macos-arm64
