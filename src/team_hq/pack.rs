@@ -33,7 +33,7 @@ impl Installed {
     }
 }
 
-pub const CAN_PICK: bool = cfg!(target_os = "ios");
+pub const CAN_PICK: bool = cfg!(any(target_os = "ios", target_os = "macos"));
 
 pub static PICKED: Mutex<Option<Result<Installed, String>>> = Mutex::new(None);
 
@@ -45,6 +45,29 @@ pub fn deliver(result: Result<Installed, String>) {
 
 pub fn take() -> Option<Result<Installed, String>> {
     PICKED.lock().ok()?.take()
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn install_file(source: &Path, game: &Path) -> Result<Installed, String> {
+    if source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bot"))
+    {
+        return install(source, game);
+    }
+    let file = fs::File::open(source).map_err(|e| format!("Cannot open that file: {e}."))?;
+    let stamp = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let staging =
+        std::env::temp_dir().join(format!("ra2-robot-import-{}-{stamp}", std::process::id()));
+    fs::create_dir(&staging).map_err(|e| e.to_string())?;
+    let result = crate::unzip::unpack(std::io::BufReader::with_capacity(1 << 20, file), &staging)
+        .map_err(|_| "That ZIP file can't be read.".to_string())
+        .and_then(|()| install(&staging, game));
+    let _ = fs::remove_dir_all(&staging);
+    result
 }
 
 pub fn install(source: &Path, game: &Path) -> Result<Installed, String> {
@@ -207,7 +230,11 @@ pub(crate) mod tests {
             fs::read_to_string(game.join("Components/Styles/disc/disc.txt")).unwrap(),
             "new"
         );
-        assert!(!game.join("Components/styles").exists());
+        let folders: Vec<_> = fs::read_dir(game.join("Components"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(folders, ["Styles"]);
     }
 
     #[test]
@@ -216,15 +243,53 @@ pub(crate) mod tests {
         let pack = tempfile_dir::Dir::new("pack-file");
         let bytes = sample_bot();
         let name = bot::decode(&bytes).unwrap().name;
-        let file = pack.0.join("robot.bot");
+        let file = pack.0.join("robot.BOT");
         fs::write(&file, &bytes).unwrap();
-        assert_eq!(install(&file, &game).unwrap().robots, vec![name.clone()]);
+        assert_eq!(
+            install_file(&file, &game).unwrap().robots,
+            vec![name.clone()]
+        );
         assert_eq!(install(&file, &game).unwrap().robots, vec![name.clone()]);
         fs::write(game.join(format!("Robot Designs/{name}.bot")), b"older").unwrap();
         assert_eq!(
             install(&file, &game).unwrap().robots,
             vec![format!("{name} 2")]
         );
+    }
+
+    #[test]
+    fn a_chosen_zip_installs_the_robot_and_its_parts() {
+        use std::io::Write;
+        let (_dir, game) = game();
+        let pack = tempfile_dir::Dir::new("pack-chosen");
+        let bytes = sample_bot();
+        let name = bot::decode(&bytes).unwrap().name;
+        let archive = pack.0.join("Hypno.ZIP");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (path, content) in [
+            ("Hypno/robot.bot", &bytes[..]),
+            ("Hypno/Components/disc/disc.txt", &b"new"[..]),
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(content).unwrap();
+        }
+        zip.finish().unwrap();
+        let installed = install_file(&archive, &game).unwrap();
+        assert_eq!(installed.robots, vec![name.clone()]);
+        assert_eq!(
+            fs::read(game.join(format!("Robot Designs/{name}.bot"))).unwrap(),
+            bytes
+        );
+        assert_eq!((installed.parts, installed.kept), (1, 0));
+        assert_eq!(
+            fs::read_to_string(game.join("Components/disc/disc.txt")).unwrap(),
+            "new"
+        );
+
+        let broken = pack.0.join("broken.zip");
+        fs::write(&broken, "not a ZIP").unwrap();
+        assert!(install_file(&broken, &game).is_err());
     }
 
     #[test]
