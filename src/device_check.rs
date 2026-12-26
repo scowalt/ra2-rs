@@ -438,7 +438,7 @@ fn show(world: &mut World, mode: Mode) {
     editor.category = "mechanics".into();
     editor.ui_revision += 1;
 }
-/// Presses the mouse on the zone's outline where no part is in front of it.
+/// Clicks inside the zone where no part is in front of it.
 fn click_zone(world: &mut World) -> Entity {
     let output = world.resource::<legacy_ui::Output>();
     let view = world.resource::<crate::editor::viewport::View>();
