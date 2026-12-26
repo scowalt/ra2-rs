@@ -212,8 +212,7 @@ pub(crate) fn update(
             brains.remove(&robot.id);
         }
         let brain = brains.entry(robot.id).or_insert_with(|| {
-            let bindings = bindings(&catalog);
-            let binding = binding(&bindings, &document.name).unwrap_or_default();
+            let handling = native_handling(&bindings(&catalog), &document.name);
             Brain {
                 body,
                 tactics: ai_tactics::Tactics::new(robot.id as u64),
@@ -225,8 +224,8 @@ pub(crate) fn update(
                 obstacles: Vec::new(),
                 scan_timer: 0.0,
                 tick: 0.0,
-                driver: Driver::new(native_handling(binding)),
-                flipper_weapons: flipper_weapons(binding),
+                driver: Driver::new(handling.drive),
+                flipper_weapons: handling.flipper_weapons,
                 drive: None,
                 avoids_edge: false,
                 stuck: StuckPolicy::default(),
@@ -500,7 +499,13 @@ fn flipper_weapons(binding: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
-fn native_handling(binding: &str) -> Handling {
+struct NativeHandling {
+    drive: Handling,
+    flipper_weapons: Vec<usize>,
+}
+
+fn native_handling(bindings: &str, robot_name: &str) -> NativeHandling {
+    let binding = binding(bindings, robot_name).unwrap_or_default();
     let number = |name, default| {
         setting(binding, name)
             .and_then(|value| value.trim().parse().ok())
@@ -508,13 +513,17 @@ fn native_handling(binding: &str) -> Handling {
             .unwrap_or(default)
     };
     let usual = Handling::default();
-    Handling {
+    let drive = Handling {
         car: setting(binding, "car").is_some_and(|v| v.trim() == "True"),
         radius: number("radius", usual.radius),
         top_speed: number("topspeed", usual.top_speed),
         throttle: number("throttle", usual.throttle * 100.0) / 100.0,
         turn_speed: number("turnspeed", usual.turn_speed),
         turn: number("turn", usual.turn * 100.0) / 100.0,
+    };
+    NativeHandling {
+        drive,
+        flipper_weapons: flipper_weapons(binding),
     }
 }
 
@@ -573,7 +582,7 @@ mod tests {
             turn_speed: 1.0,
             turn: 0.2,
         };
-        let handling = |name| native_handling(super::binding(bindings, name).unwrap_or_default());
+        let handling = |name| native_handling(bindings, name).drive;
         assert_eq!(handling("Bear"), bear);
         assert_eq!(handling("EMERGENCY").radius, 1.5);
         assert_eq!(handling("Scout"), usual);
@@ -587,12 +596,13 @@ mod tests {
     list.append( ("BackSlash", "Flipper", { 'weapons': (16, 17) }) )
     list.append( ("BEAR", "Chopper", { 'weapons': (13, 14) }) )
 "#;
-        let binding = |name| super::binding(bindings, name).unwrap();
-        assert!(native_handling(binding("Sentinel")).car);
-        assert!(!native_handling(binding("BackSlash")).car);
-        assert_eq!(super::flipper_weapons(binding("Sentinel")), [11]);
-        assert_eq!(super::flipper_weapons(binding("BackSlash")), [16, 17]);
-        assert!(super::flipper_weapons(binding("BEAR")).is_empty());
+        let sentinel = native_handling(bindings, "Sentinel");
+        let backslash = native_handling(bindings, "BackSlash");
+        assert!(sentinel.drive.car);
+        assert!(!backslash.drive.car);
+        assert_eq!(sentinel.flipper_weapons, [11]);
+        assert_eq!(backslash.flipper_weapons, [16, 17]);
+        assert!(native_handling(bindings, "BEAR").flipper_weapons.is_empty());
     }
 
     #[test]

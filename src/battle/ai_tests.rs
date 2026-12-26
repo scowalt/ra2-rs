@@ -54,16 +54,6 @@ fn robots_beside_the_pit_take_the_bridge() {
     }
 }
 
-/// Arc Pounder has two strong wheels. Without steering against it, it spun on for good.
-#[test]
-#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
-fn a_strong_robot_does_not_circle_on_its_way() {
-    let (from, to) = (Vec2::new(9.6, 9.4), Vec2::new(-9.8, -10.));
-    for aside in [-0.3, 0., 0.3] {
-        travels("AI/Team14/Bot0.bot", "box", from, to, aside, 45);
-    }
-}
-
 #[test]
 #[ignore = "requires original Sentinel (RA2_GAME_DIR)"]
 fn sentinel_turns_through_a_right_angle_in_six_metres() {
@@ -134,6 +124,16 @@ fn sentinel_turns_to_reach_opponents_on_either_side() {
             side * std::f32::consts::FRAC_PI_2,
             10,
         );
+    }
+}
+
+/// Arc Pounder has two strong wheels. Without steering against it, it spun on for good.
+#[test]
+#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+fn a_strong_robot_does_not_circle_on_its_way() {
+    let (from, to) = (Vec2::new(9.6, 9.4), Vec2::new(-9.8, -10.));
+    for aside in [-0.3, 0., 0.3] {
+        travels("AI/Team14/Bot0.bot", "box", from, to, aside, 45);
     }
 }
 
