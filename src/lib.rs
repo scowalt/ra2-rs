@@ -36,7 +36,7 @@ mod android;
 mod ios;
 #[cfg(target_os = "ios")]
 pub use ios::ios_main;
-#[cfg(mobile)]
+#[cfg(any(mobile, target_os = "macos", test))]
 mod unzip;
 
 use bevy::{diagnostic::FrameTimeDiagnosticsPlugin, prelude::*};
