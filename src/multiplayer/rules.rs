@@ -23,23 +23,6 @@ pub(crate) fn send(mut net: ResMut<Multiplayer>, wanted: Res<Wanted>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn images_too_large_to_share_are_named_only_while_textures_are_shared() {
-        let mut net = Multiplayer::default();
-        net.unshared.insert(0, "Rivet: too large".into());
-        let (settings, mut rules) = (net.settings.clone(), HostRules::default());
-        for (share_textures, lines) in [(false, 0), (true, 1), (true, 1)] {
-            rules.share_textures = share_textures;
-            net.update_roster(settings.clone(), rules, vec![], Seats::new(), 0);
-            assert_eq!(net.chat.log.all().count(), lines);
-        }
-    }
-}
-
 /// An app whose adapter hosts a room, and a reader of the rules it asked the session for.
 #[cfg(test)]
 pub(crate) fn probe(app: &mut App) -> impl FnMut(&mut App) -> Vec<HostRules> + use<> {
@@ -64,5 +47,22 @@ pub(crate) fn probe(app: &mut App) -> impl FnMut(&mut App) -> Vec<HostRules> + u
                 _ => panic!("Unexpected command"),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_too_large_to_share_are_named_only_while_textures_are_shared() {
+        let mut net = Multiplayer::default();
+        net.unshared.insert(0, "Rivet: too large".into());
+        let (settings, mut rules) = (net.settings.clone(), HostRules::default());
+        for (share_textures, lines) in [(false, 0), (true, 1), (true, 1)] {
+            rules.share_textures = share_textures;
+            net.update_roster(settings.clone(), rules, vec![], Seats::new(), 0);
+            assert_eq!(net.chat.log.all().count(), lines);
+        }
     }
 }

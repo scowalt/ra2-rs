@@ -296,7 +296,7 @@ impl Room {
             }
             if let Some(game) = &mut machine.game {
                 // The network thread reports who it has not heard from twice a second.
-                if self.ticks % (arena_net::HZ / 2) == 0 {
+                if self.ticks.is_multiple_of(arena_net::HZ / 2) {
                     let peers = service::peer_status(machine.node.peer_latencies(now), |_| None);
                     game.events.try_send(service::Event::Peers(peers)).unwrap();
                 }
