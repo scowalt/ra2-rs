@@ -24,6 +24,35 @@ pub(crate) fn start_hosting(app: &mut App) {
 
 #[test]
 #[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
+fn idle_computer_players_do_not_change_a_garage_crash() {
+    let crash = |computers| {
+        let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+        app.init_resource::<Session>()
+            .init_resource::<crate::multiplayer::Multiplayer>();
+        if computers {
+            app.add_plugins(ai::ComputerPlayers);
+        }
+        let second = crate::STEP.recip() as usize;
+        for _ in 0..2 * second {
+            app.update();
+        }
+        crate::garage::tests::press_native_keys(&mut app, &robot, &[31]);
+        for _ in 0..6 * second {
+            app.update();
+        }
+        let scout = app.world().resource::<Garage>();
+        let damage = scout.damage.health.received;
+        assert!(damage > 0., "Scout never hit the wall");
+        (
+            damage,
+            *app.world().get::<Transform>(scout.bodies[0]).unwrap(),
+        )
+    };
+    assert_eq!(crash(false), crash(true));
+}
+
+#[test]
+#[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
 fn scout_ai_drives_toward_opponent_headlessly() {
     check_approach("AI/Team0/Bot0.bot", "front", Vec2::new(0., 1.));
 }
