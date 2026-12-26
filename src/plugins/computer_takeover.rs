@@ -201,6 +201,37 @@ mod tests {
         assert!(robot(app, 1).in_arena() && !session(app).eliminated[1]);
     }
 
+    /// The other guest hears of the departure before the frame that says the match is over.
+    #[test]
+    #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
+    fn a_player_who_leaves_as_the_clock_runs_out_keeps_their_result_on_every_machine() {
+        let players = [(scout(), true), (scout(), true), (scout(), false)]
+            .map(|(robot, game)| player(robot, game));
+        // The host sends every fourth step, so one of these leaves between the end and its frame.
+        for steps in 0..4 {
+            let mut room = Room::open("box", BATTLE_ROYAL, &players, |app| install(app, ID, false));
+            room.play();
+            for _ in 0..steps {
+                room.step();
+            }
+            let mut s = room.app(0).world_mut().resource_mut::<battle::Session>();
+            s.score = [0., 10., 50., 0.];
+            s.remaining = 0.;
+            room.until(5., "The end", |room| {
+                matches!(session(room.app(0)).phase, Phase::Finished(_))
+            });
+            room.leave(2);
+            for n in 0..2 {
+                let app = room.app(n);
+                assert_eq!(session(app).winners, [false, false, true, false]);
+                assert!(
+                    robot(app, 2).in_arena() && !session(app).eliminated[2],
+                    "gone from machine {n} after {steps} steps"
+                );
+            }
+        }
+    }
+
     /// The guest leaves while the arena loads, so the match is decided before it begins.
     #[test]
     #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]

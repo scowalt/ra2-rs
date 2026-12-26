@@ -48,10 +48,11 @@ pub(super) fn withdraw(
     if !s.network {
         return;
     }
-    let finished = matches!(s.phase, battle::Phase::Finished(_));
+    // The host decides, and its frames tell the guests: a notice can overtake the frame that says
+    // the match is over. The results of a finished match stand, whoever leaves them first.
+    let decides = net.host && !matches!(s.phase, battle::Phase::Finished(_));
     for &slot in &net.withdrawn {
-        // The results of a finished match stand, whoever leaves them first.
-        if finished && !s.eliminated[usize::from(slot)] {
+        if !decides && !s.eliminated[usize::from(slot)] {
             continue;
         }
         let id = u32::from(slot) + 1;
@@ -59,7 +60,6 @@ pub(super) fn withdraw(
             robot.withdraw(&mut commands);
             s.revision += 1;
         }
-        // Every frame: a snapshot from before the departure says otherwise.
         s.eliminated[usize::from(slot)] = true;
     }
     if s.local_slot.is_none() && s.robot(s.watched).is_some_and(|r| !r.in_arena()) {
