@@ -127,6 +127,13 @@ impl StuckPolicy {
     }
 }
 
+pub(crate) fn starts_as_computer(
+    net: Option<&crate::multiplayer::Multiplayer>,
+    slot: usize,
+) -> bool {
+    net.map_or(slot != 0, |net| net.computer_slot(slot))
+}
+
 /// `net` is given in a network match. Alone against the computer, the player drives the first robot.
 pub(crate) fn computer_drives(net: Option<&crate::multiplayer::Multiplayer>, robot: u32) -> bool {
     net.map_or(robot != 1, |net| net.computer_drives(robot as usize - 1))
@@ -576,7 +583,9 @@ fn binding<'a>(bindings: &'a str, robot_name: &str) -> Option<&'a str> {
         .map(str::trim)
         .filter(|line| line.starts_with("list.append("))
         .find_map(|line| {
-            let (name, rest) = line.split_once('"')?.1.split_once('"')?;
+            let start = line.find(['\'', '"'])?;
+            let quote = line.as_bytes()[start] as char;
+            let (name, rest) = line[start + 1..].split_once(quote)?;
             name.eq_ignore_ascii_case(robot_name).then_some(rest)
         })
 }
@@ -764,5 +773,7 @@ mod tests {
         assert_eq!(native_nose(bindings, "Spaced"), Some(PI));
         assert_eq!(native_nose(bindings, "Odd"), Some(0.0));
         assert_eq!(native_nose(bindings, "Dummy"), None);
+        let probe = "list.append(('Infinity NL', 'Probe', {'nose': -math.pi / 2}))";
+        assert_eq!(native_nose(probe, "Infinity NL"), Some(FRAC_PI_2));
     }
 }

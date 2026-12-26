@@ -7,6 +7,8 @@ pub(crate) mod prediction;
 pub(crate) mod rules;
 mod service;
 #[cfg(test)]
+mod start_tests;
+#[cfg(test)]
 mod takeover_tests;
 #[cfg(test)]
 pub(crate) mod testing;
