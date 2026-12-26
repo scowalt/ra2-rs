@@ -39,7 +39,13 @@ pub struct TouchPlugin;
 impl Plugin for TouchPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(target_os = "ios")]
-        app.init_non_send::<crate::ios::keyboard::Keyboard>();
+        app.init_non_send::<crate::ios::keyboard::Keyboard>()
+            .add_systems(
+                PostUpdate,
+                controls::switches::update
+                    .after(controls::draw)
+                    .before(bevy::ui::UiSystems::Prepare),
+            );
         // A finger is slower and less precise than a mouse: wider double-tap time and distance.
         // Phones have few fast cores and expensive thread wake-ups: with 3-4 fixed steps per frame
         // the multi-threaded executor spent ~10x more time synchronising than running systems
