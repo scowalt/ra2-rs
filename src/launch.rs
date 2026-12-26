@@ -104,12 +104,14 @@ fn bundle_parent(executable: &Path) -> Option<&Path> {
     }
 }
 fn is_game(path: &Path) -> bool {
-    ["Components.cfz", "RA2.cfz"]
-        .iter()
-        .all(|n| path.join(n).is_file())
-        && ["UI", "Components", "Arenas"]
-            .iter()
-            .all(|n| path.join(n).is_dir())
+    // The Mac sandbox can allow metadata lookup without granting read access.
+    ["Components.cfz", "RA2.cfz"].iter().all(|name| {
+        let file = path.join(name);
+        file.is_file() && (!cfg!(target_os = "macos") || std::fs::File::open(file).is_ok())
+    }) && ["UI", "Components", "Arenas"].iter().all(|name| {
+        let dir = path.join(name);
+        dir.is_dir() && (!cfg!(target_os = "macos") || std::fs::read_dir(dir).is_ok())
+    })
 }
 fn validate_game(path: &Path) -> Result<PathBuf, String> {
     if !is_game(path) {
@@ -331,6 +333,25 @@ mod tests {
             "Game.app/bin/ra2-rs",
         ] {
             assert_eq!(bundle_parent(Path::new(executable)), None);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn automatic_search_skips_a_visible_but_unreadable_installation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let s = Sandbox::new();
+        let nearby = s.game("engine/RobotArena2");
+        let accessible = s.game("RobotArena2");
+        let paths = s.locations();
+        assert_eq!(parse(&[], &paths).unwrap().game_dir, nearby);
+        for name in ["RA2.cfz", "UI"] {
+            let entry = nearby.join(name);
+            let original = entry.metadata().unwrap().permissions();
+            std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0)).unwrap();
+            let result = parse(&[], &paths);
+            std::fs::set_permissions(&entry, original).unwrap();
+            assert_eq!(result.unwrap().game_dir, accessible);
         }
     }
     #[test]
