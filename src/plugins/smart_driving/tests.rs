@@ -521,7 +521,7 @@ fn a_robot_only_follows_a_rival_onto_a_grate_to_finish_the_fight() {
     let (mut app, [target, driver]) = parked_match(
         "clawtop",
         "AI/Team10/Bot2.bot",
-        Vec3::new(-5.4, 0.65, 9.2),
+        Vec3::new(-5.4, 0.65, 9.5),
         opponent,
     );
     let world = app.world_mut();
@@ -542,11 +542,11 @@ fn a_robot_only_follows_a_rival_onto_a_grate_to_finish_the_fight() {
     };
     assert!(drive(false, 0., 0.) > 0., "abandoned the last opponent");
     assert!(drive(false, 3., 2.) > 0., "broke off a push");
+    assert!(drive(true, 3., 2.) < 0., "chased the first rival at speed");
     assert!(
         drive(true, 0., 0.) < 0.,
         "followed the first rival onto the grate"
     );
-    assert!(drive(true, 3., 2.) < 0., "chased the first rival at speed");
     assert!(drive(false, 3., -1.) < 0., "charged a returning rival");
 }
 
