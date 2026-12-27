@@ -33,7 +33,7 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `computer-takeover` | The host's computer drives the robot of a player who leaves an online match, and stands in for one who falls silent. | The robot is taken out of the arena at once, its status panel goes dark, and the others play on. |
 | `shared-textures` | Players see each other's custom part textures. | No texture is sent. Each machine draws every part from its own files. |
 | `keyboard-arrows` | On iPad, **Keyboard Arrows** swaps Up and Down or Left and Right on a physical keyboard while you drive. Each pair must be wired backward, with one key per direction. | The robot gets the key you press, even if Up drives it backward. |
-| `smart-driving` | Computer robots use the arena floor to plan routes around pits and across bridges. They brake near drops, look for a way out of traps and rock back and forth when stuck. | They follow the lines and points of the arena script ([NATIVE_ROUTE_AUDIT.md](NATIVE_ROUTE_AUDIT.md)). Some of those lead through a pit. |
+| `smart-driving` | On Bridge of Doom only, computer robots use the floor to plan a route across the bridge or out of the pit. They brake near drops, steer away from flames and rock back and forth when stuck. | Robots follow the [arena script's routes](NATIVE_ROUTE_AUDIT.md), which can lead them into the pit. |
 
 In multiplayer the host controls `commentary`, `computer-takeover`, `shared-textures` and
 `smart-driving` for the whole room. Guests hear the commentary the host sends. Only
@@ -74,8 +74,9 @@ default:
 | `team_hq::event::DisplayedPrize`, a marker on the prize without its pedestal | it stands still | `turning-prize` |
 | `session.drivers.courses`, throttle and turn of each computer robot in this step | the original's way of driving | `smart-driving` |
 
-`battle::ai::plan` sets the courses each step. Smart Driving can adjust them before `battle::ai::act`
-sends the commands. The courses belong to the match. A separate Bevy resource takes an entity ID
+`battle::ai::plan` sets the courses each step. On Bridge of Doom, Smart Driving can adjust a robot's
+`Fight` course before `battle::ai::act` sends the commands. The core still controls how an overturned
+robot rights itself. The courses belong to the match. A separate Bevy resource takes an entity ID
 before the robots spawn, which can change collision results even with the plugin off.
 
 ## Adding one

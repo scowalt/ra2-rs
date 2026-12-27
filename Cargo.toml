@@ -17,6 +17,7 @@ glam = { version = "=0.33.12", features = ["serde"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 ron = "=0.12.2"
 flate2 = "=1.1.10"
+zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
 bevy = { version = "=0.20.0", default-features = false, features = [
     "std", "async_executor", "multi_threaded", "keyboard", "mouse", "bevy_audio", "mp3",
     "bevy_asset", "bevy_camera", "bevy_color", "bevy_core_pipeline",
@@ -57,20 +58,23 @@ bevy = { workspace = true, features = ["wayland", "x11", "system_clipboard", "be
 # The parallel solver synchronises worker threads with futexes, which dominates a phone's step time.
 bevy_rapier3d = { workspace = true, features = ["parallel"] }
 
+[target.'cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))'.dependencies]
+zip.workspace = true
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+block2 = "0.6"
+objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
+
 [target.'cfg(target_os = "ios")'.dependencies]
 bevy = { workspace = true, features = ["bevy_clipboard"] }
 bevy_gamepad = "=0.2.3"
 bevy_ios_app_delegate = "=0.7.0"
-block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSError", "NSFileCoordinator", "NSObject", "NSString", "NSURL"] }
 objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "objc2-core-foundation", "NSLayoutAnchor", "NSLayoutConstraint", "NSText", "UIAction", "UIApplication", "UIButton", "UIButtonConfiguration", "UIColor", "UIControl", "UIDocumentPickerViewController", "UIFont", "UIFontDescriptor", "UIImage", "UIImageView", "UILabel", "UIMenuElement", "UIEvent", "UIKey", "UIKeyConstants", "UIPress", "UIPressesEvent", "UIProgressView", "UIResponder", "UIScene", "UISceneDefinitions", "UIStackView", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }
-objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
-zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { workspace = true, features = ["android-native-activity", "bevy_clipboard"] }
-zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
 jni = "=0.21.1"
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
@@ -80,9 +84,11 @@ winit = { version = "=0.30.13", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSImage", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSEvent", "NSTouch", "NSView", "NSWindow"] }
-block2 = "0.6"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData", "NSSet", "NSURL", "NSUserDefaults"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "NSApplication", "NSImage", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSEvent", "NSTouch", "NSView", "NSWindow"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSSet", "NSURL", "NSUserDefaults"] }
+
+[dev-dependencies]
+zip.workspace = true
 
 [build-dependencies]
 embed-resource = "=3.0.12"

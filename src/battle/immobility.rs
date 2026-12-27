@@ -30,6 +30,11 @@ impl Immobility {
         let left = (GRACE_SECONDS + WARNING_SECONDS).saturating_sub(seconds);
         (left as u8, left == 0)
     }
+
+    /// Steps since the warning came up, while it shows.
+    pub(super) fn warned_for(&self) -> Option<u32> {
+        self.ticks.checked_sub(GRACE_SECONDS * TICKS_PER_SECOND)
+    }
 }
 
 #[cfg(test)]

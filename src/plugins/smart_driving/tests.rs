@@ -12,6 +12,7 @@ const PIT: f32 = -1.3;
 fn course(to: Vec2, steers: bool) -> Course {
     Course {
         robot: 2,
+        plan: ai::Plan::Fight,
         forward: Vec2::X,
         steers,
         tactic: Tactic::Attack,
@@ -24,12 +25,13 @@ fn course(to: Vec2, steers: bool) -> Course {
     }
 }
 
-fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: bool) -> Course {
+fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: bool) -> App {
     let mut app = App::new();
     let world = app.world_mut();
     let context = world.spawn_empty().id();
     let floor = world.spawn(Transform::default()).id();
     let mut arena_state = arena::State::default();
+    arena_state.routes.detour = Detour::Bridge;
     let corner = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
     for [low, high, y] in [[-12., -3., 0.], [3., 12., 0.], [-3., 3., -1.5]] {
         let points = [(low, -9.), (high, -9.), (high, 9.), (low, 9.)];
@@ -81,12 +83,13 @@ fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: 
     });
     app.insert_resource(session);
     install(&mut app, ID, enabled);
+    app
+}
+
+fn drive(app: &mut App) -> (f32, f32) {
     app.world_mut().run_schedule(FixedUpdate);
-    app.world_mut()
-        .resource_mut::<Session>()
-        .drivers
-        .courses
-        .remove(0)
+    let course = &app.world().resource::<Session>().drivers.courses[0];
+    (course.throttle, course.turn)
 }
 
 #[test]
@@ -94,26 +97,68 @@ fn a_robot_brakes_before_a_pit_only_while_the_plugin_is_on() {
     let edge = Vec3::new(-3.6, 0.3, 0.);
     let away = Vec3::new(-10., 0.3, 0.);
     let fast = Vec2::X * 3.;
-    let on = beside_a_pit(edge, Vec2::X, fast, 0.65, true);
-    assert!(on.throttle < 0., "throttle {}", on.throttle);
-    let on = beside_a_pit(edge, Vec2::NEG_X, fast, 0.65, true);
-    assert_eq!(on.throttle, 1.);
-    let on = beside_a_pit(away, Vec2::X, Vec2::ZERO, 0.65, true);
-    assert!(on.throttle > 0.);
+    let approach =
+        |at, forward, speed, enabled| drive(&mut beside_a_pit(at, forward, speed, 0.65, enabled));
+    assert!(approach(edge, Vec2::X, fast, true).0 < 0.);
+    assert_eq!(approach(edge, Vec2::NEG_X, fast, true).0, 1.);
+    assert!(approach(away, Vec2::X, Vec2::ZERO, true).0 > 0.);
     for at in [edge, away] {
-        let off = beside_a_pit(at, Vec2::X, fast, 0.65, false);
-        assert_eq!((off.throttle, off.turn), (1., 0.125));
+        assert_eq!(approach(at, Vec2::X, fast, false), (1., 0.125));
     }
+}
+
+#[test]
+fn the_same_drop_in_another_arena_does_not_change_the_course() {
+    for detour in [Detour::None, Detour::HillTop] {
+        let mut app = beside_a_pit(Vec3::new(-3.6, 0.3, 0.), Vec2::X, Vec2::X * 3., 0.65, true);
+        app.world_mut()
+            .resource_mut::<Session>()
+            .arena_state
+            .routes
+            .detour = detour;
+        assert_eq!(drive(&mut app), (1., 0.125), "{detour:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires original arena scripts (RA2_GAME_DIR)"]
+fn a_copy_of_the_bridge_script_does_not_enable_smart_driving_in_another_arena() {
+    let mut arenas = crate::content::arenas::load(&crate::test_assets::game_dir()).unwrap();
+    let bridge = arenas.iter().position(|a| a.key == "bridge").unwrap();
+    let mut copy = arenas[bridge].clone();
+    copy.key = "other".into();
+    arenas.push(copy);
+    let mut app = beside_a_pit(Vec3::new(-3.6, 0.3, 0.), Vec2::X, Vec2::X * 3., 0.65, true);
+    let mut session = app.world_mut().resource_mut::<Session>();
+    session.arena = arenas.len() - 1;
+    session.arena_state.routes = arenas[bridge].routes[1].clone();
+    session.arenas = arenas;
+    assert_eq!(drive(&mut app), (1., 0.125));
+    app.world_mut().resource_mut::<Session>().arena = bridge;
+    assert!(drive(&mut app).0 < 0.);
+}
+
+#[test]
+fn a_robot_rights_itself_without_smart_driving_counting_that_time_as_a_stall() {
+    let mut app = beside_a_pit(Vec3::new(-10., 0.3, 0.), Vec2::X, Vec2::ZERO, 0.65, true);
+    let mut session = app.world_mut().resource_mut::<Session>();
+    let course = &mut session.drivers.courses[0];
+    course.plan = ai::Plan::Invert;
+    (course.throttle, course.turn) = (0., 0.);
+    for _ in 0..2 * SECOND {
+        assert_eq!(drive(&mut app), (0., 0.));
+    }
+    app.world_mut().resource_mut::<Session>().drivers.courses[0].plan = ai::Plan::Fight;
+    assert!(drive(&mut app).0 > 0., "backed up as if stuck");
 }
 
 #[test]
 fn a_robot_brakes_before_its_drive_wheels_reach_the_drop() {
     let at = Vec3::new(-4.3, 0.3, 0.);
     let rolling = Vec2::X * 2.;
-    let front = beside_a_pit(at, Vec2::X, rolling, 0.65, true);
-    assert_eq!((front.throttle, front.turn), (-1., 0.));
-    let rear = beside_a_pit(at, Vec2::X, rolling, -0.65, true);
-    assert!(rear.throttle >= 0., "brakes for a wheel behind it");
+    let approach = |wheel_x| drive(&mut beside_a_pit(at, Vec2::X, rolling, wheel_x, true));
+    assert_eq!(approach(0.65), (-1., 0.));
+    assert!(approach(-0.65).0 >= 0., "brakes for a wheel behind it");
 }
 
 #[test]
@@ -191,32 +236,6 @@ fn a_wheel_already_over_the_edge_does_not_stop_the_robot_driving_back_on() {
         false,
     );
     assert!(course.throttle > 0., "braked while returning to the floor");
-}
-
-#[test]
-fn a_robot_turning_to_face_an_opponent_on_the_hill_holds_its_ground() {
-    let mut course = Course {
-        tactic: Tactic::Face,
-        destination: None,
-        throttle: 0.,
-        turn: -0.75,
-        ..course(Vec2::Y, false)
-    };
-    let mut driver = memory();
-    let floor = hall();
-    for _ in 0..2 * SECOND {
-        driver.steer(
-            &mut course,
-            &floor,
-            &[],
-            Vec3::Y * 0.3,
-            None,
-            Velocity::zero(),
-            [],
-            false,
-        );
-        assert_eq!((course.throttle, course.turn), (0., -0.75));
-    }
 }
 
 #[test]
@@ -515,72 +534,6 @@ fn a_robot_fights_in_a_trap_for_a_while_and_then_leaves_it() {
                 assert!(course.turn.abs() > 0.5, "stays in the trap from {start}");
             }
         }
-    }
-}
-
-#[test]
-#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
-fn a_robot_only_follows_a_rival_onto_a_grate_to_finish_the_fight() {
-    use bevy::ecs::system::RunSystemOnce;
-
-    let opponent = Vec3::new(-5.4, 0.4, 11.5);
-    let (mut app, [target, driver]) = parked_match(
-        "clawtop",
-        "AI/Team10/Bot2.bot",
-        Vec3::new(-5.4, 0.65, 9.5),
-        opponent,
-    );
-    let world = app.world_mut();
-    let mut session = world.resource_mut::<Session>();
-    session.mode = Mode::TableTop;
-    let third = RobotInstance::new(3, session.context, GarageConfig::default());
-    session.robots.push(third);
-    let mut drive = |another, speed: f32, rival_speed: f32| {
-        let mut session = world.resource_mut::<Session>();
-        session.robots[2].running = another;
-        session.drivers.courses = vec![Course {
-            forward: Vec2::Y,
-            ..course(opponent.xz(), false)
-        }];
-        world.get_mut::<Velocity>(driver).unwrap().linear = Vec3::Z * speed;
-        world.get_mut::<Velocity>(target).unwrap().linear = Vec3::Z * rival_speed;
-        world.run_system_once(steer).unwrap();
-        world.resource::<Session>().drivers.courses[0].throttle
-    };
-    assert!(drive(false, 0., 0.) > 0., "abandoned the last opponent");
-    assert!(drive(false, 3., 2.) > 0., "broke off a push");
-    assert!(drive(true, 3., 2.) < 0., "chased the first rival at speed");
-    assert!(
-        drive(true, 0., 0.) < 0.,
-        "followed the first rival onto the grate"
-    );
-    assert!(drive(false, 3., -1.) < 0., "charged a returning rival");
-}
-
-#[test]
-#[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
-fn a_rotating_claw_never_extends_the_table() {
-    let (mut app, _) = parked_match(
-        "clawtop",
-        "AI/Team10/Bot2.bot",
-        Vec3::new(2.4, 0.61, 2.4),
-        Vec3::new(-2.4, 0.61, -2.4),
-    );
-    let mut ground = Ground::default();
-    for tick in 0..4 * SECOND {
-        app.update();
-        let world = app.world();
-        let floors = ground
-            .look(world.resource::<Session>(), |e| {
-                world.get::<Transform>(e).copied()
-            })
-            .unwrap();
-        let at = Vec3::new(-9.75, 0.78, -0.45);
-        assert!(floors.carries(at, Vec2::new(-10., -0.45), 0.));
-        assert!(
-            !floors.carries(at, Vec2::new(-10.6, -0.45), 0.),
-            "the claw supports a wheel beyond the edge at tick {tick}"
-        );
     }
 }
 

@@ -6,11 +6,11 @@ use crate::{
         Session,
         ai::{self, Course},
         ai_tactics::{Rect, Tactic},
-        arena::{Kind, Zone},
+        arena::Zone,
     },
     gameplay::{RobotBody, RobotInstance, damage::BodyParts, tyres::Tyres},
 };
-use arena_core::{match_rules::Mode, mechanism::ActuatorKind};
+use arena_core::{mechanism::ActuatorKind, route::Detour};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::Velocity;
 use floors::Floors;
@@ -52,16 +52,9 @@ impl Ground {
         };
         if self.age <= 0.0 || !same(&self.parts) {
             self.age = 1.0;
-            let surface = |part| {
-                let rotates = session
-                    .hazards_runtime
-                    .iter()
-                    .any(|trap| trap.kind == Kind::Rotator && trap.entity == part);
-                if rotates { None } else { arena(part) }
-            };
             let parts: Vec<_> = meshes
                 .iter()
-                .map(|(part, _)| (*part, surface(*part).unwrap_or_default()))
+                .map(|(part, _)| (*part, arena(*part).unwrap_or_default()))
                 .collect();
             let still = same(&self.parts)
                 && parts.iter().zip(&self.parts).all(|((_, now), (_, then))| {
@@ -71,7 +64,7 @@ impl Ground {
             if !still {
                 let triangles: Vec<_> = meshes
                     .iter()
-                    .filter_map(|(part, triangles)| Some((surface(*part)?, triangles)))
+                    .filter_map(|(part, triangles)| Some((arena(*part)?, triangles)))
                     .flat_map(|(at, triangles)| {
                         let world = move |t: &[Vec3; 3]| t.map(|v| at.transform_point(v));
                         triangles.iter().map(world)
@@ -113,21 +106,22 @@ fn steer(
     mut ground: Local<Ground>,
     mut memories: Local<BTreeMap<u32, Memory>>,
 ) {
-    if session.drivers.courses.is_empty() {
+    if session.drivers.courses.is_empty()
+        || session.arena_state.routes.detour != Detour::Bridge
+        || session
+            .arenas
+            .get(session.arena)
+            .is_some_and(|arena| arena.key != "bridge")
+    {
         return;
     }
     let session = &mut *session;
-    let state = &session.arena_state;
     let part = |part: Entity| arena.get(part).ok().copied();
     let Some(floors) = ground.look(session, part) else {
         return;
     };
     let zones = session.hazards_runtime.iter().flat_map(|trap| &trap.zones);
     let traps: Vec<Rect> = zones.map(area).collect();
-    let hill = state
-        .king
-        .as_ref()
-        .filter(|_| session.mode == Mode::KingOfHill);
     let chassis = |id| {
         let robot = session.robots.iter().find(|r| r.id == id)?;
         let body = *robot.bodies.first()?;
@@ -135,6 +129,9 @@ fn steer(
     };
     let side = |id: u32| session.mode.side(id as usize - 1);
     for course in &mut session.drivers.courses {
+        if course.plan != ai::Plan::Fight {
+            continue;
+        }
         let Some((robot, body, pose)) = chassis(course.robot) else {
             continue;
         };
@@ -162,10 +159,6 @@ fn steer(
             continue;
         };
         let goal = course.destination.and_then(|_| {
-            if let Some(hill) = hill {
-                let centre = ((hill.min + hill.max) * 0.5).with_y(hill.min.y);
-                return Some((centre, Descent::SlowDown));
-            }
             let (rival, body, pose) = chassis(course.target?)?;
             let target = pose.translation;
             let another = session
@@ -222,9 +215,6 @@ impl Memory {
         wheels: impl IntoIterator<Item = Vec3>,
         counting_out: bool,
     ) {
-        if course.tactic == Tactic::Face {
-            return;
-        }
         let (goal, descent) = target.unzip();
         let velocity = motion.linear.xz();
         let (step, location, radius) = (crate::STEP as f32, at.xz(), self.radius);

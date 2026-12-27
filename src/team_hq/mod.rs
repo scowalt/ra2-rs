@@ -1,7 +1,9 @@
 //! Original team-selection/HQ layouts bound to native Teams.txt and team BOT slots.
 pub(crate) mod data;
 pub(crate) mod event;
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg_attr(not(any(target_os = "ios", target_os = "macos")), allow(dead_code))]
 pub(crate) mod pack;
 use crate::{
     Options,
@@ -285,7 +287,12 @@ impl Headquarters {
             return Ok(());
         }
         if name == "files button" {
-            return pick_files(self.root.clone());
+            #[cfg(target_os = "macos")]
+            return macos::pick(&self.root);
+            #[cfg(target_os = "ios")]
+            return crate::ios::robot_files::pick(self.root.clone());
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            return Err("Adding robots from Files works on Mac, iPhone and iPad.".into());
         }
         if name == "cancel button" || name == "no button" || name == "close button" {
             self.dialog = None;
@@ -490,6 +497,7 @@ pub(crate) fn input(
     data: Option<Res<data::NativeData>>,
     battle: Res<crate::battle::Session>,
     mut competition: ResMut<event::Event>,
+    #[cfg(target_os = "macos")] _: bevy::ecs::system::NonSendMarker,
 ) {
     if !matches!(nav.page, Page::TeamSelect | Page::TeamHQ) {
         return;
@@ -582,14 +590,6 @@ pub(crate) fn input(
         }
         hq.revision += 1;
     }
-}
-#[cfg(target_os = "ios")]
-fn pick_files(root: PathBuf) -> Result<(), String> {
-    crate::ios::robot_files::pick(root)
-}
-#[cfg(not(target_os = "ios"))]
-fn pick_files(_root: PathBuf) -> Result<(), String> {
-    Err("Adding robots from Files works on iPhone and iPad.".into())
 }
 fn receive_pack(
     mut hq: ResMut<Headquarters>,
@@ -1022,24 +1022,27 @@ mod tests {
         assert!(saved.records[0].robots().contains(&2));
         assert!(matches!(&hq.dialog, Some(Dialog::Message(m)) if m.contains("robot slot 3")));
         assert!(hq.finish_pack(Err("nope".into()), &mut ui).is_err());
-        hq.dialog = Some(Dialog::Import);
-        let settings = EngineSettings::default();
-        let routed = hq.activate(
-            "files button",
-            "",
-            &mut ui,
-            &mut Editor::default(),
-            &mut Navigation {
-                page: Page::TeamHQ,
-                back: Page::Main,
-            },
-            &mut Draft(settings.clone()),
-            &settings,
-        );
-        assert_eq!(
-            routed,
-            Err("Adding robots from Files works on iPhone and iPad.".into())
-        );
+        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+        {
+            hq.dialog = Some(Dialog::Import);
+            let settings = EngineSettings::default();
+            let routed = hq.activate(
+                "files button",
+                "",
+                &mut ui,
+                &mut Editor::default(),
+                &mut Navigation {
+                    page: Page::TeamHQ,
+                    back: Page::Main,
+                },
+                &mut Draft(settings.clone()),
+                &settings,
+            );
+            assert_eq!(
+                routed,
+                Err("Adding robots from Files works on Mac, iPhone and iPad.".into())
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
@@ -1369,6 +1372,30 @@ mod tests {
                 "robot:0", "robot:3", "robot:1", "robot:4", "robot:2", "robot:5"
             ]
         );
+        let mut hq = app.world_mut().resource_mut::<Headquarters>();
+        hq.dialog = Some(Dialog::Import);
+        hq.revision += 1;
+        app.update();
+        let frame = legacy_ui::layout::compose(
+            app.world().resource::<LegacyAssets>(),
+            app.world().resource::<legacy_ui::State>(),
+            800,
+            600,
+        );
+        for (name, shown) in [
+            ("ok button", true),
+            ("cancel button", true),
+            (
+                "files button",
+                cfg!(any(target_os = "ios", target_os = "macos")),
+            ),
+        ] {
+            assert_eq!(
+                frame.hits.iter().any(|h| h.name == name),
+                shown,
+                "Import Bot: {name}"
+            );
+        }
         assert_eq!(
             std::fs::read(original.join("Teams/Teams.txt")).unwrap(),
             source_bytes

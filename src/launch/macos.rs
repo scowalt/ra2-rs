@@ -1,9 +1,13 @@
-use super::validate_game;
+use super::{
+    import::{import_zip, imported_game},
+    validate_game,
+};
 use objc2_app_kit::{NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
 use objc2_foundation::{
-    MainThreadMarker, NSString, NSURL, NSURLBookmarkCreationOptions,
+    MainThreadMarker, NSArray, NSString, NSURL, NSURLBookmarkCreationOptions,
     NSURLBookmarkResolutionOptions, NSUserDefaults,
 };
+use objc2_uniform_type_identifiers::{UTType, UTTypeFolder, UTTypeZIP};
 use std::path::PathBuf;
 
 fn remember(url: &NSURL, defaults: &NSUserDefaults, key: &NSString) {
@@ -49,20 +53,34 @@ fn remembered_folder(defaults: &NSUserDefaults, key: &NSString) -> Option<PathBu
     None
 }
 
-pub(super) fn choose_game_folder() -> Result<PathBuf, String> {
+/// The app's own folder, inside its container when it is sandboxed.
+fn support_folder() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    home.is_absolute()
+        .then(|| home.join("Library/Application Support/BobotArena2"))
+}
+
+pub(super) fn choose_game_files() -> Result<PathBuf, String> {
+    let support = support_folder();
+    if let Some(game) = support.as_deref().and_then(imported_game) {
+        return Ok(game);
+    }
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = NSString::from_str("GameFolderBookmark");
     if let Some(game) = remembered_folder(&defaults, &key) {
         return Ok(game);
     }
-    let main = MainThreadMarker::new().ok_or("Choose the game folder on the main thread")?;
+    let main = MainThreadMarker::new().ok_or("Choose the game files on the main thread")?;
     NSApplication::sharedApplication(main);
     let panel = NSOpenPanel::openPanel(main);
     panel.setCanChooseDirectories(true);
-    panel.setCanChooseFiles(false);
-    panel.setPrompt(Some(&NSString::from_str("Use Game Folder")));
+    panel.setCanChooseFiles(true);
+    // SAFETY: These constants exist on every macOS version that runs on Apple Silicon.
+    let types: [&UTType; 2] = unsafe { [UTTypeFolder, UTTypeZIP] };
+    panel.setAllowedContentTypes(&NSArray::from_slice(&types));
+    panel.setPrompt(Some(&NSString::from_str("Use Game Files")));
     panel.setMessage(Some(&NSString::from_str(
-        "Choose your Robot Arena 2 folder containing RA2.cfz and Components.cfz.",
+        "Choose your Robot Arena 2 folder containing RA2.cfz and Components.cfz, or a ZIP of it.",
     )));
     loop {
         let response = panel.runModal();
@@ -70,17 +88,26 @@ pub(super) fn choose_game_folder() -> Result<PathBuf, String> {
             std::process::exit(0);
         }
         if response != NSModalResponseOK {
-            return Err("Could not open the game folder chooser".into());
+            return Err("Could not open the game files chooser".into());
         }
-        if let Some(url) = panel.URL()
-            && let Some(path) = url.to_file_path()
-            && let Ok(game) = validate_game(&path)
-        {
-            remember(&url, &defaults, &key);
-            return Ok(game);
+        let Some(url) = panel.URL() else { continue };
+        let Some(path) = url.to_file_path() else {
+            continue;
+        };
+        let selection = if path.is_dir() {
+            validate_game(&path)
+                .inspect(|_| remember(&url, &defaults, &key))
+                .map_err(|_| "That folder is missing game files.".to_string())
+        } else if let Some(support) = &support {
+            import_zip(&path, support)
+        } else {
+            Err("Cannot locate the user data folder.".into())
+        };
+        match selection {
+            Ok(game) => return Ok(game),
+            Err(error) => panel.setMessage(Some(&NSString::from_str(&format!(
+                "{error} Choose a folder or ZIP containing RA2.cfz, Components.cfz, UI, Components and Arenas.",
+            )))),
         }
-        panel.setMessage(Some(&NSString::from_str(
-            "That folder is missing game files. Choose the folder containing RA2.cfz, Components.cfz, UI, Components and Arenas.",
-        )));
     }
 }
