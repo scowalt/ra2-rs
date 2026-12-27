@@ -131,6 +131,21 @@ mod tests {
             app.world().get::<Visibility>(version),
             Some(&Visibility::Inherited)
         );
+        for (back, expected) in [
+            (Page::Main, Visibility::Inherited),
+            (Page::Workshop, Visibility::Hidden),
+        ] {
+            app.insert_resource(Navigation {
+                page: Page::Settings,
+                back,
+            });
+            app.update();
+            assert_eq!(
+                app.world().get::<Visibility>(version),
+                Some(&expected),
+                "Settings over {back:?}"
+            );
+        }
     }
 
     #[test]
