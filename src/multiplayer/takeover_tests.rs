@@ -173,6 +173,30 @@ fn position(app: &App, body: Entity) -> Vec3 {
 
 #[test]
 #[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
+fn the_host_can_drive_a_robot_with_two_critical_hits_but_not_three() {
+    let (mut app, body, _) = hosted_match();
+    let start = position(&app, body);
+    app.world_mut().resource_mut::<Multiplayer>().players[1].computer = true;
+    let mut session = app.world_mut().resource_mut::<Session>();
+    let health = &mut session.robots[1].damage.health;
+    for amount in [health.parts[0].current, 41., 41.] {
+        health.apply(0, amount, Vec3::ZERO);
+    }
+    seconds(&mut app, 1.);
+    assert!(
+        position(&app, body).distance(start) > 0.5,
+        "Scout did not drive"
+    );
+    app.world_mut().resource_mut::<Session>().robots[1]
+        .damage
+        .health
+        .apply(0, 41., Vec3::ZERO);
+    app.update();
+    assert!(!app.world().resource::<Session>().robots[1].running);
+}
+
+#[test]
+#[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
 fn the_computer_fights_on_with_a_departed_players_robot_behind_the_hosts_menu() {
     let (mut app, body, target) = hosted_match();
     let start = position(&app, body);

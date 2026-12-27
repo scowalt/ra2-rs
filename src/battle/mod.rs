@@ -654,7 +654,7 @@ pub(crate) fn lifecycle(
 }
 
 pub(crate) fn defeated(robot: &RobotInstance, _position: Vec3) -> bool {
-    robot.damage.health.parts.first().is_none_or(|p| !p.alive())
+    !robot.damage.health.operational(0)
         || robot.document.as_ref().is_none_or(|d| {
             !d.components
                 .iter()

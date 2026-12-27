@@ -54,6 +54,37 @@ fn robot_mut(app: &mut App) -> &mut RobotInstance {
             .instance
     }
 }
+#[test]
+#[ignore = "requires original Scout, garage and interface assets (RA2_GAME_DIR)"]
+fn pending_critical_hits_disable_the_test_robot_only_on_the_third_hit() {
+    let (mut app, _) = settled(SCOUT);
+    let assets =
+        crate::legacy_ui::assets::LegacyAssets::load(&crate::test_assets::game_dir()).unwrap();
+    let chassis = robot(&app).bodies[0];
+    let armor = robot(&app).damage.health.parts[0].current;
+    for (amount, dot, controllable) in [
+        (armor, "green dot", true),
+        (41., "yellow dot", true),
+        (41., "red dot", true),
+        (41., "red dot", false),
+    ] {
+        let point = app.world().get::<Transform>(chassis).unwrap().translation;
+        robot_mut(&mut app)
+            .damage
+            .pending
+            .push((0, amount, point, None));
+        app.update();
+        let garage = app.world().resource::<Garage>();
+        assert_eq!(garage.controllable(), controllable);
+        let mut state = crate::legacy_ui::State::default();
+        crate::garage::bind_ui(garage, &mut state, &assets);
+        let panel = &state.slots["content slot"];
+        for name in ["green dot", "yellow dot", "red dot"] {
+            assert_eq!(panel.find(name).unwrap().flag("Visible"), name == dot);
+        }
+    }
+}
+
 /// Throw the robot sideways at a wall until its chassis takes a hit.
 fn slam_chassis_into_wall(app: &mut App) {
     let bodies = robot(app).bodies.clone();

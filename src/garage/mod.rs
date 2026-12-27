@@ -410,6 +410,7 @@ pub fn bind_ui(
         ui.values.insert("points".into(), "N/A".into());
         if let Ok(panel) = assets.widget("botlab/testarena.gib") {
             let mut panel = (*panel).clone();
+            legacy_ui::widgets::critical_hit_meter(&mut panel, garage.damage.health.critical_hits);
             for (name, fraction, width) in [
                 ("battery bar", rig.electrical.fraction(), 52.),
                 ("air bar", rig.pneumatic.fraction(), 52.),

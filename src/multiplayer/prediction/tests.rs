@@ -103,6 +103,7 @@ fn source_of(robot: arena_core::robot::RobotDefinition) -> (Blueprint, Frame) {
         robots: vec![arena_net::session::Robot {
             slot: 0,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            critical_hits: r.damage.health.critical_hits,
             internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().unwrap().electrical.remaining,
             air: r.rig.as_ref().unwrap().pneumatic.remaining,
@@ -576,6 +577,22 @@ fn native_prediction_rebuild_keeps_authoritative_detachment_and_hp() {
             .map(|p| p.position)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn prediction_restores_critical_hits_without_replaying_damage() {
+    let (source, mut frame) = source("C.R.U.S.H");
+    let mut scene = Scene::new(source).unwrap();
+    frame.robots[0].hp[0] = -500.;
+    for hits in [2, 3, 0] {
+        frame.robots[0].critical_hits = hits;
+        scene.restore(&frame).unwrap();
+        assert_eq!(scene.robot().damage.health.operational(0), hits < 3);
+        let checkpoint = scene.checkpoint(0);
+        assert_eq!(checkpoint.critical_hits, hits);
+        assert_eq!(checkpoint.hp[0], -500.);
+    }
 }
 
 #[test]

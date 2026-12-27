@@ -423,6 +423,7 @@ impl Pose {
 pub struct Robot {
     pub slot: u8,
     pub hp: Vec<f32>,
+    pub critical_hits: u8,
     /// Per part, HP lost to chassis hits. It slows motors, so prediction needs it.
     pub internal: Vec<f32>,
     pub energy: f32,
@@ -493,6 +494,8 @@ impl Frame {
                 || r.slot >= 4
                 || !slots.insert(r.slot)
                 || r.hp.len() > 256
+                || r.critical_hits > arena_core::health::CRITICAL_HITS_TO_DESTROY
+                || r.hp.first().is_some_and(|hp| !hp.is_finite())
                 || r.internal.len() != r.hp.len()
                 || r.motors.len() > 128
                 || r.commands.len() > 256
@@ -501,6 +504,7 @@ impl Frame {
                 || r.numbers.len() > 32
                 || r.hp
                     .iter()
+                    .skip(1)
                     .chain(&r.internal)
                     .chain([&r.energy, &r.air])
                     .any(|n| !n.is_finite() || *n < 0.)

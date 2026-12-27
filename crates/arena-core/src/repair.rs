@@ -47,7 +47,7 @@ impl Wear {
                 .parts
                 .iter()
                 .map(|part| PartWear {
-                    left: part.current / part.maximum,
+                    left: part.current.max(0.) / part.maximum,
                     internal: part.internal / part.maximum,
                 })
                 .enumerate()
@@ -145,7 +145,10 @@ mod tests {
     fn a_spent_chassis_takes_twenty_minutes_and_is_not_knocked_off() {
         let mut worn = health(1);
         worn.apply(0, 400., Vec3::ZERO);
+        worn.apply(0, 41., Vec3::ZERO);
+        assert_eq!(worn.critical_hits, 1);
         let wear = Wear::new(&worn, BTreeMap::new());
+        assert_eq!(wear.parts[&0].left, 0.);
         assert_eq!(
             wear.repairs(),
             [Repair {
@@ -154,7 +157,10 @@ mod tests {
                 knocked_off: false
             }]
         );
-        assert!(wear.apply(&mut health(1), &robot(&[])).is_empty());
+        let mut next = health(1);
+        assert!(wear.apply(&mut next, &robot(&[])).is_empty());
+        assert_eq!((next.parts[0].current, next.critical_hits), (0., 0));
+        assert!(next.operational(0));
     }
 
     #[test]

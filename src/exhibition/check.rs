@@ -570,10 +570,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                     .is_empty(),
                 "Broken wheel did not detach"
             );
-            world.resource_mut::<Session>().robots[1]
-                .damage
-                .pending
-                .push((0, 100000., Vec3::ZERO, None));
+            queue_knockout(&mut world.resource_mut::<Session>().robots[1]);
         }
         17 => {
             assert_eq!(world.resource::<Session>().phase, Phase::Finished(Some(0)));
@@ -797,6 +794,13 @@ fn damage_messages(world: &mut World, check: &mut Check) -> bool {
     }
     check.damage_step += 1;
     false
+}
+
+pub(crate) fn queue_knockout(robot: &mut crate::gameplay::RobotInstance) {
+    let armor = robot.damage.health.parts[0].maximum;
+    for amount in [armor, 41., 41., 41.] {
+        robot.damage.pending.push((0, amount, Vec3::ZERO, None));
+    }
 }
 
 fn hit_both(world: &mut World) {
@@ -1042,7 +1046,7 @@ fn modes(world: &mut World, check: &mut Check) {
                 let mut s = world.resource_mut::<Session>();
                 let start = if mode == Mode::Teams { 2 } else { 1 };
                 for r in s.robots.iter_mut().skip(start) {
-                    r.damage.pending.push((0, 100000., Vec3::ZERO, None));
+                    queue_knockout(r);
                 }
             }
         }
