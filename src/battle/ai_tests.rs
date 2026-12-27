@@ -1,8 +1,10 @@
+mod overturned;
+
 use super::{Phase, Session, ai};
 use crate::{
     config::GarageConfig,
     frontend::{Navigation, Page},
-    gameplay::{RobotBody, RobotInstance, damage::BodyParts, drive},
+    gameplay::{RobotBody, RobotInstance, damage::BodyParts},
     garage::{Garage, tests::native_garage},
 };
 use bevy::ecs::system::RunSystemOnce;
@@ -12,18 +14,43 @@ use bevy_rapier3d::prelude::*;
 fn start_ai(app: &mut App) {
     app.world_mut().resource_mut::<Navigation>().page = Page::Match;
     app.init_resource::<crate::multiplayer::Multiplayer>()
-        .add_systems(FixedUpdate, ai::update.before(drive::motors));
+        .add_plugins(ai::ComputerPlayers);
 }
 
 /// The control systems of a multiplayer host, in the order the game runs them.
 pub(crate) fn start_hosting(app: &mut App) {
     app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(
-        FixedUpdate,
-        (crate::multiplayer::world::controls, ai::update)
-            .chain()
-            .before(drive::motors),
-    );
+    app.add_systems(FixedUpdate, crate::multiplayer::world::controls)
+        .add_plugins(ai::ComputerPlayers);
+}
+
+#[test]
+#[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
+fn idle_computer_players_do_not_change_a_garage_crash() {
+    let crash = |computers| {
+        let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+        app.init_resource::<Session>()
+            .init_resource::<crate::multiplayer::Multiplayer>();
+        if computers {
+            app.add_plugins(ai::ComputerPlayers);
+        }
+        let second = crate::STEP.recip() as usize;
+        for _ in 0..2 * second {
+            app.update();
+        }
+        crate::garage::tests::press_native_keys(&mut app, &robot, &[31]);
+        for _ in 0..6 * second {
+            app.update();
+        }
+        let scout = app.world().resource::<Garage>();
+        let damage = scout.damage.health.received;
+        assert!(damage > 0., "Scout never hit the wall");
+        (
+            damage,
+            *app.world().get::<Transform>(scout.bodies[0]).unwrap(),
+        )
+    };
+    assert_eq!(crash(false), crash(true));
 }
 
 #[test]
@@ -54,6 +81,79 @@ fn robots_beside_the_pit_take_the_bridge() {
     }
 }
 
+#[test]
+#[ignore = "requires original Sentinel (RA2_GAME_DIR)"]
+fn sentinel_turns_through_a_right_angle_in_six_metres() {
+    use super::ai_controls::{AiControls, Intent, WiringAnalysis};
+    let mut d = duel("AI/Team0/Bot2.bot", Vec2::Y);
+    let mut session = d.app.world_mut().resource_mut::<Session>();
+    let bot = &mut session.robots[1];
+    let mut controls =
+        AiControls::computer(WiringAnalysis::new(&d.robot, bot.rig.as_ref().unwrap()));
+    let samples = controls.samples(Intent {
+        forward: 0.55,
+        turn: -1.,
+        fire: false,
+    });
+    bot.commands = bot.controls.evaluate(&d.robot, &samples);
+    let mut last = d.start.translation.xz();
+    let mut distance = 0.;
+    for _ in 0..(4. / crate::STEP) as usize {
+        d.app.update();
+        let pose = d.app.world().get::<Transform>(d.body).unwrap();
+        distance += last.distance(pose.translation.xz());
+        last = pose.translation.xz();
+        if distance >= 6. {
+            // Both Parking Lot starts in the original gave 126–127° at this distance.
+            let forward = |pose: &Transform| (pose.rotation * Vec3::NEG_Z).xz();
+            let yaw = forward(&d.start).angle_to(forward(pose)).to_degrees();
+            assert!(
+                (90.0..150.0).contains(&yaw),
+                "turned {yaw}° in {distance} m"
+            );
+            return;
+        }
+    }
+    panic!("only travelled {distance} m");
+}
+
+#[test]
+#[ignore = "requires original Sentinel (RA2_GAME_DIR)"]
+fn sentinel_charges_only_after_losing_its_flipper() {
+    let mut d = duel("AI/Team0/Bot2.bot", Vec2::Y);
+    start_ai(&mut d.app);
+    // Component 7 drives the steering axle. The binding tracks the wedge, not its motor.
+    let throttle = |app: &App| app.world().resource::<Session>().robots[1].commands[7].drive;
+    for _ in 0..20 {
+        d.app.update();
+    }
+    let approach = throttle(&d.app);
+    assert!((0.5..0.6).contains(&approach), "approach: {approach}");
+    d.app.world_mut().resource_mut::<Session>().robots[1]
+        .damage
+        .health
+        .disconnect(&d.robot, 11);
+    for _ in 0..20 {
+        d.app.update();
+    }
+    assert_eq!(throttle(&d.app), 1.);
+}
+
+#[test]
+#[ignore = "requires original Sentinel and Parking Lot (RA2_GAME_DIR)"]
+fn sentinel_turns_to_reach_opponents_on_either_side() {
+    for side in [-1., 1.] {
+        travels(
+            "AI/Team0/Bot2.bot",
+            "parkinglot",
+            Vec2::new(0., 2.),
+            Vec2::new(0., -6.),
+            side * std::f32::consts::FRAC_PI_2,
+            10,
+        );
+    }
+}
+
 /// Arc Pounder has two strong wheels. Without steering against it, it spun on for good.
 #[test]
 #[ignore = "requires original robots and arenas (RA2_GAME_DIR)"]
@@ -64,9 +164,7 @@ fn a_strong_robot_does_not_circle_on_its_way() {
     }
 }
 
-/// Drives a robot across an arena with its traps on, to within 3 m of a target. At the start
-/// it faces the target, but for `aside` radians.
-fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
+fn enter(path: &str, arena: &str) -> (App, super::arena::Loaded) {
     let (mut app, _) = native_garage(path);
     app.update();
     let root = crate::test_assets::game_dir();
@@ -75,10 +173,7 @@ fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: u
         .into_iter()
         .find(|a| a.key == arena)
         .unwrap();
-    let (context, bodies) = {
-        let garage = app.world().resource::<Garage>();
-        (garage.context, garage.bodies.clone())
-    };
+    let context = app.world().resource::<Garage>().context;
     let old_environment: Vec<Entity> = app
         .world_mut()
         .query::<(Entity, &Name)>()
@@ -87,9 +182,7 @@ fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: u
         .map(|(entity, _)| entity)
         .collect();
     for entity in old_environment {
-        if let Ok(e) = app.world_mut().get_entity_mut(entity) {
-            e.despawn();
-        }
+        app.world_mut().despawn(entity);
     }
     let loaded = app
         .world_mut()
@@ -113,6 +206,84 @@ fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: u
         )
         .unwrap()
         .unwrap();
+    (app, loaded)
+}
+
+pub(crate) fn parked_match(
+    arena: &str,
+    path: &str,
+    start: Vec3,
+    opponent: Vec3,
+) -> (App, [Entity; 2]) {
+    let (mut app, loaded) = enter(path, arena);
+    let robots = [("Teams/Team0/Bot0.bot", opponent), (path, start)]
+        .map(|(path, at)| (crate::test_assets::robot(path), at));
+    let robots = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut garage: ResMut<Garage>,
+                  catalog: Res<crate::editor::catalog::Catalog>,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>,
+                  mut images: ResMut<Assets<Image>>| {
+                garage.instance.clear(&mut commands);
+                let context = garage.context;
+                std::array::from_fn::<_, 2, _>(|i| {
+                    let (document, at) = &robots[i];
+                    let id = i as u32 + 1;
+                    let mut robot = RobotInstance::new(id, context, GarageConfig::default());
+                    robot.group = Group::from_bits_retain(2 << i);
+                    let centre = Vec3::new(0., at.y, 0.);
+                    let placed = Transform::from_translation(*at).looking_at(centre, Vec3::Y);
+                    robot.placement = Some(placed);
+                    crate::gameplay::spawn::robot(
+                        &mut commands,
+                        &mut robot,
+                        document,
+                        &catalog,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                    .unwrap();
+                    robot.active = true;
+                    robot.running = true;
+                    robot
+                })
+            },
+        )
+        .unwrap();
+    let bodies = [0, 1].map(|i| robots[i].bodies[0]);
+    app.insert_resource(Session {
+        context: app.world().resource::<Garage>().context,
+        phase: Phase::Playing,
+        robots: robots.into(),
+        arena_state: loaded.state,
+        hazards_runtime: loaded.traps,
+        environment: loaded.entities,
+        ..default()
+    });
+    for _ in 0..crate::STEP.recip() as usize {
+        app.update();
+    }
+    start_ai(&mut app);
+    app.add_systems(
+        FixedUpdate,
+        (super::arena::tick, super::step)
+            .chain()
+            .after(PhysicsSet::Writeback)
+            .after(crate::gameplay::damage::contacts),
+    );
+    (app, bodies)
+}
+
+fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
+    let (mut app, loaded) = enter(path, arena);
+    let (context, bodies) = {
+        let garage = app.world().resource::<Garage>();
+        (garage.context, garage.bodies.clone())
+    };
     let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
     let start = Vec3::new(from.x, initial.y + loaded.starts[0].translation.y, from.y);
     let goal = Vec3::new(to.x, start.y, to.y);
@@ -474,4 +645,94 @@ fn native_ai_robots_approach_and_contact_each_other() {
         attributed_damage.iter().any(|&hit| hit),
         "no damage attributed to the opposing robot: HP loss {damage:?}"
     );
+}
+
+#[derive(Resource, Default)]
+struct CommandsPerStep(Vec<Vec<arena_core::mechanism::Command>>);
+
+fn held_upside_down(path: &str, seconds: usize) -> (Duel, CommandsPerStep) {
+    let mut d = duel(path, Vec2::Y * 2.);
+    start_ai(&mut d.app);
+    d.app.init_resource::<CommandsPerStep>();
+    d.app.add_systems(
+        FixedUpdate,
+        (|battle: Res<Session>, mut seen: ResMut<CommandsPerStep>| {
+            seen.0.push(battle.robots[1].commands.clone());
+        })
+        .after(ai::act)
+        .before(crate::gameplay::drive::motors),
+    );
+    let roll = Quat::from_axis_angle(d.start.rotation * Vec3::Z, std::f32::consts::PI);
+    let bodies = d.app.world().resource::<Session>().robots[1].bodies.clone();
+    let lying: Vec<_> = bodies
+        .iter()
+        .map(|&body| {
+            let mut pose = *d.app.world().get::<Transform>(body).unwrap();
+            pose.translation =
+                d.start.translation + roll * (pose.translation - d.start.translation) + Vec3::Y;
+            pose.rotation = roll * pose.rotation;
+            pose
+        })
+        .collect();
+    for _ in 0..crate::STEP.recip() as usize * seconds {
+        for (&body, &pose) in bodies.iter().zip(&lying) {
+            *d.app.world_mut().get_mut::<Transform>(body).unwrap() = pose;
+            *d.app.world_mut().get_mut::<Velocity>(body).unwrap() = Velocity::zero();
+        }
+        d.app.update();
+    }
+    let seen = d
+        .app
+        .world_mut()
+        .remove_resource::<CommandsPerStep>()
+        .unwrap();
+    (d, seen)
+}
+
+/// `InvertHandler` in the original's Flipper.py, Chopper.py and Poker.py. The opponent is far
+/// out of a weapon's reach: these robots strike the floor to get back on their wheels.
+#[test]
+#[ignore = "requires original computer robots (RA2_GAME_DIR)"]
+fn an_upside_down_robot_presses_its_own_weapon_controls_once_a_second() {
+    for (path, controls) in [
+        ("AI/Team0/Bot0.bot", &["Flip"][..]),
+        ("AI/Team0/Bot2.bot", &["Flip"]),
+        ("AI/Team1/Bot2.bot", &["Fire"]),
+        ("AI/Team0/Bot1.bot", &["Fire"]),
+        ("AI/Team2/Bot2.bot", &["LeftPaw", "RightPaw"]),
+        ("AI/Team5/Bot1.bot", &["JabLeft", "JabRight"]),
+    ] {
+        let (d, seen) = held_upside_down(path, 4);
+        let name = &d.robot.name;
+        for (part, component) in d.robot.components.iter().enumerate() {
+            let own = d.robot.bindings.iter().any(|wire| {
+                let control = d.robot.controllers.iter().find(|c| {
+                    controls.contains(&c.name.trim_start_matches("Name: "))
+                        && c.position == wire.controller
+                });
+                wire.component == part && control.is_some()
+            });
+            let presses: Vec<_> = (0..seen.0.len())
+                .filter(|&t| seen.0[t][part].fire)
+                .collect();
+            let what = format!("{name}, part {part} ({}): {presses:?}", component.class);
+            if !own {
+                assert!(presses.is_empty(), "{what}: not one of {controls:?}");
+                continue;
+            }
+            // The script chooses what to do at its first tick, and does it from the second.
+            assert_eq!(presses.len(), 4, "{what}");
+            assert!((14..=18).contains(&presses[0]), "{what}");
+            for pair in presses.windows(2) {
+                assert!((118..=130).contains(&(pair[1] - pair[0])), "{what}");
+            }
+        }
+        assert!(
+            seen.0
+                .iter()
+                .flatten()
+                .all(|c| c.drive == 0. && c.steer == 0.),
+            "{name} lets go of the wheels while it strikes"
+        );
+    }
 }

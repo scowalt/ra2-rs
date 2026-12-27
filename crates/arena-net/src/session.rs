@@ -72,6 +72,14 @@ impl Player {
         Ok(())
     }
 }
+/// What the host adds to the original's online play. The default adds nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRules {
+    /// The host's computer drives the robot of a player who leaves or falls silent.
+    pub computer_stands_in: bool,
+    /// Players send each other the part textures that differ from their own files.
+    pub share_textures: bool,
+}
 /// What a connected person does in the lobby. Computers have a [`Player`] but no seat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Seat {
@@ -163,6 +171,7 @@ pub enum Control {
     Sit(Option<u8>),
     Roster {
         settings: Settings,
+        rules: HostRules,
         players: Vec<Player>,
         seats: Seats,
         epoch: u64,
@@ -196,6 +205,8 @@ pub enum Control {
     Departed {
         slot: u8,
         how: Departure,
+        /// The robot stays in the running match and the host's computer drives it.
+        computer: bool,
     },
     // Appended without a PROTOCOL bump: Hello and Reject keep their encoding, so an older
     // build is refused by the manifest's build hash instead of timing out.
@@ -412,6 +423,7 @@ impl Pose {
 pub struct Robot {
     pub slot: u8,
     pub hp: Vec<f32>,
+    pub critical_hits: u8,
     /// Per part, HP lost to chassis hits. It slows motors, so prediction needs it.
     pub internal: Vec<f32>,
     pub energy: f32,
@@ -482,6 +494,8 @@ impl Frame {
                 || r.slot >= 4
                 || !slots.insert(r.slot)
                 || r.hp.len() > 256
+                || r.critical_hits > arena_core::health::CRITICAL_HITS_TO_DESTROY
+                || r.hp.first().is_some_and(|hp| !hp.is_finite())
                 || r.internal.len() != r.hp.len()
                 || r.motors.len() > 128
                 || r.commands.len() > 256
@@ -490,6 +504,7 @@ impl Frame {
                 || r.numbers.len() > 32
                 || r.hp
                     .iter()
+                    .skip(1)
                     .chain(&r.internal)
                     .chain([&r.energy, &r.air])
                     .any(|n| !n.is_finite() || *n < 0.)

@@ -38,7 +38,7 @@ pub(crate) fn build(
             .map(|p| frame.transform_point3(p))
             .collect();
         let name = part.settings.get("zone").map_or("", String::as_str);
-        let inputs = smart_zone::resolve(robot, catalog.zone_triggers.triggers(&robot.name, name));
+        let inputs = smart_zone::resolve(robot, catalog.ai_scripts.triggers(&robot.name, name));
         let Some(hull) = Collider::convex_hull(&points) else {
             continue;
         };

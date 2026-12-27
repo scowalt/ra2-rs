@@ -143,6 +143,15 @@ pub(crate) fn chat_keys(
     let focused = nav.page == Page::Match && state.focused == chat::FIELD;
     network.bypass_change_detection().chat.track(focused, &keys);
 }
+/// The parts of `common/statusmeters.gib` that go dark with a robot that was taken out.
+const DARKENED: [&str; 6] = [
+    "main background",
+    "battery bar",
+    "air bar",
+    "red dot",
+    "yellow dot",
+    "green dot",
+];
 fn status_card(slot: usize) -> String {
     format!("player{} status", slot + 1)
 }
@@ -306,6 +315,7 @@ pub(crate) fn bind(
                 robot.document.as_ref().map_or("", |r| r.name.as_str()),
             );
             text(&mut card, "points", &format!("{:.0}", s.score[i]));
+            critical_hit_meter(&mut card, robot.damage.health.critical_hits);
             for (key, fraction, width) in [
                 (
                     "battery bar",
@@ -335,6 +345,13 @@ pub(crate) fn bind(
                     &format!("{} 0 4 0", width * fraction),
                 );
             }
+            // The original darkens the card of a player who left, and keeps the name, the
+            // points and the armour as bright as before.
+            if s.network && !robot.in_arena() {
+                for key in DARKENED {
+                    patch(&mut card, key, "_ForeColor", "0.3 0.3 0.3 1");
+                }
+            }
             if !settings.damage_messages {
                 let Some(name) = card.find("name").cloned() else {
                     continue;
@@ -352,10 +369,10 @@ pub(crate) fn bind(
         && let Some(mut results) = widget(&assets, "common/matchresults.gib")
     {
         for i in 0..4 {
-            if !s.robots.iter().any(|r| r.id as usize == i + 1) {
+            let Some(robot) = s.robot(i) else {
                 visible(&mut results, &format!("result slot {}", i + 1), false);
                 continue;
-            }
+            };
             if let Some(mut cell) = widget(&assets, "common/result_cell.gib") {
                 if let Some(entry) = s.selected[i].and_then(|n| s.library.get(n)) {
                     text(&mut cell, "bot name", &entry.robot.name);
@@ -369,17 +386,15 @@ pub(crate) fn bind(
                 }
                 text(&mut cell, "points", &format!("{:.0}", s.score[i]));
                 visible(&mut cell, "winner text", s.winners[i]);
-                let dead = s
-                    .robots
-                    .iter()
-                    .find(|r| r.id as usize == i + 1)
-                    .and_then(|r| {
-                        r.bodies
-                            .first()
-                            .and_then(|e| poses.get(*e).ok())
-                            .map(|p| defeated(r, p.translation))
-                    })
-                    .unwrap_or(true);
+                let dead = robot
+                    .bodies
+                    .first()
+                    .and_then(|e| poses.get(*e).ok())
+                    .is_none_or(|p| defeated(robot, p.translation));
+                if robot.damage.health.critical_hits == arena_core::health::CRITICAL_HITS_TO_DESTROY
+                {
+                    text(&mut cell, "immobilized text", "DESTROYED");
+                }
                 visible(
                     &mut cell,
                     "immobilized text",
@@ -434,6 +449,84 @@ mod tests {
         assert_eq!(crate::team_hq::event::flow::EVENT_MINUTES, 3);
     }
 
+    fn network_match_ui() -> App {
+        let assets = LegacyAssets::load(&crate::test_assets::game_dir()).unwrap();
+        let mut app = App::new();
+        let mut staying = RobotInstance::new(1, Entity::PLACEHOLDER, default());
+        staying.bodies.push(
+            app.world_mut()
+                .spawn((RobotBody, Transform::default()))
+                .id(),
+        );
+        let leaver = RobotInstance::new(2, Entity::PLACEHOLDER, default());
+        app.insert_resource(Session {
+            network: true,
+            robots: vec![staying, leaver],
+            phase: Phase::Playing,
+            ..default()
+        })
+        .insert_resource(Navigation {
+            page: Page::Match,
+            back: Page::Main,
+        })
+        .insert_resource(assets)
+        .init_resource::<State>()
+        .init_resource::<crate::settings::EngineSettings>()
+        .init_resource::<crate::multiplayer::Multiplayer>()
+        .init_resource::<Time<bevy::time::Real>>()
+        .add_systems(Update, bind);
+        app
+    }
+
+    #[test]
+    #[ignore = "requires the original interface (RA2_GAME_DIR)"]
+    fn critical_hits_change_the_meter_and_the_final_result() {
+        let mut app = network_match_ui();
+        for (hits, dot) in [(0, "green"), (1, "yellow"), (2, "red"), (3, "red")] {
+            let mut session = app.world_mut().resource_mut::<Session>();
+            session.robots[0].damage.health.critical_hits = hits;
+            session.revision += 1;
+            app.update();
+            let frame = legacy_ui::layout::compose(
+                app.world().resource::<LegacyAssets>(),
+                app.world().resource::<State>(),
+                800,
+                600,
+            );
+            for color in ["green", "yellow", "red"] {
+                assert_eq!(
+                    frame.regions.contains_key(&format!("status0/{color} dot")),
+                    color == dot
+                );
+            }
+        }
+        app.world_mut().resource_mut::<Navigation>().page = Page::Results;
+        app.update();
+        let cell = &app.world().resource::<State>().slots["result slot 1"];
+        let label = cell.find("result0/immobilized text").unwrap();
+        assert!(label.flag("Visible"));
+        assert_eq!(label.children[0].value("_Text"), "DESTROYED");
+    }
+
+    #[test]
+    #[ignore = "requires the original interface (RA2_GAME_DIR)"]
+    fn the_card_of_a_robot_taken_out_of_a_network_match_goes_dark() {
+        let mut app = network_match_ui();
+        app.update();
+        let tint = |slot, part| {
+            let card = &app.world().resource::<State>().slots[&status_card(slot)];
+            card.find(&format!("status{slot}/{part}"))
+                .unwrap()
+                .value("_ForeColor")
+                .to_owned()
+        };
+        for part in DARKENED {
+            assert_eq!(tint(0, part), "1 1 1 1", "{part}");
+            assert_eq!(tint(1, part), "0.3 0.3 0.3 1", "{part}");
+        }
+        assert_eq!(tint(1, "armor bar"), "1 1 1 1");
+    }
+
     #[test]
     fn no_limit_hides_the_clock_and_only_elimination_ends_the_duel() {
         use arena_core::health::PartHealth;
@@ -472,14 +565,15 @@ mod tests {
             .init_resource::<Time<bevy::time::Real>>()
             .add_systems(Update, (crate::battle::step, bind).chain());
         app.update();
-        assert_eq!(app.world().resource::<Session>().phase, Phase::Playing);
-        assert!(!app.world().resource::<State>().visibility["time group"]);
-        app.world_mut().resource_mut::<Session>().robots[1]
-            .damage
-            .health
-            .parts[0]
-            .current = 0.;
-        app.update();
+        for damage in [100., 41., 41., 41.] {
+            assert_eq!(app.world().resource::<Session>().phase, Phase::Playing);
+            assert!(!app.world().resource::<State>().visibility["time group"]);
+            app.world_mut().resource_mut::<Session>().robots[1]
+                .damage
+                .health
+                .apply(0, damage, Vec3::ZERO);
+            app.update();
+        }
         assert_eq!(
             app.world().resource::<Session>().phase,
             Phase::Finished(Some(0))
@@ -562,7 +656,12 @@ mod tests {
             network: true,
             local_slot: None,
             robots: [1, 2]
-                .map(|id| RobotInstance::new(id, Entity::PLACEHOLDER, default()))
+                .map(|id| {
+                    let mut robot = RobotInstance::new(id, Entity::PLACEHOLDER, default());
+                    // Only a robot in the arena can be watched.
+                    robot.bodies.push(Entity::PLACEHOLDER);
+                    robot
+                })
                 .into(),
             phase: Phase::Playing,
             ..default()

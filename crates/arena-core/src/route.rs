@@ -272,6 +272,7 @@ impl Routes {
 /// shares of the full control, speeds are in metres and radians a second.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Handling {
+    pub car: bool,
     pub radius: f32,
     pub top_speed: f32,
     pub throttle: f32,
@@ -281,6 +282,7 @@ pub struct Handling {
 impl Default for Handling {
     fn default() -> Self {
         Self {
+            car: false,
             radius: 1.,
             top_speed: 4.,
             throttle: 1.,
@@ -307,7 +309,8 @@ impl Driver {
     pub fn new(handling: Handling) -> Self {
         Self {
             handling,
-            throttle: handling.throttle,
+            // SuperAI sets boost_throttle before it reads the car's throttle limit.
+            throttle: if handling.car { 1. } else { handling.throttle },
             turn: handling.turn,
             thinks_in: 0,
         }
@@ -339,6 +342,16 @@ impl Driver {
             self.throttle += full * 0.1;
         }
         (share * self.throttle).min(1.)
+    }
+
+    /// `SuperAI.Throttle` keeps a slow car rolling through a turn, even on a Think tick.
+    pub fn throttle_override(&self, previous: Option<(f32, f32)>, speed: f32) -> Option<f32> {
+        let (throttle, turn) = previous?;
+        (self.handling.car
+            && turn != 0.
+            && speed != 0.
+            && speed.abs() < self.handling.top_speed / 3.)
+            .then(|| (throttle + speed.signum() * 0.1).clamp(-1., 1.))
     }
 
     /// The turn from -1 to 1 (`AimToHeading`), towards the side that `heading` has the sign
@@ -514,6 +527,30 @@ mod tests {
         assert_eq!(driver.throttle(6., 0., 4.), 0.);
         let held: Vec<_> = (0..12).map(|_| driver.throttle(6., 0., 0.)).collect();
         assert!((held[0] - 0.55).abs() < 1e-6 && held[11] == 1., "{held:?}");
+    }
+
+    #[test]
+    fn a_slow_car_uses_the_previous_turn_and_throttle() {
+        let mut driver = Driver::new(Handling {
+            car: true,
+            top_speed: 12.,
+            throttle: 1.1,
+            ..Handling::default()
+        });
+        // Sentinel's first approach to Scout on Parking Lot.
+        assert!((driver.throttle(12.217, -0.03442, 0.03037) - 0.51679).abs() < 0.0001);
+        let previous = Some((0.5, -1.));
+        assert_eq!(driver.throttle_override(previous, 2.), Some(0.6));
+        assert_eq!(driver.throttle_override(previous, -2.), Some(0.4));
+        for sign in [-1., 1.] {
+            assert_eq!(driver.throttle_override(Some((sign, 1.)), sign), Some(sign));
+        }
+        for speed in [-4., 0., 4.] {
+            assert_eq!(driver.throttle_override(previous, speed), None);
+        }
+        assert_eq!(driver.throttle_override(Some((0.5, 0.)), 2.), None);
+        driver.handling.car = false;
+        assert_eq!(driver.throttle_override(previous, 2.), None);
     }
 
     #[test]

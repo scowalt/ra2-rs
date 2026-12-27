@@ -77,7 +77,8 @@ pub(crate) fn robot(
         .ok_or("Robot ground placement was not set")?;
     placement.translation.y += -assembly.bounds.0.y + DROP;
     let placement = placement.to_matrix();
-    garage.origin = placement * Mat4::from_rotation_y(robot.heading);
+    let heading = garage.start_heading_override.unwrap_or(robot.heading);
+    garage.origin = placement * Mat4::from_rotation_y(heading);
     let rest = ra2_formats::pose::body_frames(&rig)?;
     for joint in &mut rig.joints {
         if joint.kind == ActuatorKind::Burst {
@@ -113,6 +114,8 @@ pub(crate) fn robot(
             }
         })
         .collect();
+    let car = rig.joints.iter().any(|j| j.kind == ActuatorKind::Steering)
+        && crate::battle::ai_controls::WiringAnalysis::new(robot, &rig).has_steering();
     let mut cache = TextureCache::default();
     for (body_index, body) in rig.bodies.iter().enumerate() {
         let mut parts = damage::BodyParts::default();
@@ -155,6 +158,7 @@ pub(crate) fn robot(
                             );
                         treads.0.push(tyres::Tread {
                             component: i,
+                            car,
                             ground_reach,
                             center: (inverse * assembly.parts[i].transform)
                                 .transform_point3(center),

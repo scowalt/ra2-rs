@@ -1642,6 +1642,34 @@ fn forward_heading_rotates_whole_garage_robot_and_preserves_wiring() {
 }
 
 #[test]
+#[ignore = "requires native Scout and practice arena"]
+fn reversed_wheels_drive_the_robot_backwards_on_the_same_command() {
+    let drive = |reversed: bool| {
+        let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+        for _ in 0..240 {
+            app.update();
+        }
+        let mut garage = app.world_mut().resource_mut::<Garage>();
+        let body = garage.bodies[0];
+        if reversed {
+            garage.rig.as_mut().unwrap().reversed_wheels = (0..robot.components.len())
+                .filter(|&i| robot.components[i].class == "Wheel")
+                .collect();
+        }
+        let start = *app.world().get::<Transform>(body).unwrap();
+        press_native_keys(&mut app, &robot, &[17]);
+        for _ in 0..90 {
+            app.update();
+        }
+        let end = app.world().get::<Transform>(body).unwrap().translation;
+        (end - start.translation).dot(start.rotation * Vec3::NEG_Z)
+    };
+    let (up, down) = (drive(false), drive(true));
+    println!("CONTACT VECTOR up {up:.3} m, down {down:.3} m");
+    assert!(up > 0.4 && down < -0.4, "up {up}, down {down}");
+}
+
+#[test]
 #[ignore = "requires original robots; measures moving and stationary steering"]
 fn native_stationary_and_driving_turns() {
     for file in [

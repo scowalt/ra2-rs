@@ -1093,7 +1093,19 @@ fn inspect(world: &mut World) {
             );
             let parts = painted_parts(world);
             assert_eq!(parts[&1].1, 0, "Custom paint leaked to the host's robot");
-            assert!(parts[&2].1 > 3, "Custom paint is missing: {parts:?}");
+            let net = world.resource::<Multiplayer>();
+            let shared = net.rules.share_textures;
+            let told = net
+                .chat
+                .log
+                .all()
+                .any(|line| line.contains("custom texture"));
+            assert_eq!(told, shared, "The lobby chat about textures");
+            if shared {
+                assert!(parts[&2].1 > 3, "Custom paint is missing: {parts:?}");
+            } else {
+                assert_eq!(parts[&2].1, 0, "Custom paint was sent: {parts:?}");
+            }
             assert_eq!(parts[&1].0, parts[&2].0);
             shot(world, &h, "host-battle");
             assert!(!shown(world, "chat group") && shown(world, "chat displaybox"));
@@ -1466,6 +1478,23 @@ fn inspect(world: &mut World) {
             h.client.request(Request::Leave).unwrap();
             h.stage = 200;
         }
+        200 if !world.resource::<Multiplayer>().rules.computer_stands_in => {
+            let s = world.resource::<battle::Session>();
+            if s.robots[1].in_arena() || !matches!(s.phase, battle::Phase::Finished(_)) {
+                world.insert_non_send(h);
+                return;
+            }
+            // The robot left with its player, which decides a duel.
+            assert_eq!(s.winners, [true, false, false, false]);
+            assert!(s.eliminated[1]);
+            assert_eq!(h.host.stage, Stage::Playing);
+            assert_eq!(h.watcher.stage, Stage::Playing);
+            let log = &world.resource::<Multiplayer>().chat.log;
+            assert_eq!(log.all().next_back(), Some("Remote left."));
+            shot(world, &h, "departed");
+            world.resource_mut::<Multiplayer>().return_lobby();
+            h.stage = 203;
+        }
         200 => {
             if !world.resource::<Multiplayer>().computer_slot(1) {
                 world.insert_non_send(h);
@@ -1578,8 +1607,19 @@ fn inspect(world: &mut World) {
             assert!(net.screen == Screen::Browse && net.players.is_empty());
             assert_eq!(world.resource::<Navigation>().page, Page::Multiplayer);
             shot(world, &h, "kicked");
+            let rules = world.resource::<Multiplayer>().wanted_rules;
             info!(
-                "PASS: native multiplayer menus/IP dialog/password/closed slots/lobby/Ready, BOT and texture transfer, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots, pending-input reset, spectator seats, match chat, spectator cameras and results, computer takeover after a player leaves, host eject with confirmation and the kicked player's notice"
+                "PASS: native multiplayer menus/IP dialog/password/closed slots/lobby/Ready, BOT transfer, {}, load barrier, native remote Wiring/physics, HP snapshots, host pause, client native prediction without new snapshots, pending-input reset, spectator seats, match chat, spectator cameras and results, {}, host eject with confirmation and the kicked player's notice",
+                if rules.share_textures {
+                    "texture transfer"
+                } else {
+                    "no texture sent"
+                },
+                if rules.computer_stands_in {
+                    "computer takeover after a player leaves"
+                } else {
+                    "a leaver's robot taken out"
+                },
             );
             h.stage = 211;
         }

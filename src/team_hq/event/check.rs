@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     battle::{MatchCamera, Phase, Session},
+    exhibition::check::queue_knockout,
     frontend::{MenuCamera, Navigation, Page},
     legacy_ui::{self, Output},
     team_hq::Headquarters,
@@ -308,7 +309,7 @@ fn knock_out_opponents() -> Action {
     Arc::new(|w| {
         let mut s = w.resource_mut::<Session>();
         for robot in s.robots.iter_mut().skip(1) {
-            robot.damage.pending.push((0, 100_000., Vec3::ZERO, None));
+            queue_knockout(robot);
         }
     })
 }
@@ -738,11 +739,7 @@ fn script() -> Vec<Step> {
     s.extend(fight(
         None,
         Arc::new(|w| {
-            let mut s = w.resource_mut::<Session>();
-            s.robots[0]
-                .damage
-                .pending
-                .push((0, 100_000., Vec3::ZERO, None));
+            queue_knockout(&mut w.resource_mut::<Session>().robots[0]);
         }),
     ));
     s.extend(look("19-match-lost"));

@@ -31,6 +31,7 @@ entitlements = {
     'com.apple.security.network.client': True,
     'com.apple.security.network.server': True,
     'com.apple.security.files.user-selected.read-write': True,
+    'com.apple.security.files.bookmarks.app-scope': True,
 }
 if profile['Entitlements'].get('beta-reports-active'):
     entitlements['beta-reports-active'] = True

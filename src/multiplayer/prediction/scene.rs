@@ -6,7 +6,6 @@ use crate::{
 };
 use arena_core::{
     device::DeviceState,
-    health::Health,
     mechanism::{ActuatorState, Rig},
 };
 #[cfg(test)]
@@ -38,6 +37,8 @@ struct Body {
     motor: Option<usize>,
     tyres: Option<gameplay::tyres::Tyres>,
 }
+/// What a robot is made of: its id, broken joints, loose bodies and attached bodies.
+type Topology = (u32, Vec<usize>, usize, usize);
 #[derive(Clone)]
 pub(super) struct Blueprint {
     bodies: Vec<Body>,
@@ -51,10 +52,10 @@ pub(super) struct Blueprint {
     configuration: RapierConfiguration,
     integration: bevy_rapier3d::rapier::dynamics::IntegrationParameters,
     pub topology: Vec<usize>,
-    pub world_topology: Vec<(u32, Vec<usize>, usize)>,
+    pub world_topology: Vec<Topology>,
 }
 impl Blueprint {
-    pub(super) fn topology(w: &World) -> Vec<(u32, Vec<usize>, usize)> {
+    pub(super) fn topology(w: &World) -> Vec<Topology> {
         w.get_resource::<crate::battle::Session>()
             .map(|s| {
                 s.robots
@@ -64,6 +65,7 @@ impl Blueprint {
                             r.id,
                             r.damage.detached_roots.clone(),
                             r.damage.fragments.len(),
+                            r.bodies.len(),
                         )
                     })
                     .collect()
@@ -323,11 +325,7 @@ impl Scene {
             .collect();
         robot.damage.bodies = source.parts.clone();
         robot.damage.supplies = source.supplies.clone();
-        robot.damage.health = Health {
-            parts: source.health.clone(),
-            numbers: vec![],
-            received: 0.,
-        };
+        robot.damage.health.parts = source.health.clone();
         // Main-world render entities have no identity in this collision-only world.
         for parts in &mut robot.damage.bodies {
             parts.visuals.clear();
@@ -445,6 +443,7 @@ impl Scene {
                     fire: c[2] > 0.,
                 })
                 .collect();
+            garage.damage.health.critical_hits = r.critical_hits;
             for ((p, hp), internal) in garage
                 .damage
                 .health
@@ -547,6 +546,7 @@ impl Scene {
         Robot {
             slot: self.source.slot as u8,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            critical_hits: r.damage.health.critical_hits,
             internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().unwrap().electrical.remaining,
             air: r.rig.as_ref().unwrap().pneumatic.remaining,

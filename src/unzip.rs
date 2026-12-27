@@ -1,11 +1,10 @@
-//! Unpacks a game-data ZIP on mobile, where there is no installer.
+//! Unpacks a game-data ZIP on mobile and macOS, where there is no installer.
 use std::{
     fs,
     io::{self, Read},
     path::Path,
 };
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn unpack(reader: impl Read + io::Seek, destination: &Path) -> Result<(), String> {
     unpack_with_progress(reader, destination, |_| {})
 }

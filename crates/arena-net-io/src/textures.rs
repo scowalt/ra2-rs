@@ -112,6 +112,10 @@ impl TextureSync {
         self.surveyed.retain(|slot| keep(*slot));
         self.prune();
     }
+    /// Ends every upload from this machine. A later request starts from the first byte.
+    pub fn stop_sending(&mut self) {
+        self.pushes.clear();
+    }
     pub fn drop_peer(&mut self, peer: PeerId) {
         self.held.remove(&peer);
         self.pushes.retain(|p| p.to != peer);

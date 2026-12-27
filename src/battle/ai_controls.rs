@@ -114,14 +114,14 @@ impl WiringAnalysis {
                         .copied()
                         .into_iter()
                         .chain(rig.objects.get(i).into_iter().flatten().copied())
+                        .map(move |body| (i, body))
                 })
-                .find(|&body| descendant(rig, joint.child, body));
+                .find(|&(_, body)| descendant(rig, joint.child, body));
             if joint.kind == ActuatorKind::Spin
-                && let Some(body) = wheel_body
+                && let Some((wheel, body)) = wheel_body
             {
                 // Rolling without slip makes the centre velocity opposite to
                 // the contact point velocity ω × (-up): v = ω × up.
-                // The tyre solver uses the same axle × ground-normal direction.
                 let tangent = joint.axis.cross(Vec3::Y).dot(forward);
                 if tangent.is_finite() && tangent.abs() > 0.05 {
                     let position = rig
@@ -131,7 +131,7 @@ impl WiringAnalysis {
                     let side = position.dot(left);
                     wheels.push(Wheel {
                         component: joint.component,
-                        forward_sign: tangent.signum(),
+                        forward_sign: tangent.signum() * rig.drive_sign(wheel),
                         side: if side.is_finite() { side } else { 0.0 },
                         along: position.dot(forward),
                     });
@@ -372,6 +372,10 @@ struct Cached {
 }
 
 impl AiControls {
+    pub fn steers(&self) -> bool {
+        self.analysis.has_steering()
+    }
+
     pub fn new(analysis: WiringAnalysis) -> Self {
         let cooldown = vec![0; analysis.robot.components.len()];
         Self {
@@ -404,18 +408,11 @@ impl AiControls {
 
     /// The spinner may be started before the opponent enters striking range.
     pub fn samples_with_spin(&mut self, intent: Intent, spin_up: bool) -> Vec<Vec<f32>> {
+        let mut samples = self.begin_step();
         let robot = &self.analysis.robot;
-        let mut samples: Vec<Vec<f32>> = robot
-            .controllers
-            .iter()
-            .map(|c| vec![0.0; c.keys.len()])
-            .collect();
         let forward = finite_unit(intent.forward);
         let turn = finite_unit(intent.turn);
         let side_scale = self.analysis.side_scale;
-        for remaining in &mut self.cooldown {
-            *remaining = remaining.saturating_sub(1);
-        }
         let ready: Vec<bool> = self
             .analysis
             .weapons
@@ -430,12 +427,7 @@ impl AiControls {
             && cache.ready == ready
         {
             let samples = cache.samples.clone();
-            let commands = self.controls.evaluate(robot, &samples);
-            for &i in &self.analysis.weapons {
-                if commands[i].fire {
-                    self.cooldown[i] = self.analysis.reload_ticks[i];
-                }
-            }
+            self.track_commands(&samples);
             return samples;
         }
         let mut desired = vec![Command::default(); robot.components.len()];
@@ -513,12 +505,7 @@ impl AiControls {
             self.descend(&mut samples, &desired, &weights, forward, turn);
         }
         let before = self.controls.snapshot();
-        let actual = self.controls.evaluate(robot, &samples);
-        for &i in &self.analysis.weapons {
-            if actual[i].fire {
-                self.cooldown[i] = self.analysis.reload_ticks[i];
-            }
-        }
+        self.track_commands(&samples);
         // A repeated level is safe to reuse only after all edge/latch state is stable.
         self.cached = if before == self.controls.snapshot() {
             Some(Cached {
@@ -533,6 +520,36 @@ impl AiControls {
             None
         };
         samples
+    }
+
+    pub fn press(&mut self, keys: &[arena_core::smart_zone::Input]) -> Vec<Vec<f32>> {
+        let mut samples = self.begin_step();
+        for &(controller, key) in keys {
+            samples[controller][key] = 1.0;
+        }
+        self.track_commands(&samples);
+        self.cached = None;
+        samples
+    }
+
+    fn begin_step(&mut self) -> Vec<Vec<f32>> {
+        for remaining in &mut self.cooldown {
+            *remaining = remaining.saturating_sub(1);
+        }
+        let controllers = &self.analysis.robot.controllers;
+        controllers
+            .iter()
+            .map(|c| vec![0.0; c.keys.len()])
+            .collect()
+    }
+
+    fn track_commands(&mut self, samples: &[Vec<f32>]) {
+        let commands = self.controls.evaluate(&self.analysis.robot, samples);
+        for &i in &self.analysis.weapons {
+            if commands[i].fire {
+                self.cooldown[i] = self.analysis.reload_ticks[i];
+            }
+        }
     }
 
     /// Levels worth trying on a key of controller `ci` for this request.
@@ -663,7 +680,7 @@ fn finite_unit(value: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use arena_core::{
         JointKind, Mat4, Quat,
@@ -673,7 +690,7 @@ mod tests {
 
     use std::f32::consts::{FRAC_PI_2, PI};
 
-    fn component(class: &str) -> RobotComponent {
+    pub fn component(class: &str) -> RobotComponent {
         RobotComponent {
             parent: Some(0),
             parent_mount: 0,
@@ -684,7 +701,7 @@ mod tests {
             settings: Default::default(),
         }
     }
-    fn joint(component: usize, child: usize, axis: Vec3, kind: ActuatorKind) -> RigJoint {
+    pub fn joint(component: usize, child: usize, axis: Vec3, kind: ActuatorKind) -> RigJoint {
         RigJoint {
             component,
             parent: 0,
@@ -793,6 +810,22 @@ mod tests {
             }),
         );
         assert!(!out[5].fire);
+    }
+    #[test]
+    fn a_reversed_wheel_gets_the_opposite_command() {
+        let (r, mut rig) = fixture();
+        rig.reversed_wheels = vec![4];
+        let mut ai = AiControls::new(WiringAnalysis::new(&r, &rig));
+        let mut native = Controls::default();
+        for (forward, turn, drives) in [(1.0, 0.0, (-1.0, -1.0)), (0.0, 1.0, (1.0, -1.0))] {
+            let intent = Intent {
+                forward,
+                turn,
+                fire: false,
+            };
+            let out = native.evaluate(&r, &ai.samples(intent));
+            assert_eq!((out[1].drive, out[3].drive), drives);
+        }
     }
     #[test]
     fn a_robot_built_sideways_drives_with_its_nose_in_front() {
@@ -1096,6 +1129,28 @@ mod tests {
     }
 
     #[test]
+    fn a_weapon_pressed_by_name_reloads_before_it_fires_on_request() {
+        let (r, rig) = fixture();
+        let mut ai = AiControls::new(WiringAnalysis::new(&r, &rig));
+        let mut native = Controls::default();
+        let mut fired = Vec::new();
+        for tick in 0..600 {
+            let samples = if tick < 10 {
+                ai.press(&[(2, 0)])
+            } else {
+                ai.samples(Intent {
+                    fire: true,
+                    ..Default::default()
+                })
+            };
+            if native.evaluate(&r, &samples)[5].fire {
+                fired.push(tick);
+            }
+        }
+        assert_eq!(fired, vec![0, 300]);
+    }
+
+    #[test]
     fn steering_joint_controls_heading_without_tank_mixing() {
         let (mut r, mut rig) = fixture();
         r.components.push(component("Steering"));
@@ -1131,7 +1186,7 @@ mod tests {
 
     /// Two fixed wheels on `Forward`, and a pair of steered wheels `behind` them.
     /// With `tank`, `LeftRight` also drives the fixed wheels apart.
-    fn car(behind: bool, tank: bool) -> (RobotDefinition, Rig) {
+    pub fn car(behind: bool, tank: bool) -> (RobotDefinition, Rig) {
         let (mut r, mut rig) = fixture();
         r.bindings.retain(|b| b.component == 5);
         r.components

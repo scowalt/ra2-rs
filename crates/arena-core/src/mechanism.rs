@@ -63,10 +63,23 @@ pub struct Rig {
     /// For each component, the rigid body owning each model object.
     pub objects: Vec<Vec<usize>>,
     pub joints: Vec<RigJoint>,
+    /// Wheel components whose contact vector points down in the original (`0x508010`).
+    /// Their motor pushes the robot the other way.
+    pub reversed_wheels: Vec<usize>,
     pub devices: Vec<RigDevice>,
     pub electrical: Reservoir,
     pub pneumatic: Reservoir,
     pub control_board: bool,
+}
+impl Rig {
+    /// Direction of a wheel's drive along axle × up: 1, or -1 for a reversed wheel.
+    pub fn drive_sign(&self, wheel: usize) -> f32 {
+        if self.reversed_wheels.contains(&wheel) {
+            -1.0
+        } else {
+            1.0
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Reservoir {
@@ -219,6 +232,13 @@ impl Controls {
         }
         self.toggles.resize(robot.bindings.len(), false);
         self.binding_previous.resize(robot.bindings.len(), false);
+    }
+    /// The native switch latch, indexed like `evaluate` samples. Starts off before the first sample.
+    pub fn switch_on(&self, controller: usize, slot: usize) -> bool {
+        self.switches
+            .get(controller)
+            .and_then(|row| row.get(slot))
+            .is_some_and(|&value| value > 0.5)
     }
     pub fn snapshot(&self) -> ControlsSnapshot {
         ControlsSnapshot {

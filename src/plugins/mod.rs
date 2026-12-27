@@ -6,6 +6,7 @@
 mod auto_gamepad;
 mod check;
 mod commentary;
+mod computer_takeover;
 mod cut_fades;
 mod enhanced_menus;
 mod first_part_selection;
@@ -13,6 +14,8 @@ mod first_part_selection;
 mod keyboard_arrows;
 mod league_promotion;
 mod round_calls;
+mod shared_textures;
+mod smart_driving;
 mod turning_prize;
 mod twelve_control_wiring;
 
@@ -92,6 +95,22 @@ const REGISTRY: &[Registered] = &[
     },
     Registered {
         item: PluginItem {
+            id: computer_takeover::ID,
+            name: "Computer Takeover",
+            description: "The computer drives on for a player who leaves online",
+        },
+        add: computer_takeover::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: shared_textures::ID,
+            name: "Shared Part Textures",
+            description: "Online players see each other's custom part textures",
+        },
+        add: shared_textures::add,
+    },
+    Registered {
+        item: PluginItem {
             id: twelve_control_wiring::ID,
             name: "12-Control Wiring",
             description: "Always show four columns in Wiring",
@@ -114,6 +133,14 @@ const REGISTRY: &[Registered] = &[
             description: "Swap reversed arrow keys on an iPad keyboard",
         },
         add: keyboard_arrows::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: smart_driving::ID,
+            name: "Smart Driving",
+            description: "Robots avoid the pit on Bridge of Doom only",
+        },
+        add: smart_driving::add,
     },
 ];
 

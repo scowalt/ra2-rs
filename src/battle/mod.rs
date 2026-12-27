@@ -1,8 +1,9 @@
 //! Original Exhibition workflow. Rules and articulated robots live in reusable modules.
-mod ai;
+pub(crate) mod ai;
 pub(crate) mod ai_controls;
-mod ai_obstacles;
-mod ai_tactics;
+mod ai_invert;
+pub(crate) mod ai_obstacles;
+pub(crate) mod ai_tactics;
 #[cfg(test)]
 pub(crate) mod ai_tests;
 mod announcer;
@@ -20,7 +21,7 @@ use crate::{
     gameplay::{RobotBody, RobotInstance},
     legacy_ui,
 };
-pub(crate) use ai::computer_drives;
+pub(crate) use ai::{computer_drives, starts_as_computer};
 pub(crate) use announcer::{Announcer, Scene};
 use arena_core::match_rules::Mode;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};
@@ -47,6 +48,7 @@ pub(crate) struct Session {
     pub net_waiting: bool,
     pub net_paused: bool,
     pub robots: Vec<RobotInstance>,
+    pub drivers: ai::Drivers,
     pub library: Vec<Entry>,
     pub arenas: Vec<Arena>,
     pub arena: usize,
@@ -100,6 +102,7 @@ impl Default for Session {
             net_waiting: false,
             net_paused: false,
             robots: vec![],
+            drivers: default(),
             library: vec![],
             arenas: vec![],
             arena: 0,
@@ -231,7 +234,8 @@ impl Session {
     }
     /// Spectators move on to another robot, or straight to the one they picked.
     pub(crate) fn watch_next(&mut self, back: bool) {
-        let active = std::array::from_fn(|slot| self.robot(slot).is_some());
+        let active =
+            std::array::from_fn(|slot| self.robot(slot).is_some_and(RobotInstance::in_arena));
         self.watch(arena_core::match_rules::next_watched(
             self.watched,
             active,
@@ -240,7 +244,10 @@ impl Session {
         ));
     }
     pub(crate) fn watch(&mut self, slot: usize) {
-        if self.local_slot.is_none() && slot != self.watched && self.robot(slot).is_some() {
+        if self.local_slot.is_none()
+            && slot != self.watched
+            && self.robot(slot).is_some_and(RobotInstance::in_arena)
+        {
             self.watched = slot;
             self.follow.retarget();
             self.revision += 1;
@@ -250,9 +257,12 @@ impl Session {
         self.robots.iter().find(|r| r.id as usize == slot + 1)
     }
     pub fn ready(&self) -> bool {
-        // A multiplayer host can watch, which leaves the first slot free.
-        (self.network || self.selected[0].is_some())
-            && self.selected[..self.mode.slots()].iter().flatten().count() >= self.mode.minimum()
+        // The network host checked the players when it started the match. It can be watching,
+        // which leaves the first slot free, and players can leave while the arena loads.
+        (self.network
+            || self.selected[0].is_some()
+                && self.selected[..self.mode.slots()].iter().flatten().count()
+                    >= self.mode.minimum())
             && self
                 .arenas
                 .get(self.arena)
@@ -277,12 +287,7 @@ impl Plugin for BattlePlugin {
                     .after(legacy_ui::Input)
                     .before(legacy_ui::Paint),
             )
-            .add_systems(
-                FixedUpdate,
-                ai::update
-                    .after(crate::multiplayer::world::controls)
-                    .before(crate::gameplay::smart_zones::update),
-            )
+            .add_plugins(ai::ComputerPlayers)
             .add_systems(
                 FixedUpdate,
                 (arena::tick, step)
@@ -453,6 +458,7 @@ pub(crate) fn clear(session: &mut Session, commands: &mut Commands) {
         r.clear(commands);
     }
     session.robots.clear();
+    session.drivers = default();
     for e in session.environment.drain(..) {
         commands.entity(e).despawn();
     }
@@ -479,6 +485,7 @@ pub(crate) fn lifecycle(
     config: Res<crate::config::Config>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Option<Res<crate::gamepad::Pads>>,
+    net: Option<Res<crate::multiplayer::Multiplayer>>,
     mut cameras: Query<(&mut Camera, &mut Transform), With<MatchCamera>>,
     poses: Query<&Transform, (With<RobotBody>, Without<MatchCamera>)>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -533,6 +540,7 @@ pub(crate) fn lifecycle(
             s.environment = loaded.entities;
             s.hazards_runtime = loaded.traps;
             s.arena_state = loaded.state;
+            let network = net.as_deref().filter(|_| s.network);
             for (i, entry) in entries {
                 let mut robot = RobotInstance::new(i as u32 + 1, s.context, config.garage.clone());
                 robot.layer = LAYER;
@@ -544,6 +552,11 @@ pub(crate) fn lifecycle(
                     i
                 };
                 robot.placement = Some(loaded.starts[start]);
+                // The original AI supplies its nose before the start rotation (415a6e,
+                // 401150, 415b62). Turn the chassis so that side faces down the slot.
+                if starts_as_computer(network, i) {
+                    robot.start_heading_override = Some(-ai::combat_nose(&entry.robot, &catalog));
+                }
                 if i == 0 {
                     robot.wear = std::mem::take(&mut wear);
                 }
@@ -642,7 +655,7 @@ pub(crate) fn lifecycle(
 }
 
 pub(crate) fn defeated(robot: &RobotInstance, _position: Vec3) -> bool {
-    robot.damage.health.parts.first().is_none_or(|p| !p.alive())
+    !robot.damage.health.operational(0)
         || robot.document.as_ref().is_none_or(|d| {
             !d.components
                 .iter()

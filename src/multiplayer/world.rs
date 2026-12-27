@@ -39,6 +39,33 @@ impl Multiplayer {
         self.send(Request::Pause(tick, paused));
     }
 }
+/// Takes the robots of players who left out of the arena, as the original does.
+pub(super) fn withdraw(
+    mut commands: Commands,
+    net: Res<Multiplayer>,
+    mut s: ResMut<battle::Session>,
+) {
+    if !s.network {
+        return;
+    }
+    // The host decides, and its frames tell the guests: a notice can overtake the frame that says
+    // the match is over. The results of a finished match stand, whoever leaves them first.
+    let decides = net.host && !matches!(s.phase, battle::Phase::Finished(_));
+    for &slot in &net.withdrawn {
+        if !decides && !s.eliminated[usize::from(slot)] {
+            continue;
+        }
+        let id = u32::from(slot) + 1;
+        if let Some(robot) = s.robots.iter_mut().find(|r| r.id == id && r.in_arena()) {
+            robot.withdraw(&mut commands);
+            s.revision += 1;
+        }
+        s.eliminated[usize::from(slot)] = true;
+    }
+    if s.local_slot.is_none() && s.robot(s.watched).is_some_and(|r| !r.in_arena()) {
+        s.watch_next(false);
+    }
+}
 /// Queues the host's strikes on the guest's copies of the robots.
 pub(crate) fn receive_strikes(s: &mut battle::Session, strikes: Vec<(u8, Strike)>) {
     for (slot, strike) in strikes {
@@ -126,7 +153,8 @@ pub(super) fn prepare(
         net.error = Some(e);
         return;
     }
-    if s.start || s.robots.is_empty() {
+    // Every driver can leave before the arena is built, so there may be no robot at all.
+    if s.start {
         return;
     }
     let mut arena = bodies
@@ -200,6 +228,7 @@ pub(super) fn capture(
         robots.push(Robot {
             slot: slot as u8,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            critical_hits: r.damage.health.critical_hits,
             internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().map_or(0., |r| r.electrical.remaining),
             air: r.rig.as_ref().map_or(0., |r| r.pneumatic.remaining),
@@ -344,9 +373,7 @@ pub(crate) fn controls(
     let eliminated = s.eliminated;
     for r in &mut s.robots {
         let slot = r.id as usize - 1;
-        r.running = playing
-            && !eliminated[slot]
-            && r.damage.health.parts.first().is_some_and(|p| p.alive());
+        r.running = playing && !eliminated[slot] && r.damage.health.operational(0);
         let Some(doc) = &r.document else {
             continue;
         };
@@ -499,6 +526,7 @@ pub(super) fn apply(
                     );
                 }
             }
+            robot.damage.health.critical_hits = state.critical_hits;
             for ((p, hp), internal) in robot
                 .damage
                 .health

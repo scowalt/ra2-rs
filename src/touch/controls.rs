@@ -4,6 +4,9 @@
 //! Widgets press the same native keys the robot is bound to, so the simulation, the network
 //! and the AI see exactly what a keyboard would produce. Layouts are stored per robot in the
 //! client-local settings directory, never inside the game data.
+#[cfg(any(target_os = "ios", test))]
+pub(super) mod switches;
+
 use arena_core::robot::RobotDefinition;
 use arena_input::{Editor, HoldZone, Layout, Px, Role, Spec, Tracker, resolve, store};
 use bevy::prelude::*;
@@ -167,6 +170,7 @@ pub fn specs(robot: &RobotDefinition) -> Vec<Spec> {
             out.push(Spec {
                 id: format!("{}-{}:{index}", c.position[0], c.position[1]),
                 group: group as u32,
+                slot: index,
                 role,
                 name: name.clone(),
                 key: super::keys::caption(key),
@@ -505,6 +509,8 @@ enum Part {
     Button,
     SwitchPill,
     SwitchDot,
+    #[cfg(any(target_os = "ios", test))]
+    SwitchLabel,
     Sign,
     Name,
     Key,
@@ -542,6 +548,8 @@ fn snap(size: f32, floor: f32) -> f32 {
 
 fn font_for(part: Part, min: f32) -> f32 {
     match part {
+        #[cfg(any(target_os = "ios", test))]
+        Part::SwitchLabel => snap(min * 0.2, 5.0).min((min * 0.22).floor()),
         Part::Sign => snap(min * 0.3, 9.0),
         Part::Name => snap(min * 0.15, 9.0),
         Part::Key => snap(min * 0.13, 9.0),
@@ -553,6 +561,12 @@ fn box_for(part: Part, min: f32) -> (f32, f32, f32) {
     // (width, height, corner radius)
     match part {
         Part::Button => (min * 0.22, min * 0.22, min * 0.11),
+        Part::SwitchPill if cfg!(any(target_os = "ios", test)) => {
+            (min * 0.76, min * 0.31, min * 0.155)
+        }
+        Part::SwitchDot if cfg!(any(target_os = "ios", test)) => {
+            (min * 0.18, min * 0.18, min * 0.09)
+        }
         Part::SwitchPill => (min * 0.36, min * 0.18, min * 0.09),
         Part::SwitchDot => (min * 0.11, min * 0.11, min * 0.055),
         Part::Handle => (arena_input::edit::HANDLE, arena_input::edit::HANDLE, 6.0),
@@ -910,6 +924,9 @@ fn spawn_widget(commands: &mut Commands, spec: &Spec, r: Px, edit: bool) -> Enti
                         TextColor(soft),
                     ));
                 }
+                #[cfg(any(target_os = "ios", test))]
+                Role::Switch => switches::spawn(p, spec, min, line),
+                #[cfg(not(any(target_os = "ios", test)))]
                 Role::Switch => {
                     let (w, h, rad) = box_for(Part::SwitchPill, min);
                     let (dw, dh, drad) = box_for(Part::SwitchDot, min);
@@ -955,7 +972,7 @@ fn spawn_widget(commands: &mut Commands, spec: &Spec, r: Px, edit: bool) -> Enti
                     ));
                 }
             }
-            // Labels only while arranging; during play the shape and the faint outline suffice.
+            // Names and key bindings only appear while arranging.
             if edit {
                 p.spawn((
                     part(Part::Name),

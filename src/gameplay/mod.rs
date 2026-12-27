@@ -47,6 +47,7 @@ pub(crate) struct RobotInstance {
     pub wear: Wear,
     /// Ground frame in the scene; spawning offsets the assembly bounds above it.
     pub placement: Option<Transform>,
+    pub start_heading_override: Option<f32>,
     /// The assembly's own frame in the scene, set by spawning.
     pub origin: Mat4,
     /// Yaw of the side that the camera follows, set by spawning.
@@ -76,6 +77,7 @@ impl RobotInstance {
             damage: damage::State::default(),
             wear: Wear::default(),
             placement: None,
+            start_heading_override: None,
             origin: Mat4::IDENTITY,
             front: 0.,
             group: Group::GROUP_2,
@@ -102,6 +104,23 @@ impl RobotInstance {
         self.devices.clear();
         self.zones.clear();
         self.automatic.clear();
+    }
+    /// Every spawned robot has bodies until it is taken out.
+    pub fn in_arena(&self) -> bool {
+        !self.bodies.is_empty()
+    }
+    /// Takes the robot out of a running match: its bodies, joints, visuals and loose pieces,
+    /// and the parts that act through them. The name, health and reserves stay for the HUD.
+    pub fn withdraw(&mut self, commands: &mut Commands) {
+        for e in self.damage.fragments.drain(..).chain(self.bodies.drain(..)) {
+            commands.entity(e).despawn();
+        }
+        self.damage.bodies.clear();
+        self.damage.shell = None;
+        self.devices.clear();
+        self.zones.clear();
+        self.active = false;
+        self.running = false;
     }
     /// What a component is told to do, by its driver and by SmartZones together.
     pub fn command(&self, component: usize) -> Command {
