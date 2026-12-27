@@ -117,6 +117,35 @@ mod tests {
     }
 
     #[test]
+    fn only_the_third_critical_hit_eliminates_a_robot_in_every_mode() {
+        for mode in Mode::ALL {
+            let ids = (1..=mode.minimum() as u32).collect::<Vec<_>>();
+            let mut app = parked_match(mode, &ids);
+            app.world_mut().resource_mut::<Session>().robots[1].running = true;
+            for (damage, out) in [
+                (4000., false),
+                (40., false),
+                (41., false),
+                (41., false),
+                (41., true),
+            ] {
+                app.world_mut().resource_mut::<Session>().robots[1]
+                    .damage
+                    .health
+                    .apply(0, damage, Vec3::ZERO);
+                app.update();
+                let session = app.world().resource::<Session>();
+                assert_eq!(session.eliminated[1], out, "{mode:?} after {damage} damage");
+                assert_eq!(session.robots[1].running, !out);
+                assert!(!session.counted_out[1]);
+                if !out {
+                    assert_eq!(session.phase, Phase::Playing);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn simultaneous_falls_still_draw() {
         let mut app = parked_match(Mode::TableTop, &[1, 2]);
         app.world_mut()
