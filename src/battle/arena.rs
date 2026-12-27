@@ -1111,6 +1111,7 @@ mod tests {
     }
     /// What a hazard did to a robot that stood still on its zone through two strikes.
     struct Struck {
+        peak: f32,
         damage: f32,
         speed: f32,
         rise: f32,
@@ -1191,7 +1192,9 @@ mod tests {
         for _ in 0..120 {
             app.update();
         }
-        app.world_mut().resource_mut::<Session>().phase = Phase::Playing;
+        let mut session = app.world_mut().resource_mut::<Session>();
+        session.phase = Phase::Playing;
+        session.robots[0].damage.strikes.clear();
         let damage = |app: &App| {
             let session = app.world().resource::<Session>();
             session.robots[0].damage.health.received
@@ -1205,6 +1208,7 @@ mod tests {
         };
         let (unhurt, rest) = (damage(&app), height(&app));
         let mut struck = Struck {
+            peak: 0.,
             damage: 0.,
             speed: 0.,
             rise: 0.,
@@ -1216,6 +1220,12 @@ mod tests {
             struck.rise = struck.rise.max(height(&app) - rest);
         }
         struck.damage = damage(&app) - unhurt;
+        struck.peak = app.world().resource::<Session>().robots[0]
+            .damage
+            .strikes
+            .iter()
+            .map(|s| s.hp)
+            .fold(0., f32::max);
         struck
     }
     #[test]
@@ -1226,16 +1236,22 @@ mod tests {
             for trap in traps {
                 for bot in ["AI/Team0/Bot0.bot", "AI/Team2/Bot2.bot"] {
                     let Struck {
+                        peak,
                         damage,
                         speed,
                         rise,
                     } = strike(bot, key, trap);
                     let result = format!(
-                        "{key} {trap} {bot}: {damage:.0} HP, {speed:.0} m/s, rose {rise:.1} m"
+                        "{key} {trap} {bot}: peak {peak:.2} HP, lost {damage:.0} HP, {speed:.0} m/s, rose {rise:.1} m"
                     );
                     println!("{result}");
                     let tosses = key == "octagon" && trap < 6;
-                    if damage <= 0. || speed > 40. || tosses && !(0.5..5.).contains(&rise) {
+                    let expect_damage = !tosses || peak >= 10.;
+                    if peak <= 0.
+                        || (damage > 0.) != expect_damage
+                        || speed > 40.
+                        || tosses && !(0.5..5.).contains(&rise)
+                    {
                         failures.push(result);
                     }
                 }

@@ -95,6 +95,12 @@ def run():
         effectiveness = re.findall(r"EFFECTIVENESS [^\n]+\n([0-9a-f]{8})", output)
         if effectiveness != ["3f800000", "3f600000", "3f400000", "3f200000", "3f000000"]:
             raise RuntimeError(f"native effectiveness differs from fixtures: {effectiveness}")
+        contacts = re.findall(r"CONTACT (\w+) (\w+) (\w+)", output)
+        if contacts != [
+            ("00000000", "00000001", "408ae5a5"), ("00000000", "00000001", "411fffff"),
+            ("00000001", "00000001", "41200000"), ("00000001", "00000001", "41200001"),
+        ]:
+            raise RuntimeError(f"native contact dispatch differs from fixtures: {contacts}")
         print(f"EXE SHA-256: {EXPECTED_SHA256}\n{output}")
 
 

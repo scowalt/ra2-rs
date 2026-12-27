@@ -506,7 +506,7 @@ pub(crate) fn contacts(
                 }
             }
         }
-        for hit in hits.into_values() {
+        for mut hit in hits.into_values() {
             let Hit {
                 component,
                 amount,
@@ -518,10 +518,15 @@ pub(crate) fn contacts(
             let received = garage.damage.health.received;
             // Native 45f2b0 changes the hit component's HP. A mount transmits
             // physical impulse, not an invented 50% damage tax to the chassis.
-            let source = source_ids.get(&credited).copied();
-            let event = garage
-                .damage
-                .hurt(component, amount, point, source, to_chassis);
+            let event = if amount >= 10. {
+                let source = source_ids.get(&credited).copied();
+                garage
+                    .damage
+                    .hurt(component, amount, point, source, to_chassis)
+            } else {
+                hit.mark = None;
+                None
+            };
             let destroyed = event.is_some_and(|e| e.destroyed);
             if destroyed && component > 0 {
                 broken.push(component);
