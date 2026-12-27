@@ -98,7 +98,9 @@ pub(super) fn refresh(
     mut version: Single<&mut Visibility, With<MenuVersion>>,
 ) {
     if nav.is_changed() {
-        **version = if matches!(nav.page, Page::Match | Page::Workshop) {
+        **version = if matches!(nav.page, Page::Match | Page::Workshop)
+            || (nav.page == Page::Settings && nav.back == Page::Workshop)
+        {
             Visibility::Hidden
         } else {
             Visibility::Inherited
