@@ -9,7 +9,7 @@ mod commentary;
 mod computer_takeover;
 mod cut_fades;
 mod enhanced_menus;
-mod first_part_selection;
+mod keep_selected_part;
 #[cfg(any(target_os = "ios", test))]
 mod keyboard_arrows;
 mod league_promotion;
@@ -119,11 +119,11 @@ const REGISTRY: &[Registered] = &[
     },
     Registered {
         item: PluginItem {
-            id: first_part_selection::ID,
-            name: "First-Part Selection",
-            description: "Select the first part when opening a category",
+            id: keep_selected_part::ID,
+            name: "Keep Selected Part",
+            description: "Keep the selected part when changing categories",
         },
-        add: first_part_selection::add,
+        add: keep_selected_part::add,
     },
     #[cfg(any(target_os = "ios", test))]
     Registered {

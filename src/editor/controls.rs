@@ -147,12 +147,7 @@ fn rotate_attach_by_drag(editor: &mut Editor, delta: f32) {
     }
 }
 
-pub(crate) fn select_component(
-    editor: &mut Editor,
-    catalog: &Catalog,
-    key: &str,
-    preserve_socket: bool,
-) {
+fn select_component(editor: &mut Editor, catalog: &Catalog, key: &str, preserve_socket: bool) {
     editor.catalog_selection = true;
     let family = catalog
         .styles_for(key)
@@ -992,9 +987,19 @@ fn activate(
         "snap checkbox" => editor.snap = !editor.snap,
         "power button" | "extenders button" | "mechanics button" | "mobility button"
         | "weapons button" | "extras button" => {
-            editor.category = name.trim_end_matches(" button").into();
-            if let Some(open) = editor.layout.on_category_open {
-                open(editor, catalog, ui);
+            let category = name.trim_end_matches(" button");
+            if editor.category == category {
+                return Ok(());
+            }
+            editor.category = category.into();
+            if !editor.layout.keep_selected_part {
+                ui.scroll.remove("components grid");
+                if let Some(first) = catalog
+                    .browse(&editor.category, editor.experimental)
+                    .first()
+                {
+                    select_component(editor, catalog, &first.key, false);
+                }
             }
         }
         "attach button" => {
@@ -2947,7 +2952,8 @@ pub(crate) mod slot_tests {
         }
         assert_eq!(bindings(&editor), saved);
     }
-    pub(crate) fn mechanics_catalog() -> Catalog {
+
+    fn mechanics_catalog() -> Catalog {
         use super::super::catalog::ComponentAsset;
         let asset = |(hidden, sort): (&str, &str)| ComponentAsset {
             key: format!("components/part{hidden}.txt"),
@@ -2965,6 +2971,67 @@ pub(crate) mod slot_tests {
                 .into(),
             ..Default::default()
         }
+    }
+
+    pub(crate) fn workshop_with_selected_part() -> App {
+        let mut app = workshop_with_panels();
+        app.insert_resource(mechanics_catalog());
+        let world = app.world_mut();
+        let mut editor = world.resource_mut::<Editor>();
+        editor.mode = Mode::Components;
+        editor.component = "board".into();
+        editor.selected = Some(1);
+        world
+            .resource_mut::<legacy_ui::State>()
+            .scroll
+            .insert("components grid".into(), 5);
+        app
+    }
+
+    pub(crate) fn component_click(app: &mut App, name: &str) {
+        let click = UiEvent::Activate {
+            name: name.into(),
+            owner: String::new(),
+            point: Vec2::ZERO,
+            double: false,
+        };
+        app.world_mut().resource_mut::<Events>().0.push(click);
+        app.update();
+    }
+
+    #[test]
+    fn changing_category_selects_the_first_visible_part() {
+        for (experimental, first) in [
+            (false, "components/part.txt"),
+            (true, "components/part2.txt"),
+        ] {
+            let mut app = workshop_with_selected_part();
+            app.world_mut().resource_mut::<Editor>().experimental = experimental;
+            component_click(&mut app, "mechanics button");
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(editor.category, "mechanics");
+            assert_eq!(editor.component, first);
+            assert!(editor.catalog_selection);
+            assert_eq!(editor.selected, None);
+            let ui = app.world().resource::<legacy_ui::State>();
+            assert!(ui.cells["components grid"][0].selected);
+            assert!(!ui.scroll.contains_key("components grid"));
+        }
+    }
+
+    #[test]
+    fn clicking_the_active_category_keeps_the_selected_part_and_scroll() {
+        let mut app = workshop_with_selected_part();
+        component_click(&mut app, "mechanics button");
+        component_click(&mut app, "component:components/part0.txt");
+        app.world_mut()
+            .resource_mut::<legacy_ui::State>()
+            .scroll
+            .insert("components grid".into(), 1);
+        component_click(&mut app, "mechanics button");
+        let ui = app.world().resource::<legacy_ui::State>();
+        assert!(ui.cells["components grid"][1].selected);
+        assert_eq!(ui.scroll["components grid"], 1);
     }
 
     #[test]

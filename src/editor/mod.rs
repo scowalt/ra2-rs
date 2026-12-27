@@ -59,7 +59,7 @@ pub enum Dialog {
 #[derive(Default)]
 pub(crate) struct WorkshopLayout {
     pub reserve_fourth_column: bool,
-    pub on_category_open: Option<fn(&mut Editor, &Catalog, &mut legacy_ui::State)>,
+    pub keep_selected_part: bool,
 }
 
 #[derive(Resource)]
