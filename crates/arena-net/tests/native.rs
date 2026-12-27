@@ -35,6 +35,42 @@ fn frame() -> Frame {
     }
 }
 #[test]
+fn native_frames_allow_signed_chassis_hp_and_up_to_three_critical_hits() {
+    let mut f = frame();
+    f.robots.push(Robot {
+        slot: 0,
+        hp: vec![-655., 400.],
+        critical_hits: 2,
+        internal: vec![0.; 2],
+        energy: 0.,
+        air: 0.,
+        motors: vec![],
+        commands: vec![],
+        detached: vec![],
+        numbers: vec![],
+        shell_revision: 0,
+        controls: Default::default(),
+        acknowledged: 0,
+        edges: vec![],
+    });
+    let mut decoded: Frame = decode(&encode(&f).unwrap()).unwrap();
+    decoded.validate().unwrap();
+    assert_eq!(decoded.robots[0].hp, [-655., 400.]);
+    assert_eq!(decoded.robots[0].critical_hits, 2);
+    decoded.robots[0].critical_hits = 3;
+    decoded.validate().unwrap();
+    decoded.robots[0].critical_hits = 4;
+    assert_eq!(decoded.validate(), Err(Error::Limit));
+    for (part, hp) in [(0, f32::NAN), (0, f32::NEG_INFINITY), (1, -1.)] {
+        let mut invalid = f.clone();
+        invalid.robots[0].hp[part] = hp;
+        assert_eq!(invalid.validate(), Err(Error::Limit));
+    }
+    f.robots[0].internal[0] = -1.;
+    assert_eq!(f.validate(), Err(Error::Limit));
+}
+
+#[test]
 fn native_state_codec_bounds_truncation_role_checks_and_non_finite_values() {
     let f = frame();
     f.validate().unwrap();

@@ -165,7 +165,11 @@ mod tests {
             let mut app = parked_match(Mode::TableTop, &[1, 2]);
             let mut session = app.world_mut().resource_mut::<Session>();
             if let Some(part) = destroyed {
-                session.robots[1].damage.health.parts[part].current = 0.;
+                let health = &mut session.robots[1].damage.health;
+                health.parts[part].current = 0.;
+                if part == 0 {
+                    health.critical_hits = arena_core::health::CRITICAL_HITS_TO_DESTROY;
+                }
             }
             let moving = session.robots[0].bodies[0];
             let seconds = if destroyed.is_some() { 0 } else { 15 };

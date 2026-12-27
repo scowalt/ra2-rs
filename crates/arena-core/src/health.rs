@@ -2,10 +2,12 @@
 //! belongs to a running simulation, never to a saved robot blueprint.
 use crate::{Vec3, robot::RobotDefinition};
 
+pub const CRITICAL_HITS_TO_DESTROY: u8 = 3;
+
 #[derive(Clone, Debug)]
 pub struct PartHealth {
     pub maximum: f32,
-    /// HP left after direct hits. A part is destroyed when it reaches zero.
+    /// HP left after direct hits. Only the chassis can go below zero.
     pub current: f32,
     /// HP lost to damage passed on by the chassis. It costs output, never the part:
     /// the original keeps a part mounted on the chassis working at zero HP, while
@@ -32,6 +34,7 @@ impl PartHealth {
     pub fn fraction(&self) -> f32 {
         ((self.current - self.internal) / self.maximum).clamp(0., 1.)
     }
+    /// For mounted parts. Use `Health::operational` for the chassis.
     pub fn alive(&self) -> bool {
         self.current > 0. && self.attached
     }
@@ -70,6 +73,8 @@ pub struct Health {
     pub numbers: Vec<DamageNumber>,
     /// HP taken by direct hits, without what the chassis passed on to internals.
     pub received: f32,
+    /// Hits over 40 HP taken this match while the chassis was already at or below zero.
+    pub critical_hits: u8,
 }
 impl Health {
     pub fn apply(&mut self, component: usize, amount: f32, position: Vec3) -> Option<DamageEvent> {
@@ -82,22 +87,30 @@ impl Health {
         position: Vec3,
         source: Option<u32>,
     ) -> Option<DamageEvent> {
-        let part = self.parts.get_mut(component)?;
+        let part = self.parts.get(component)?;
         if !part.damageable
-            || !part.alive()
+            || !self.operational(component)
             || !amount.is_finite()
             || amount <= 0.
             || !position.is_finite()
         {
             return None;
         }
-        let amount = amount.min(part.current);
-        part.current = (part.current - amount).max(0.);
+        let amount = if component == 0 {
+            // Native 0x44f370 checks the old HP before subtracting the full hit.
+            if part.current <= 0. && amount > 40. {
+                self.critical_hits += 1;
+            }
+            amount
+        } else {
+            amount.min(part.current)
+        };
+        self.parts[component].current -= amount;
         let event = DamageEvent {
             component,
             amount,
             position,
-            destroyed: part.current == 0.,
+            destroyed: !self.operational(component),
         };
         self.received += amount;
         // Native 0x417940: merge within 0.15 s and squared distance < 2.
@@ -132,16 +145,21 @@ impl Health {
         local: Vec3,
         internals: &[InternalPart],
     ) -> Option<DamageEvent> {
-        let exposed = 1. - self.parts.first()?.fraction();
+        if !local.is_finite() {
+            return None;
+        }
+        let chassis = self.parts.first()?;
+        let exposed = 1. - chassis.current / chassis.maximum;
         let event = self.apply_from(0, amount, position, source)?;
+        let passed_on = event.amount * exposed;
         for internal in internals {
-            let share = exposed * (1. - internal.position.distance(local));
+            let share = passed_on * (1. - internal.position.distance(local));
             if share > 0.
                 && let Some(part) = self.parts.get_mut(internal.component)
                 && part.damageable
                 && part.alive()
             {
-                part.internal = (part.internal + event.amount * share).min(part.maximum);
+                part.internal = (part.internal + share).min(part.maximum);
             }
         }
         Some(event)
@@ -192,7 +210,13 @@ impl Health {
             .collect()
     }
     pub fn operational(&self, component: usize) -> bool {
-        self.parts.get(component).is_some_and(PartHealth::alive)
+        if component == 0 {
+            // Native 0x4df120 disables the robot on the third critical hit.
+            self.critical_hits < CRITICAL_HITS_TO_DESTROY
+                && self.parts.first().is_some_and(|p| p.attached)
+        } else {
+            self.parts.get(component).is_some_and(PartHealth::alive)
+        }
     }
 }
 
@@ -269,18 +293,18 @@ mod tests {
         assert_eq!(weapon_recoil_fraction(false, true, false, 0., 8.), 1.);
     }
     #[test]
-    fn hp_is_absolute_capped_and_non_damageable_parts_ignore_impacts() {
-        let mut h = Health {
-            parts: vec![PartHealth::new(400., true), PartHealth::new(100., false)],
-            ..Default::default()
-        };
-        assert_eq!(h.apply(0, 25., Vec3::ZERO).unwrap().amount, 25.);
-        assert_eq!(h.parts[0].current, 375.);
-        assert!(h.apply(1, 200., Vec3::ZERO).is_none());
-        assert!(h.apply(0, f32::NAN, Vec3::ZERO).is_none());
-        assert_eq!(h.apply(0, 1000., Vec3::ZERO).unwrap().amount, 375.);
-        assert!(h.apply(0, 1000., Vec3::ZERO).is_none());
+    fn mounted_parts_cap_direct_damage_and_ignore_hits_when_protected() {
+        let mut h = robot_with(0., &[400., 100.]);
+        h.parts[2].damageable = false;
+        assert_eq!(h.apply(1, 25., Vec3::ZERO).unwrap().amount, 25.);
+        assert_eq!(h.parts[1].current, 375.);
+        assert!(h.apply(2, 200., Vec3::ZERO).is_none());
+        assert!(h.apply(1, f32::NAN, Vec3::ZERO).is_none());
+        let event = h.apply(1, 1000., Vec3::ZERO).unwrap();
+        assert_eq!((event.amount, event.destroyed), (375., true));
+        assert!(h.apply(1, 1000., Vec3::ZERO).is_none());
         assert_eq!(h.received, 400.);
+        assert_eq!(h.critical_hits, 0);
     }
     #[test]
     fn damage_numbers_use_native_time_and_squared_distance_rules() {
@@ -332,6 +356,74 @@ mod tests {
             component,
             position: Vec3::X * distance,
         }
+    }
+    #[test]
+    fn chassis_survives_zero_until_the_third_critical_hit() {
+        let mut h = robot_with(100., &[]);
+        for (hit, hp, destroyed) in [
+            (100., 0., false),
+            (40., -40., false),
+            (4000., -4040., false),
+            (12., -4052., false),
+            (41., -4093., false),
+            (40., -4133., false),
+            (41., -4174., true),
+        ] {
+            let event = h.apply(0, hit, Vec3::ZERO).unwrap();
+            assert_eq!((event.destroyed, h.operational(0)), (destroyed, !destroyed));
+            assert_eq!((event.amount, h.parts[0].current), (hit, hp));
+        }
+        assert!(h.apply(0, 41., Vec3::ZERO).is_none());
+        assert_eq!(h.received, 4274.);
+        assert_eq!(h.numbers[0].amount, 4274.);
+    }
+    #[test]
+    fn critical_hits_require_depleted_hp_and_strictly_more_than_forty_damage() {
+        for (before, hit, critical_hits) in [
+            (0.001, 4000., 0),
+            (0., 40_f32.next_down(), 0),
+            (0., 40., 0),
+            (0., 40_f32.next_up(), 1),
+            (-2000., 4000., 1),
+        ] {
+            let mut h = robot_with(before, &[]);
+            let event = h.apply_from(0, hit, Vec3::ZERO, Some(1)).unwrap();
+            assert_eq!(h.critical_hits, critical_hits, "hp {before}, hit {hit}");
+            assert_eq!(event.amount, hit);
+            assert_eq!(h.parts[0].current, before - hit);
+            assert!(h.operational(0));
+        }
+    }
+    #[test]
+    fn rejected_hits_neither_score_nor_count_as_critical() {
+        let mut h = robot_with(0., &[]);
+        for hit in [f32::NAN, f32::INFINITY, 0., -1.] {
+            assert!(h.apply(0, hit, Vec3::ZERO).is_none());
+        }
+        assert!(h.apply(0, 41., Vec3::NAN).is_none());
+        assert!(
+            h.apply_to_chassis(41., Vec3::ZERO, None, Vec3::NAN, &[])
+                .is_none()
+        );
+        h.parts[0].damageable = false;
+        assert!(h.operational(0));
+        assert!(h.apply(0, 41., Vec3::ZERO).is_none());
+        h.parts[0].damageable = true;
+        h.parts[0].attached = false;
+        assert!(!h.operational(0));
+        assert!(h.apply(0, 41., Vec3::ZERO).is_none());
+        assert_eq!((h.critical_hits, h.received), (0, 0.));
+        assert!(!Health::default().operational(0));
+    }
+    #[test]
+    fn internals_take_the_full_hit_scaled_by_signed_pre_hit_chassis_hp() {
+        let mut h = robot_with(250., &[400.]);
+        let internals = [part_at(1, 0.5)];
+        h.apply_to_chassis(500., Vec3::ZERO, None, Vec3::ZERO, &internals);
+        assert_eq!(h.parts[1].internal, 187.5);
+        h.apply_to_chassis(100., Vec3::ZERO, None, Vec3::ZERO, &internals);
+        assert_eq!(h.parts[1].internal, 250.);
+        assert_eq!((h.critical_hits, h.received), (1, 600.));
     }
     #[test]
     fn chassis_damage_reaches_internals_as_in_the_original_executable() {

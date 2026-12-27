@@ -37,6 +37,26 @@ Handlers called through `0x44f370` add no score and no damage number for interna
 
 The tests in `arena-core::health` assert the same rows.
 
+## What destroys a robot
+
+The chassis can have negative HP. At `0x44f3e6`–`0x44f40c`, the original checks whether the
+chassis **already had 0 HP or less** and the incoming hit does **more than 40 HP** of damage.
+Only then does it call `0x4df120` to count a critical hit. It subtracts the full damage afterward
+(`0x44f493`). The hit that strips the last armor never counts. Smaller hits do not reset the count.
+Negative HP also raises the share passed on to internals above 100% before distance falloff.
+
+`0x4df120` increments the robot's counter at `+0xbc`. The first two critical hits call `0x417d30`.
+The third calls `0x417cc0`, which disables the robot and reports reason 1 at `0x417d1a`.
+The results table at `0x487938` maps that reason to `DESTROYED`. The stock control board is
+`damageable = false` in `Components.cfz` (`Components\controlboard.txt`): the message about a
+broken board does not mean the board itself ran out of HP. `0x4dd2c8` resets the counter.
+The match and test arena meters (`0x476bbf`, `0x43e5b6`) show green for zero critical hits,
+yellow for one and red for two or more.
+
+A single swing can land several hits. In a Battle Royal on Bridge of Doom in version 1.20,
+Shunt's first swing left Iceberg at −656 chassis HP with no critical hits. The second scored two
+critical hits and the third destroyed Iceberg. Its control board still had all 400 HP.
+
 ## What the port does
 
 `Health::apply_to_chassis` applies the rule to every chassis hit, from contacts and arena hazards.
@@ -58,8 +78,9 @@ they share what is left. The original also limits motors on intact supplies.
 
 **Motors.** Spin motors lose force as well as speed, as they did in the port before.
 
-The control board is `damageable = false` in the stock parts, so chassis hits cannot switch a robot off.
-
-Multiplayer snapshots carry `internal`, because the client predicts its own motors.
+`Health::apply_from` counts individual hits before merging damage numbers. Multiplayer snapshots
+carry signed chassis HP, the critical-hit count and `internal` so the client predicts its own motors
+from the host's state. Between event matches, a depleted chassis needs a full repair, but the next
+match starts with no critical hits.
 
 The port does not draw the smoke of half-worn motors.

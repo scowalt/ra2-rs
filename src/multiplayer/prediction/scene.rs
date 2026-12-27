@@ -6,7 +6,6 @@ use crate::{
 };
 use arena_core::{
     device::DeviceState,
-    health::Health,
     mechanism::{ActuatorState, Rig},
 };
 #[cfg(test)]
@@ -326,11 +325,7 @@ impl Scene {
             .collect();
         robot.damage.bodies = source.parts.clone();
         robot.damage.supplies = source.supplies.clone();
-        robot.damage.health = Health {
-            parts: source.health.clone(),
-            numbers: vec![],
-            received: 0.,
-        };
+        robot.damage.health.parts = source.health.clone();
         // Main-world render entities have no identity in this collision-only world.
         for parts in &mut robot.damage.bodies {
             parts.visuals.clear();
@@ -448,6 +443,7 @@ impl Scene {
                     fire: c[2] > 0.,
                 })
                 .collect();
+            garage.damage.health.critical_hits = r.critical_hits;
             for ((p, hp), internal) in garage
                 .damage
                 .health
@@ -550,6 +546,7 @@ impl Scene {
         Robot {
             slot: self.source.slot as u8,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            critical_hits: r.damage.health.critical_hits,
             internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().unwrap().electrical.remaining,
             air: r.rig.as_ref().unwrap().pneumatic.remaining,

@@ -73,6 +73,11 @@ pub(crate) fn image(w: &mut Widget, name: &str, path: &str) {
 pub(crate) fn visible(w: &mut Widget, name: &str, value: bool) {
     patch(w, name, "Visible", if value { "true" } else { "false" });
 }
+pub(crate) fn critical_hit_meter(w: &mut Widget, hits: u8) {
+    visible(w, "green dot", hits == 0);
+    visible(w, "yellow dot", hits == 1);
+    visible(w, "red dot", hits >= 2);
+}
 pub(crate) fn remove(w: &mut Widget, name: &str) {
     w.children.retain(|child| {
         !std::iter::successors(Some(child), |w| w.wrapped.as_deref()).any(|w| w.name() == name)

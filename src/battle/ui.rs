@@ -315,6 +315,7 @@ pub(crate) fn bind(
                 robot.document.as_ref().map_or("", |r| r.name.as_str()),
             );
             text(&mut card, "points", &format!("{:.0}", s.score[i]));
+            critical_hit_meter(&mut card, robot.damage.health.critical_hits);
             for (key, fraction, width) in [
                 (
                     "battery bar",
@@ -368,10 +369,10 @@ pub(crate) fn bind(
         && let Some(mut results) = widget(&assets, "common/matchresults.gib")
     {
         for i in 0..4 {
-            if !s.robots.iter().any(|r| r.id as usize == i + 1) {
+            let Some(robot) = s.robot(i) else {
                 visible(&mut results, &format!("result slot {}", i + 1), false);
                 continue;
-            }
+            };
             if let Some(mut cell) = widget(&assets, "common/result_cell.gib") {
                 if let Some(entry) = s.selected[i].and_then(|n| s.library.get(n)) {
                     text(&mut cell, "bot name", &entry.robot.name);
@@ -385,17 +386,15 @@ pub(crate) fn bind(
                 }
                 text(&mut cell, "points", &format!("{:.0}", s.score[i]));
                 visible(&mut cell, "winner text", s.winners[i]);
-                let dead = s
-                    .robots
-                    .iter()
-                    .find(|r| r.id as usize == i + 1)
-                    .and_then(|r| {
-                        r.bodies
-                            .first()
-                            .and_then(|e| poses.get(*e).ok())
-                            .map(|p| defeated(r, p.translation))
-                    })
-                    .unwrap_or(true);
+                let dead = robot
+                    .bodies
+                    .first()
+                    .and_then(|e| poses.get(*e).ok())
+                    .is_none_or(|p| defeated(robot, p.translation));
+                if robot.damage.health.critical_hits == arena_core::health::CRITICAL_HITS_TO_DESTROY
+                {
+                    text(&mut cell, "immobilized text", "DESTROYED");
+                }
                 visible(
                     &mut cell,
                     "immobilized text",
@@ -450,9 +449,7 @@ mod tests {
         assert_eq!(crate::team_hq::event::flow::EVENT_MINUTES, 3);
     }
 
-    #[test]
-    #[ignore = "requires the original interface (RA2_GAME_DIR)"]
-    fn the_card_of_a_robot_taken_out_of_a_network_match_goes_dark() {
+    fn network_match_ui() -> App {
         let assets = LegacyAssets::load(&crate::test_assets::game_dir()).unwrap();
         let mut app = App::new();
         let mut staying = RobotInstance::new(1, Entity::PLACEHOLDER, default());
@@ -478,6 +475,43 @@ mod tests {
         .init_resource::<crate::multiplayer::Multiplayer>()
         .init_resource::<Time<bevy::time::Real>>()
         .add_systems(Update, bind);
+        app
+    }
+
+    #[test]
+    #[ignore = "requires the original interface (RA2_GAME_DIR)"]
+    fn critical_hits_change_the_meter_and_the_final_result() {
+        let mut app = network_match_ui();
+        for (hits, dot) in [(0, "green"), (1, "yellow"), (2, "red"), (3, "red")] {
+            let mut session = app.world_mut().resource_mut::<Session>();
+            session.robots[0].damage.health.critical_hits = hits;
+            session.revision += 1;
+            app.update();
+            let frame = legacy_ui::layout::compose(
+                app.world().resource::<LegacyAssets>(),
+                app.world().resource::<State>(),
+                800,
+                600,
+            );
+            for color in ["green", "yellow", "red"] {
+                assert_eq!(
+                    frame.regions.contains_key(&format!("status0/{color} dot")),
+                    color == dot
+                );
+            }
+        }
+        app.world_mut().resource_mut::<Navigation>().page = Page::Results;
+        app.update();
+        let cell = &app.world().resource::<State>().slots["result slot 1"];
+        let label = cell.find("result0/immobilized text").unwrap();
+        assert!(label.flag("Visible"));
+        assert_eq!(label.children[0].value("_Text"), "DESTROYED");
+    }
+
+    #[test]
+    #[ignore = "requires the original interface (RA2_GAME_DIR)"]
+    fn the_card_of_a_robot_taken_out_of_a_network_match_goes_dark() {
+        let mut app = network_match_ui();
         app.update();
         let tint = |slot, part| {
             let card = &app.world().resource::<State>().slots[&status_card(slot)];

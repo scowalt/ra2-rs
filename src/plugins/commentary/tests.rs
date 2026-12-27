@@ -68,6 +68,12 @@ fn play(app: &mut App, seconds: f32) -> Vec<String> {
     }
     lines
 }
+fn knock_out(app: &mut App, slot: usize) {
+    let mut s = session(app);
+    let health = &mut s.robots[slot].damage.health;
+    health.parts[0].current = 0.;
+    health.critical_hits = arena_core::health::CRITICAL_HITS_TO_DESTROY;
+}
 fn said(lines: &[String], moment: Moment) -> bool {
     matches!(lines, [line] if moment.lines().contains(&line.as_str()))
 }
@@ -128,7 +134,7 @@ fn the_last_half_minute_is_called_once() {
 fn a_robot_that_drops_out_is_called_and_the_battle_goes_on() {
     let mut app = arena(3, Mode::BattleRoyal);
     play(&mut app, 10.);
-    session(&mut app).robots[2].damage.health.parts[0].current = 0.;
+    knock_out(&mut app, 2);
     assert!(said(&play(&mut app, 5.), Moment::KnockedOut));
     assert_eq!(session(&mut app).phase, Phase::Playing);
 }
@@ -137,7 +143,7 @@ fn a_robot_that_drops_out_is_called_and_the_battle_goes_on() {
 fn a_match_ending_knockout_is_called_after_the_closing_announcement() {
     let mut app = arena(2, Mode::Deathmatch);
     play(&mut app, 10.);
-    session(&mut app).robots[1].damage.health.parts[0].current = 0.;
+    knock_out(&mut app, 1);
     let lines = play(&mut app, 5.);
     assert_eq!(session(&mut app).phase, Phase::Finished(Some(0)));
     assert!(lines[0].starts_with("End_"), "{lines:?}");
@@ -203,7 +209,7 @@ fn without_the_plugin_the_announcer_is_silent_until_the_end() {
     let mut pose = app.world_mut().get_mut::<Transform>(loser).unwrap();
     pose.rotation = Quat::from_rotation_z(std::f32::consts::PI);
     assert!(play(&mut app, 10.).is_empty());
-    session(&mut app).robots[1].damage.health.parts[0].current = 0.;
+    knock_out(&mut app, 1);
     let lines = play(&mut app, 5.);
     assert!(
         lines.len() == 1 && lines[0].starts_with("End_"),

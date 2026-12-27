@@ -228,6 +228,7 @@ pub(super) fn capture(
         robots.push(Robot {
             slot: slot as u8,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            critical_hits: r.damage.health.critical_hits,
             internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().map_or(0., |r| r.electrical.remaining),
             air: r.rig.as_ref().map_or(0., |r| r.pneumatic.remaining),
@@ -372,9 +373,7 @@ pub(crate) fn controls(
     let eliminated = s.eliminated;
     for r in &mut s.robots {
         let slot = r.id as usize - 1;
-        r.running = playing
-            && !eliminated[slot]
-            && r.damage.health.parts.first().is_some_and(|p| p.alive());
+        r.running = playing && !eliminated[slot] && r.damage.health.operational(0);
         let Some(doc) = &r.document else {
             continue;
         };
@@ -527,6 +526,7 @@ pub(super) fn apply(
                     );
                 }
             }
+            robot.damage.health.critical_hits = state.critical_hits;
             for ((p, hp), internal) in robot
                 .damage
                 .health
