@@ -8,14 +8,32 @@ play, look and sound like the game from 2003 until the player chooses otherwise.
 - Before you change what the game does, find out what the original does there. Run it, or read its
   executable, scripts and layout files. Do not take it from a PR, a comment or memory.
 - Name that evidence in the PR: what you watched, or the file and address you read.
-- For changes that can be compared with the original, show **before, after, and the original game**
-  together in the PR demo. Use the same robot, setup and inputs. Sync recordings when timing matters.
-  For a static result, a labeled screenshot is fine. If a comparison isn't possible, say why.
+- Show **Before, After and Original game** side by side in every [PR demo](#pr-demos).
 - A new feature the original never had is a plugin in `src/plugins/`, off by default. The table
   below lists what stays in the core all the same. The core never names the plugin layer, and a test
   enforces that. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - What earlier work found out about the original is in `docs/NATIVE_*_AUDIT.md` and
   `docs/COMPETITION_EVENTS.md`. Correct them when you find out more.
+
+## PR demos
+
+Record the same action in the base build, the proposed build and the 2003 game. Match the robots,
+setup and inputs. Trim the clips to align the action, then run this with FFmpeg (drawtext and libx264):
+
+```sh
+python3 tools/ci/demo.py make before.mp4 after.mp4 original.mp4 demo.mp4
+python3 tools/ci/demo.py check demo.mp4
+```
+
+`make` starts all three clips together and stops at the shortest. Keep the result under 10 MB and
+at most 60 seconds. Attach it to the PR description with `gh pr edit NUMBER --attach demo.mp4`.
+Run `python3 tools/ci/check_demo.py NUMBER` to check what GitHub plays.
+
+| Rule | What enforces it |
+| --- | --- |
+| Every demo video shows three labeled recordings together. | [Gameplay demo](.github/workflows/demo.yml) samples each embedded video for the standard titles, motion and differences between views, including after PR edits. |
+| Show the game itself in all three views. Plots, meters and meshes can supplement it, never replace it. | Before giving a PASS, the verifier watches the comparison and checks the builds, setup, inputs and timing. Note any differences in the PR. |
+| For a static result, show a labeled three-way screenshot. If comparison is impossible, say why. | For changes in `src/`, `crates/`, `assets/` or `config/` without video, CI looks for image alt text starting `Static comparison: ` or a plain paragraph starting `No comparison: ` followed by the reason. The verifier checks that it applies. |
 
 ## Where a change goes
 
