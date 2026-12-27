@@ -138,8 +138,8 @@ fn game(robot: &RobotDefinition) -> Game {
             .chain()
             .after(PhysicsSet::Writeback)
             .after(crate::gameplay::damage::contacts),
-    );
-    battle::ai_tests::add_computers(&mut app);
+    )
+    .add_plugins(battle::ai::ComputerPlayers);
     Game {
         app,
         commands,

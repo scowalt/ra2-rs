@@ -75,7 +75,7 @@ fn bench(binding_args: &str) -> Bench {
             ai_scripts: scripts,
             ..default()
         })
-        .add_systems(Update, ai::update);
+        .add_systems(Update, (ai::plan, ai::act).chain());
     Bench { app, body }
 }
 
