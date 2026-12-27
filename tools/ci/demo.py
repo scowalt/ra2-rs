@@ -124,7 +124,7 @@ def check_video(data: bytes):
     frames = ffmpeg('-max_alloc', str(32 * 1024 * 1024), '-max_pixels', str(1920 * 1080),
                     '-threads', '1', '-protocol_whitelist', 'pipe', '-f', 'mov',
                     '-codec_whitelist', 'h264', '-i', 'pipe:0', '-map', '0:v:0', '-vf',
-                    f'fps={SAMPLES_PER_SECOND},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area',
+                    f'fps={SAMPLES_PER_SECOND}:eof_action=pass,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area',
                     '-frames:v', str(limit + 1), *raw, data=data)
     if len(frames) < 2 * FRAME_SIZE:
         raise ValueError('Provide a longer video showing motion in all three recordings.')

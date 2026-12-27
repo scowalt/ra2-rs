@@ -96,6 +96,16 @@ class DemoTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     demo.check(broken)
 
+    def test_sixty_seconds_passes_but_one_more_frame_fails(self):
+        exact = self.root / 'sixty.mp4'
+        over = self.root / 'one-more-frame.mp4'
+        for path, frames in [(exact, 1800), (over, 1801)]:
+            video(path, '-i', self.demo, '-vf', 'scale=768:220,tpad=stop_mode=clone:stop=-1',
+                  '-preset', 'ultrafast', '-frames:v', str(frames))
+        demo.check(exact)
+        with self.assertRaisesRegex(ValueError, '60 seconds'):
+            demo.check(over)
+
     def test_malformed_video(self):
         bad = self.root / 'garbage.mp4'
         bad.write_bytes(b'not a video')
