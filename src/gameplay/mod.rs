@@ -47,6 +47,7 @@ pub(crate) struct RobotInstance {
     pub wear: Wear,
     /// Ground frame in the scene; spawning offsets the assembly bounds above it.
     pub placement: Option<Transform>,
+    pub start_heading_override: Option<f32>,
     /// The assembly's own frame in the scene, set by spawning.
     pub origin: Mat4,
     /// Yaw of the side that the camera follows, set by spawning.
@@ -76,6 +77,7 @@ impl RobotInstance {
             damage: damage::State::default(),
             wear: Wear::default(),
             placement: None,
+            start_heading_override: None,
             origin: Mat4::IDENTITY,
             front: 0.,
             group: Group::GROUP_2,

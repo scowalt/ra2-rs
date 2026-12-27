@@ -21,7 +21,7 @@ use crate::{
     gameplay::{RobotBody, RobotInstance},
     legacy_ui,
 };
-pub(crate) use ai::computer_drives;
+pub(crate) use ai::{computer_drives, starts_as_computer};
 pub(crate) use announcer::{Announcer, Scene};
 use arena_core::match_rules::Mode;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};
@@ -484,6 +484,7 @@ pub(crate) fn lifecycle(
     config: Res<crate::config::Config>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Option<Res<crate::gamepad::Pads>>,
+    net: Option<Res<crate::multiplayer::Multiplayer>>,
     mut cameras: Query<(&mut Camera, &mut Transform), With<MatchCamera>>,
     poses: Query<&Transform, (With<RobotBody>, Without<MatchCamera>)>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -538,6 +539,7 @@ pub(crate) fn lifecycle(
             s.environment = loaded.entities;
             s.hazards_runtime = loaded.traps;
             s.arena_state = loaded.state;
+            let network = net.as_deref().filter(|_| s.network);
             for (i, entry) in entries {
                 let mut robot = RobotInstance::new(i as u32 + 1, s.context, config.garage.clone());
                 robot.layer = LAYER;
@@ -549,6 +551,11 @@ pub(crate) fn lifecycle(
                     i
                 };
                 robot.placement = Some(loaded.starts[start]);
+                // The original AI supplies its nose before the start rotation (415a6e,
+                // 401150, 415b62). Turn the chassis so that side faces down the slot.
+                if starts_as_computer(network, i) {
+                    robot.start_heading_override = Some(-ai::combat_nose(&entry.robot, &catalog));
+                }
                 if i == 0 {
                     robot.wear = std::mem::take(&mut wear);
                 }
