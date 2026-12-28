@@ -453,10 +453,11 @@ pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), S
         .into_iter()
         .nth(index)
         .ok_or("Missing installed model")?;
+    let own_mount = super::placement::installed_mount(&model.model, &part);
     let position = if parent == 0 {
         part.mounting.position
     } else {
-        super::placement::selected_socket(&model.model, part.own_mount)
+        super::placement::selected_socket(&model.model, own_mount)
             .map_or(pose.transform_point3(Vec3::ZERO), |socket| {
                 (pose * socket.transform).transform_point3(Vec3::ZERO)
             })
@@ -469,7 +470,7 @@ pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), S
     editor.pointer_hold = false;
     editor.pointer_last = None;
     editor.pointer_shift = Vec2::ZERO;
-    editor.selected_socket = part.own_mount;
+    editor.selected_socket = own_mount;
     editor.attach_angle = std::f32::consts::PI - part.mounting.twist;
     editor.attach_offset = part.mounting.offset;
     editor.attach_rotation_remainder = 0.;

@@ -176,12 +176,13 @@ fn subject<'a>(
         let asset = catalog
             .components
             .get(&ra2_formats::components::normalize(&part.definition))?;
+        let model = view.models.get(&installed.model)?;
         (
             asset.key.as_str(),
             installed.model.as_str(),
-            view.models.get(&installed.model)?,
+            model,
             installed.transform,
-            part.own_mount,
+            placement::installed_mount(model, part),
             Some(index),
         )
     } else if editor.catalog_selection {

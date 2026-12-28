@@ -45,6 +45,13 @@ pub fn socket_id(socket: &Attachment) -> Option<u32> {
     socket.properties.get("id")?.parse().ok()
 }
 
+/// The mount that holds an installed part. A robot file may name one the part does not have.
+pub fn installed_mount(model: &Model, part: &arena_core::robot::RobotComponent) -> u32 {
+    ra2_formats::assembly::attachment(model, part.own_mount)
+        .and_then(socket_id)
+        .unwrap_or(part.own_mount)
+}
+
 pub fn mountable_socket(socket: &Attachment) -> bool {
     let Some(kind) = socket.properties.get("attach") else {
         return false;
@@ -854,6 +861,12 @@ mod tests {
         assert_eq!(default_socket(&model), 1);
         assert_eq!(socket_id(selected_socket(&model, 2).unwrap()), Some(2));
         assert!(selected_socket(&model, 99).is_none());
+        // A part already on a robot hangs from its first mount instead.
+        let mut part = Editor::default().document.robot.components.remove(0);
+        for (named, held) in [(2, 2), (99, 3)] {
+            part.own_mount = named;
+            assert_eq!(installed_mount(&model, &part), held);
+        }
         model.attachments = vec![mount(2, "Base_F")];
         assert_eq!(socket_id(selected_socket(&model, 1).unwrap()), Some(2));
     }
