@@ -137,14 +137,14 @@ fn all_original_robots_build_articulated_rigs() {
                 }
             }
             let parent = c.parent.unwrap();
-            let expected = frozen.assembly.parts[parent].transform
+            let parent_socket = frozen.assembly.parts[parent].transform
                 * if parent == 0 {
                     arena_core::Mat4::IDENTITY
                 } else {
                     socket(&frozen.models[parent].model, c.parent_mount)
                         * arena_core::Mat4::from_rotation_x(std::f32::consts::PI)
-                }
-                * c.mounting.matrix();
+                };
+            let expected = c.mounting.on_socket(parent_socket);
             let actual =
                 frozen.assembly.parts[i].transform * socket(&frozen.models[i].model, c.own_mount);
             assert!(

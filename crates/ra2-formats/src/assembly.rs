@@ -55,6 +55,14 @@ pub fn assemble(
     robot: &RobotDefinition,
     models: &[ResolvedComponent],
 ) -> Result<RobotAssembly, String> {
+    assemble_with_mounts(robot, models, |i| robot.components[i].mounting)
+}
+
+pub(crate) fn assemble_with_mounts(
+    robot: &RobotDefinition,
+    models: &[ResolvedComponent],
+    mount: impl Fn(usize) -> MountPlacement,
+) -> Result<RobotAssembly, String> {
     if models.len() != robot.components.len() {
         return Err("Component/model count mismatch".into());
     }
@@ -65,6 +73,7 @@ pub fn assemble(
         index: usize,
         robot: &RobotDefinition,
         models: &[ResolvedComponent],
+        mount: &impl Fn(usize) -> MountPlacement,
         states: &mut [u8],
         transforms: &mut [Mat4],
         depth: usize,
@@ -89,14 +98,14 @@ pub fn assemble(
             if parent >= models.len() {
                 return Err("Parent outside component list".into());
             }
-            let base = solve(parent, robot, models, states, transforms, depth + 1)?;
+            let base = solve(parent, robot, models, mount, states, transforms, depth + 1)?;
             let parent_mount = if parent == 0 {
                 Mat4::IDENTITY
             } else {
                 socket(&models[parent].model, c.parent_mount)?
                     * Mat4::from_rotation_x(std::f32::consts::PI)
             };
-            c.mounting.on_socket(base * parent_mount)
+            mount(index).on_socket(base * parent_mount)
                 * socket(&models[index].model, c.own_mount)?.inverse()
         };
         if !transform.is_finite() {
@@ -113,7 +122,7 @@ pub fn assemble(
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut total = 0.0;
     for (i, model) in models.iter().enumerate() {
-        let transform = solve(i, robot, models, &mut states, &mut transforms, 0)
+        let transform = solve(i, robot, models, &mount, &mut states, &mut transforms, 0)
             .map_err(|e| format!("{} component {i}: {e}", robot.name))?;
         let mass = if i == 0 {
             model
