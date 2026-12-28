@@ -1736,6 +1736,16 @@ fn a_fast_pivot_does_not_throw_the_robot_onto_its_side() {
 }
 
 #[test]
+#[ignore = "requires community 101 and its locking track motors in RA2_GAME_DIR"]
+fn locked_tracks_start_flat_and_drive_a_pivot_without_rolling_over() {
+    let peak = check_stick_turns("Robot Designs/101 - Rob.bot", 240, |tilt, turn| {
+        assert!(tilt < 5., "tracks started tilted {tilt:.2} degrees");
+        assert!(turn > 720., "tracks turned {turn:.2} degrees");
+    });
+    assert!(peak < 10., "tracks tilted {peak:.2} degrees");
+}
+
+#[test]
 #[ignore = "requires community Widow's Revenge and its parts in RA2_GAME_DIR"]
 fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
     check_stick_turns("Robot Designs/Widow's Revenge.bot", 150, |tilt, turn| {
