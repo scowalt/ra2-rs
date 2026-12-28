@@ -289,6 +289,11 @@ pub fn prepare_model(
                     } else {
                         AlphaMode::Opaque
                     },
+                    // The original sorts blended surfaces by triangle and lets them hide what is
+                    // behind. Bevy sorts whole meshes by their centers, so a clear part inside a
+                    // robot could be painted over the pane that covers it (Spam's lid). A pane
+                    // comes after clear parts up to this much nearer.
+                    depth_bias: if glass { 0.5 } else { 0. },
                     ..default()
                 }),
             );
