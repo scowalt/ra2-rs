@@ -117,9 +117,12 @@ fn alpha_levels(image: Option<&Image>) -> [usize; 256] {
 /// Whether a texture has a pane of glass: about one half-clear level over a quarter of it.
 /// The soft edges of a grille's holes spread thinly over all levels instead. The stock
 /// chain-link fence has 4% at its commonest level, Terrorhurtz's armour 49%.
+///
+/// A pane more than 70% solid, such as Spam's lid, stays solid. Bevy sorts whole blended meshes
+/// by their centers, so the clear parts right under that lid would be painted over it.
 fn glazed(levels: &[usize; 256]) -> bool {
     let all: usize = levels.iter().sum();
-    levels[16..240]
+    levels[16..180]
         .windows(16)
         .any(|near| near.iter().sum::<usize>() * 4 >= all.max(1))
 }
@@ -289,11 +292,6 @@ pub fn prepare_model(
                     } else {
                         AlphaMode::Opaque
                     },
-                    // The original sorts blended surfaces by triangle and lets them hide what is
-                    // behind. Bevy sorts whole meshes by their centers, so a clear part inside a
-                    // robot could be painted over the pane that covers it (Spam's lid). A pane
-                    // comes after clear parts up to this much nearer.
-                    depth_bias: if glass { 0.5 } else { 0. },
                     ..default()
                 }),
             );

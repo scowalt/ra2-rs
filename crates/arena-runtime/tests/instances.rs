@@ -269,18 +269,18 @@ fn a_half_clear_texture_is_blended_and_soft_edged_holes_are_not() {
         )
         .unwrap();
         let material = materials.iter().next().unwrap().1;
-        let covers = material.depth_bias > 0.;
-        (material.alpha_mode, material.base_color.alpha(), covers)
+        (material.alpha_mode, material.base_color.alpha())
     };
     let armour = &[255, 158, 160, 255];
-    // Drawn after the clear parts it covers.
-    let glass = (AlphaMode::Blend, 1., true);
+    let glass = (AlphaMode::Blend, 1.);
     assert_eq!(mode(&perforated_material(), armour), glass);
     // The original never reads the opacity map, so another file there makes no difference.
     assert_eq!(mode(&separate, armour), glass);
     let fence = &[0, 0, 0, 40, 90, 140, 190, 255];
-    let cut = (AlphaMode::Mask(0.5), 1., false);
+    let cut = (AlphaMode::Mask(0.5), 1.);
     assert_eq!(mode(&perforated_material(), fence), cut);
+    let nearly_solid_lid = &[189, 189, 189, 0];
+    assert_eq!(mode(&perforated_material(), nearly_solid_lid), cut);
 }
 
 #[test]
