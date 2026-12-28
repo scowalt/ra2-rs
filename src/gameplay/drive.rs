@@ -220,6 +220,15 @@ pub(crate) fn motors_for(
             (if spec.electricity > 0.0 { e } else { 1.0 }) * (if spec.air > 0.0 { a } else { 1.0 })
         };
         let data = joint.data.as_mut();
+        if spec.kind == ActuatorKind::Servo && spec.limits.is_none() {
+            if activity > 0. || supply <= 0. {
+                data.raw.limit_axes.remove(axis.into());
+            } else if data.limits(axis).is_none()
+                && let Some(angle) = measured[*i]
+            {
+                data.set_limits(axis, [angle, angle]);
+            }
+        }
         if spec.kind == ActuatorKind::Spin {
             data.set_motor_model(
                 axis,

@@ -273,6 +273,40 @@ pub(crate) fn press_native_keys(app: &mut App, robot: &RobotDefinition, keys: &[
     apply_key_levels(app, robot, |code| f32::from(keys.contains(&code)));
 }
 
+#[test]
+#[ignore = "requires original Little Metal Friend and garage assets (RA2_GAME_DIR)"]
+fn little_metal_friend_holds_its_arms_between_hooks() {
+    let (mut app, robot) = native_garage("AI/Team6/Bot2.bot");
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let chassis = garage.bodies[0];
+    let rig = garage.rig.as_ref().unwrap();
+    let arms = [8, 12].map(|hammer| garage.bodies[rig.component_bodies[hammer]]);
+    let poses = |app: &App| {
+        let rotation = |body| app.world().get::<Transform>(body).unwrap().rotation;
+        arms.map(|arm| rotation(chassis).inverse() * rotation(arm))
+    };
+    let mut swing = |keys: &[i32], steps| {
+        let start = poses(&app);
+        press_native_keys(&mut app, &robot, keys);
+        let mut peak = [0_f32; 2];
+        for _ in 0..steps {
+            app.update();
+            for (i, pose) in poses(&app).into_iter().enumerate() {
+                peak[i] = peak[i].max(start[i].angle_between(pose));
+            }
+        }
+        println!("keys {keys:?}: peak arm swing {peak:?} rad");
+        peak
+    };
+    let turn_left = [30];
+    let both_hooks = [16, 18];
+    swing(&[], 120);
+    assert!(swing(&turn_left, 120).into_iter().all(|a| a < 0.05));
+    assert!(swing(&both_hooks, 40).into_iter().all(|a| a > 0.3));
+    assert!(swing(&[], 120).into_iter().all(|a| a < 0.05));
+}
+
 fn apply_key_levels(app: &mut App, robot: &RobotDefinition, level: impl Fn(i32) -> f32) {
     let samples: Vec<_> = robot
         .controllers
