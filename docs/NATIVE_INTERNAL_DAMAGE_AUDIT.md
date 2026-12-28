@@ -17,7 +17,7 @@ same file and SHA-256 as in `NATIVE_IMPACT_AUDIT.md`.
 | `0x45fa90` | Effectiveness: `0.5 + 0.5 x HP / maximum HP`. A part at zero HP keeps half its output. |
 | `0x446810`, `0x4f5800`, `0x4ed3c0` | Burst, spin and servo motors run at speed x effectiveness. Burst motors scale their torque too. |
 | `0x4b40a0`, `0x4b40c0` | A battery supplies its rated output x effectiveness, but drains by its rated output. Air tanks do the same (`0x4b4450`). |
-| `0x48e0d0`, `0x4f6dd0`, `0x48e0b0` | At half HP a motor turns on its smoke emitter, which `0x48dc50` builds from `Arenas\particles\smoke.tga`. An earlier audit read this as switching the motor off. By the RTTI of the classes that use these two handlers, the motors are `BurstMotor`, `SpinMotor`, `ServoMotor` and `Steering`. The chassis (`0x44f370`) and every other class (`0x45f2b0`) start no smoke. |
+| `0x48e0d0`, `0x4f6dd0`, `0x48e0b0` | At half HP a motor turns on its smoke emitter, which `0x48dc50` builds from `Arenas\particles\smoke.tga`. An earlier audit read this as switching the motor off. By the RTTI of the classes that use these two handlers, the motors are `BurstMotor`, `SpinMotor`, `ServoMotor` and `Steering`. The chassis (`0x44f370`) and every other class (`0x45f2b0`, which `Cannon` reaches through `0x503c00`) start no smoke at half HP. |
 
 Handlers called through `0x44f370` add no score and no damage number for internals.
 

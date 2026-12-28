@@ -303,7 +303,7 @@ impl Particles {
             let age = 1. - p.life / p.duration;
             let size = p.size * (1. + 2.2 * age);
             // The original fades linearly, but blends in display space. In linear light the
-            // same dark smoke needs this curve to look as dense.
+            // same dark smoke looks paler, and this curve makes up for part of that.
             let alpha = 1. - age.powf(2.2);
             let (x, y) = turned(p.angle);
             blended.push(
