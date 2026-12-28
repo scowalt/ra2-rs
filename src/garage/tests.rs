@@ -1690,6 +1690,56 @@ fn forward_heading_rotates_whole_garage_robot_and_preserves_wiring() {
 }
 
 #[test]
+#[ignore = "requires community robots and their parts in RA2_GAME_DIR"]
+fn only_direct_wheel_mounts_register_for_traction() {
+    for (path, driven, stacked, passive) in [
+        (
+            "Robot Designs/Chaos 2.bot",
+            &[21, 24][..],
+            &[22, 25][..],
+            None,
+        ),
+        ("Robot Designs/Splinter.bot", &[46, 48], &[47, 49], None),
+        (
+            "Robot Designs/Infernal Contraption.bot",
+            &[66, 70],
+            &[78, 79],
+            None,
+        ),
+        ("Robot Designs/Invertabrat.bot", &[14, 16], &[], Some(18)),
+        ("AI/Team0/Bot2.bot", &[3, 4, 8, 9], &[], None), // Sentinel has two wheels on one steering unit.
+    ] {
+        let (mut app, _) = native_garage(path);
+        app.update();
+        let world = app.world();
+        let garage = world.resource::<Garage>();
+        let mut treads: Vec<_> = garage
+            .bodies
+            .iter()
+            .flat_map(|&e| &world.get::<tyres::Tyres>(e).unwrap().0)
+            .map(|t| t.component)
+            .collect();
+        treads.sort_unstable();
+        assert_eq!(treads, driven, "{path}");
+        let mut registered: Vec<_> = garage
+            .damage
+            .bodies
+            .iter()
+            .flat_map(|parts| parts.wheels.iter().map(|&(i, _)| i))
+            .collect();
+        registered.sort_unstable();
+        treads.extend(passive);
+        assert_eq!(registered, treads, "{path}");
+        for &wheel in stacked {
+            let body = garage.rig.as_ref().unwrap().component_bodies[wheel];
+            let parts = &garage.damage.bodies[body];
+            assert!(parts.solids.iter().any(|s| s.component == wheel));
+            assert!(parts.masses.iter().any(|&(i, m)| i == wheel && m > 0.));
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires native Scout and practice arena"]
 fn reversed_wheels_drive_the_robot_backwards_on_the_same_command() {
     let drive = |reversed: bool| {

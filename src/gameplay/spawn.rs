@@ -127,8 +127,15 @@ pub(crate) fn robot(
         for (i, asset) in models.iter().enumerate().filter(|(_, a)| !a.hidden) {
             if robot.components[i].class == "Wheel" && rig.objects[i].contains(&body_index) {
                 wheel_contact = true;
-                if let Some((_, center, rotation, shape)) =
-                    arena_runtime::robot::wheel_collider(&asset.model)
+                // Native 0x4dbf40 checks the immediate mount. Stacked wheels share
+                // the spinning body but do not add another drive contact.
+                if let Some(parent) = robot.components[i].parent
+                    && matches!(
+                        robot.components[parent].class.as_str(),
+                        "SpinMotor" | "Steering" | "AxleMount"
+                    )
+                    && let Some((_, center, rotation, shape)) =
+                        arena_runtime::robot::wheel_collider(&asset.model)
                     && let Some(cylinder) = shape.raw.as_round_cylinder()
                 {
                     parts
@@ -137,11 +144,11 @@ pub(crate) fn robot(
                     // Passive/caster wheels keep Rapier friction. In particular,
                     // a caster may share the chassis body: disabling its whole
                     // compound material would also remove hull-floor friction.
-                    if rig
-                        .joints
-                        .iter()
-                        .any(|j| j.child == body_index && j.kind == ActuatorKind::Spin)
-                    {
+                    if rig.joints.iter().any(|j| {
+                        j.component == parent
+                            && j.child == body_index
+                            && j.kind == ActuatorKind::Spin
+                    }) {
                         let ground_reach = asset
                             .model
                             .object(definitions[i].value("contact"))
