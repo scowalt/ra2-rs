@@ -4,9 +4,6 @@ mod drag;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Component)]
-pub(crate) struct FixedSceneryProxy;
-
 /// A short loss of support must not switch a rolling wheel back to motor RPM.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RollingGrace(Option<(Vec3, f32)>);

@@ -1,15 +1,7 @@
 use super::*;
 
-pub(crate) type Scenery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static Friction,
-        &'static RigidBody,
-        Has<FixedSceneryProxy>,
-    ),
-    Without<drive::Motor>,
->;
+pub(crate) type Scenery<'w, 's> =
+    Query<'w, 's, (&'static Friction, &'static RigidBody), Without<drive::Motor>>;
 
 // The original resolves scenery contacts before hinges (52ac1d, 523c51).
 // A resting spinner can lose its own momentum to the floor, not the whole
@@ -33,11 +25,10 @@ pub(super) fn coasting_friction<'a>(
         } else {
             pair.collider1()
         };
-        let Some((material, kind, fixed_proxy)) = other.and_then(|e| scenery.get(e).ok()) else {
+        let Some((material, kind)) = other.and_then(|e| scenery.get(e).ok()) else {
             return full;
         };
-        let stationary = *kind == RigidBody::Fixed || fixed_proxy;
-        if !stationary
+        if *kind != RigidBody::Fixed
             || material.combine_rule != CoefficientCombineRule::Average
             || floor.is_some_and(|f| f != material.coefficient)
         {

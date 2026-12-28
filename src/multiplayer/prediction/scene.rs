@@ -20,7 +20,6 @@ struct Body {
     source: Entity,
     transform: Transform,
     kind: RigidBody,
-    fixed_scenery: bool,
     collider: Option<Collider>,
     mass: Option<ColliderMassProperties>,
     friction: Option<Friction>,
@@ -137,12 +136,11 @@ impl Blueprint {
                 id,
                 source: e,
                 transform,
-                kind: if local {
+                kind: if local || *kind == RigidBody::Fixed {
                     *kind
                 } else {
                     RigidBody::KinematicPositionBased
                 },
-                fixed_scenery: !local && *kind == RigidBody::Fixed,
                 collider: entity.get::<Collider>().cloned(),
                 mass: entity.get::<ColliderMassProperties>().copied(),
                 friction: entity.get::<Friction>().copied(),
@@ -297,9 +295,6 @@ impl Scene {
             component!(gravity);
             component!(axes);
             component!(tyres);
-            if b.fixed_scenery {
-                e.insert(gameplay::tyres::FixedSceneryProxy);
-            }
             if b.sensor {
                 e.insert(Sensor);
             }
