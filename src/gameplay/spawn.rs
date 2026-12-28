@@ -543,14 +543,21 @@ pub(crate) fn robot(
         };
         let parent_delta = rest[j.parent] * rig.bodies[j.parent].frame.inverse();
         let posed_axis = parent_delta.transform_vector3(axis).normalize();
-        // Only wheels within the original 0.1 m floor contact range can
-        // share support with the hull. Stop travel when the hull bottoms.
         let parts = &garage.damage.bodies[j.child];
+        let rate = tyres::PASS_HZ as f32;
         let support = (j.kind == ActuatorKind::Spin && !parts.wheels.is_empty())
             .then(|| hull_bottom - bottom(parts, rest[j.child]))
-            .filter(|gap| *gap > 0. && *gap < 0.1)
-            .and_then(|gap| posed_axis.cross(Vec3::Y).try_normalize().map(|z| (gap, z)));
-        let world_basis = if let Some((_, z)) = support {
+            .filter(|gap| *gap != 0. && gap.abs() < 0.1)
+            .and_then(|gap| {
+                let z = posed_axis.cross(Vec3::Y).try_normalize()?;
+                let inverse_mass = |i: usize| rig.bodies[i].mass.max(0.01).recip();
+                let mass = (inverse_mass(j.parent) + inverse_mass(j.child)).recip();
+                // A recessed tread can only share the load if its own weight
+                // can close the gap against the axle spring (sag = mg/k).
+                let sag = 9.81 / (rate * rate) * rig.bodies[j.child].mass / mass;
+                (gap >= -sag).then_some((gap, z, mass, sag))
+            });
+        let world_basis = if let Some((_, z, ..)) = support {
             Quat::from_mat3(&Mat3::from_cols(posed_axis, z.cross(posed_axis), z))
         } else {
             Quat::from_rotation_arc(Vec3::X, posed_axis)
@@ -577,18 +584,16 @@ pub(crate) fn robot(
         .contacts_enabled(false)
         .softness(JOINT_SOFTNESS)
         .build();
-        if let Some((gap, _)) = support {
+        if let Some((gap, _, mass, sag)) = support {
             // The original floor pass moves the wheel before the hinge sets
             // its return velocity to -gap/dt (535a50). Rapier solves both at
             // once. Both bodies move, so use their reduced mass to turn the
             // requested change in relative speed into a force along the load axis.
-            let inverse_mass = |i: usize| rig.bodies[i].mass.max(0.01).recip();
-            let mass = (inverse_mass(j.parent) + inverse_mass(j.child)).recip();
-            let rate = tyres::PASS_HZ as f32;
+            let rest = if gap < 0. { -sag } else { 0. };
             joint.raw.locked_axes.remove(JointAxesMask::LIN_Y);
             joint.set_motor_model(JointAxis::LinY, MotorModel::ForceBased);
-            joint.set_motor_position(JointAxis::LinY, 0., mass * rate * rate, mass * rate);
-            joint.set_limits(JointAxis::LinY, [0., gap]);
+            joint.set_motor_position(JointAxis::LinY, rest, mass * rate * rate, mass * rate);
+            joint.set_limits(JointAxis::LinY, [gap.min(0.), gap.max(0.)]);
         }
         let motor_axis = if linear {
             JointAxis::LinX

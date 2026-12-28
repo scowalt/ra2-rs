@@ -1726,7 +1726,10 @@ fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) {
 fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
     check_stick_turns("Robot Designs/Widow's Revenge.bot", 150, |tilt, turn| {
         assert!(tilt > 5., "expected the tilted start");
-        assert!(turn > 5., "stuck or turned the wrong way: {turn:.2} degrees");
+        assert!(
+            turn > 5.,
+            "stuck or turned the wrong way: {turn:.2} degrees"
+        );
     });
 }
 
