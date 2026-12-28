@@ -29,6 +29,7 @@ pub struct Material {
     pub name: String,
     pub color: [f32; 3],
     pub alpha: f32,
+    /// Stored in the file, but the original ignores it. See [`Object::double_sided`].
     pub two_sided: bool,
     pub texture: Option<Texture>,
     pub opacity_texture: Option<Texture>,

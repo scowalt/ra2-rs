@@ -254,14 +254,6 @@ pub fn prepare_model(
                     } else {
                         AlphaMode::Opaque
                     },
-                    // Bevy's `double_sided` turns normals round by winding. The original lights
-                    // both sides by the normals in the file, which can point against it.
-                    double_sided: false,
-                    cull_mode: if material.two_sided {
-                        None
-                    } else {
-                        Some(bevy::render::render_resource::Face::Back)
-                    },
                     ..default()
                 }),
             );
@@ -322,7 +314,10 @@ pub fn prepare_model(
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
             let key = (object.material, sub);
             let mut handle = &handles[&key];
-            if object.double_sided && !mat.two_sided {
+            // Only the mesh's own flag counts: the original ignores the material's. Bevy's
+            // `double_sided` stays off, because it turns normals round by winding and the
+            // original lights both sides by the normals in the file.
+            if object.double_sided {
                 handle = unculled.entry(key).or_insert_with(|| {
                     let mut material = materials.get(handle).unwrap().clone();
                     material.cull_mode = None;
