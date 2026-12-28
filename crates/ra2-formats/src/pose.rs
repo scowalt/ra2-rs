@@ -469,6 +469,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_implausible_mesh_bounds_fall_back_to_drawn_triangles() {
+        use arena_core::editor::{Workshop, chassis};
+
+        let mut robot = Workshop::new().robot;
+        robot.chassis.bottom = chassis::rectangle(600., 700.);
+        robot.chassis.top = robot.chassis.bottom.clone();
+        chassis::rebuild(&mut robot.chassis).unwrap();
+        let model = robot.chassis.model.as_ref().unwrap();
+        let expected = model.bounds().unwrap();
+        let bounds = |extra: Vec3, referenced: bool| {
+            let mut model = model.clone();
+            let mesh = &mut model.objects[0];
+            if referenced {
+                mesh.faces[0].vertices[0] = mesh.vertices.len();
+            }
+            mesh.vertices.push(extra);
+            let part = ResolvedComponent {
+                key: "chassis".into(),
+                model: Arc::new(model),
+                hidden: false,
+            };
+            freeze(&robot, &[part], &[ComponentDefinition::parse("")])
+                .map(|frozen| frozen.assembly.bounds)
+        };
+        let outlier = Vec3::Y * 1.12e36;
+        assert_eq!(bounds(outlier, false).unwrap(), expected);
+        assert!(bounds(outlier, true).unwrap_err().contains("Implausible"));
+        assert_eq!(bounds(-Vec3::Y, false).unwrap().0.y, -1.);
+    }
+
     fn model_with_master(frame: Mat4) -> Model {
         let mut model = Model::default();
         model.bodies.push(Body {

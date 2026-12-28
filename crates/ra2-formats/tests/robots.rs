@@ -258,6 +258,89 @@ fn socket_rotation_matches_original_executable_measurement() {
 }
 
 #[test]
+fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
+    use arena_core::{Quat, robot::MountPlacement};
+    use std::f32::consts::FRAC_PI_2;
+    // The original adds a part's saved XYZ in robot space (4de9c0-4dea94), so a turned socket
+    // must not turn it. Expected points are worked out by hand from the sockets below.
+    let socket = |id: &str, rotation, x| Attachment {
+        name: id.into(),
+        transform: Mat4::from_rotation_translation(rotation, Vec3::X * x),
+        properties: BTreeMap::from([("id".into(), id.into())]),
+    };
+    let mut robot = bot::decode(&fixture(12, 4)).unwrap();
+    let chassis = robot.chassis.model.clone().unwrap();
+    let mut part = chassis.clone();
+    part.attachments = vec![
+        socket("1", Quat::IDENTITY, 0.3),
+        socket("2", Quat::from_rotation_x(FRAC_PI_2), 1.0),
+    ];
+    let models: Vec<_> = [chassis, part.clone(), part.clone(), part]
+        .into_iter()
+        .map(|model| ResolvedComponent {
+            key: "part".into(),
+            model: Arc::new(model),
+            hidden: false,
+        })
+        .collect();
+    // Where each part's own socket ends up on the robot.
+    let mut check = |mountings: [MountPlacement; 3], expected: [Vec3; 3]| {
+        for (i, mounting) in mountings.into_iter().enumerate() {
+            let component = &mut robot.components[i + 1];
+            component.parent = Some(i);
+            component.parent_mount = 2;
+            component.mounting = mounting;
+        }
+        let assembly = assembly::assemble(&robot, &models).unwrap();
+        for (part, expected) in assembly.parts[1..].iter().zip(expected) {
+            let actual = part.transform.transform_point3(Vec3::X * 0.3);
+            assert!(
+                actual.abs_diff_eq(expected, 0.00001),
+                "component {}: {actual}, expected {expected}",
+                part.component
+            );
+        }
+    };
+    let turned = MountPlacement {
+        rotation: Quat::from_rotation_y(FRAC_PI_2),
+        ..Default::default()
+    };
+    // The turned parent's socket is at (0, 0, -0.7) and faces up, so the axial offset lifts.
+    let child = MountPlacement {
+        twist: FRAC_PI_2,
+        offset: 0.1,
+        ..Default::default()
+    };
+    check(
+        [turned, child, Default::default()],
+        [
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.1, -0.7),
+            Vec3::new(-0.7, 0.1, -0.7),
+        ],
+    );
+    // Lowering the child carries its own child down with it, which then moves sideways.
+    check(
+        [
+            turned,
+            MountPlacement {
+                position: Vec3::Y * -0.55,
+                ..child
+            },
+            MountPlacement {
+                position: Vec3::X * 0.2,
+                ..Default::default()
+            },
+        ],
+        [
+            Vec3::ZERO,
+            Vec3::new(0.0, -0.45, -0.7),
+            Vec3::new(-0.5, -0.45, -0.7),
+        ],
+    );
+}
+
+#[test]
 fn cfz_roundtrip_bounds_and_case_insensitive_keys() {
     fn block(data: &[u8]) -> Vec<u8> {
         let mut encoder =
