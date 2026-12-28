@@ -1746,6 +1746,15 @@ fn locked_tracks_start_flat_and_drive_a_pivot_without_rolling_over() {
 }
 
 #[test]
+#[ignore = "requires community Infernal Contraption and its parts in RA2_GAME_DIR"]
+fn offset_components_stay_balanced_during_a_fast_pivot() {
+    let peak = check_stick_turns("Robot Designs/Infernal Contraption.bot", 240, |_, turn| {
+        assert!(turn > 720., "turned {turn:.2} degrees");
+    });
+    assert!(peak < 15., "tilted {peak:.2} degrees");
+}
+
+#[test]
 #[ignore = "requires community Widow's Revenge and its parts in RA2_GAME_DIR"]
 fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
     check_stick_turns("Robot Designs/Widow's Revenge.bot", 150, |tilt, turn| {

@@ -221,9 +221,17 @@ impl WiringAnalysis {
         let tank = slots.iter().any(|&slot| {
             fixed.iter().any(|w| push(w, slot) > 0.0) && fixed.iter().any(|w| push(w, slot) < 0.0)
         });
+        // A tank pivot drives the pair equally in opposite directions, even
+        // when the chassis origin is closer to one axle than the other.
+        let midpoint = match fixed.as_slice() {
+            [a, b] if tank => (a.side + b.side) * 0.5,
+            _ => 0.0,
+        };
         for w in &mut wheels {
             if steered(w) || !steering.is_empty() && !tank {
                 w.side = 0.0;
+            } else {
+                w.side -= midpoint;
             }
         }
         // Wheels that steer behind the fixed axle swing the tail, not the nose.
@@ -1235,6 +1243,23 @@ pub(super) mod tests {
         rig.joints
             .extend([joint(6, 3, Vec3::Y, ActuatorKind::Steering), hub]);
         (r, rig)
+    }
+
+    #[test]
+    fn an_offset_drive_pair_pivots_without_pressing_forward_or_reverse() {
+        let (mut robot, mut rig) = car(false, true);
+        rig.joints.retain(|j| j.component != 6);
+        robot.bindings.retain(|b| b.component != 6);
+        rig.bodies[0].frame.w_axis.x = -0.4;
+        let mut ai = AiControls::new(WiringAnalysis::new(&robot, &rig));
+        for turn in [-1., 1.] {
+            let samples = ai.samples(Intent {
+                turn,
+                ..Default::default()
+            });
+            assert_eq!(samples[0], [0., 0.]);
+            assert_eq!(samples[1], [turn.max(0.), (-turn).max(0.)]);
+        }
     }
 
     #[test]
