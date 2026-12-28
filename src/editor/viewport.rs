@@ -39,8 +39,6 @@ pub struct View {
     pub target: Handle<Image>,
     pub preview_target: Handle<Image>,
     pub assembly: Option<RobotAssembly>,
-    /// Why the robot cannot be shown, while it can't.
-    error: Option<String>,
     pub wiring: super::wiring::Overlay,
     heading: super::heading::Indicator,
     pub(super) action_preview: Option<super::preview::Preview>,
@@ -260,7 +258,6 @@ pub fn setup(
         preview_model: None,
         end_preview: None,
         prepared: BTreeMap::new(),
-        error: None,
         root: None,
         preview_root: None,
         revision: u64::MAX,
@@ -530,18 +527,7 @@ pub fn update(
                     .insert("start_angle".into(), (start + stroke).to_string());
             }
             let frozen = catalog.freeze(&display_robot);
-            let error = frozen.as_ref().err().cloned();
-            if error != view.error {
-                if let Some(error) = &error {
-                    warn!("Workshop cannot show {}: {error}", display_robot.name);
-                    if editor.dialog.is_none() {
-                        editor.dialog = Some(super::Dialog::Message(format!(
-                            "Cannot show this robot. {error}"
-                        )));
-                    }
-                }
-                view.error = error;
-            }
+            editor.report_view(frozen.as_ref().err());
             if let Ok(frozen) = frozen {
                 let assembly = frozen.assembly;
                 view.models = frozen

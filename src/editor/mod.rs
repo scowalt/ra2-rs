@@ -105,6 +105,8 @@ pub struct Editor {
     pub selected_control_slot: Option<[i32; 2]>,
     pub source: Option<std::path::PathBuf>,
     pub status: String,
+    /// Why the open robot cannot be shown, once the player has been told.
+    pub(crate) view_error: Option<String>,
     pub ui_revision: u64,
     pub exit_after_save: bool,
     pub controller_kind: u32,
@@ -219,6 +221,7 @@ impl Default for Editor {
             selected_control_slot: None,
             source: None,
             status: String::new(),
+            view_error: None,
             ui_revision: 0,
             exit_after_save: false,
             controller_kind: 1,
@@ -253,6 +256,19 @@ impl Default for Editor {
     }
 }
 impl Editor {
+    /// Tell the player once per opened robot and reason why the view stays empty.
+    fn report_view(&mut self, error: Option<&String>) {
+        if error == self.view_error.as_ref() {
+            return;
+        }
+        self.view_error = error.cloned();
+        let Some(error) = error else { return };
+        warn!("Workshop cannot show {}: {error}", self.document.robot.name);
+        if self.dialog.is_none() {
+            self.dialog = Some(Dialog::Message(format!("Cannot show this robot. {error}")));
+        }
+    }
+
     pub fn moving_contains(&self, index: usize) -> bool {
         self.moving
             .is_some_and(|root| self.subtree_contains(root, index))

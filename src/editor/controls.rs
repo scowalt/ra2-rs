@@ -379,6 +379,7 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
         editor.selected_control_slot = None;
     }
     editor.catalog_selection = false;
+    editor.view_error = None;
     editor.source = Some(path.into());
     editor.auto_position_focus = false;
     editor.selected = None;
@@ -3070,6 +3071,28 @@ pub(crate) mod slot_tests {
             ["sounds/announcers/misc_sinisterlaugh2.wav"]
         );
     }
+    #[test]
+    fn each_opened_robot_says_why_it_cannot_be_shown() {
+        let mut editor = Editor {
+            outline: chassis::rectangle(600., 600.),
+            ..Default::default()
+        };
+        rebuild(&mut editor).unwrap();
+        let path = std::env::temp_dir().join(format!("ra2-broken-{}.bot", std::process::id()));
+        save(&mut editor, &path).unwrap();
+        let error = "TWM3R4 cannot be read".to_string();
+        // Two robots, or the same one twice, can fail for the same reason.
+        for _ in 0..2 {
+            load(&mut editor, &path).unwrap();
+            editor.report_view(Some(&error));
+            assert!(matches!(editor.dialog.take(), Some(Dialog::Message(m)) if m.contains(&error)));
+            // The view is built again after every edit.
+            editor.report_view(Some(&error));
+            assert!(editor.dialog.is_none());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn exporting_and_importing_designs_keep_team_slot_save_state() {
         let root =
