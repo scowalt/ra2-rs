@@ -504,10 +504,11 @@ fn a_wall_and_a_broken_part_stop_the_flame() {
     assert_eq!(burn(&mut app), 0., "the wall must stop the flame");
     app.world_mut().despawn(wall);
     assert!(burn(&mut app) > 0.);
-    app.world_mut().resource_mut::<Session>().robots[0]
-        .damage
-        .pending
-        .push((flame, 10000., Vec3::ZERO, None));
+    let mut session = app.world_mut().resource_mut::<Session>();
+    let damage = &mut session.robots[0].damage;
+    // Only a flamethrower that another part carries can break off.
+    damage.health.parts[flame].fixed = false;
+    damage.pending.push((flame, 10000., Vec3::ZERO, None));
     run(&mut app, 2);
     assert_eq!(burn(&mut app), 0., "a detached flamethrower still burns");
     assert_eq!(robot(&app, 0).devices[0].state.output, 0.);

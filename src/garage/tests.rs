@@ -1160,15 +1160,20 @@ fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
 
 #[test]
 #[ignore = "requires native articulated C.R.U.S.H. assembly"]
-fn garage_broken_motor_drops_its_whole_branch_and_preserves_other_joints() {
+fn garage_broken_arm_drops_its_whole_branch_and_preserves_other_joints() {
     let (mut app, robot) = native_garage("Teams/Team0/Bot0.bot");
     for _ in 0..240 {
         app.update();
     }
+    // The hammer's arm, on the output of the motor that is fixed to the chassis.
+    let motor = robot
+        .components
+        .iter()
+        .position(|c| c.class == "BurstMotor");
     let root = robot
         .components
         .iter()
-        .position(|c| c.class == "BurstMotor")
+        .position(|c| c.parent == motor)
         .unwrap();
     let children: Vec<_> = robot
         .components
@@ -1241,7 +1246,7 @@ fn garage_broken_motor_drops_its_whole_branch_and_preserves_other_joints() {
         );
     }
     println!(
-        "Broken Burst {root}: one rigid fragment, {} intact children; unrelated joints preserved",
+        "Broken arm {root}: one rigid fragment, {} intact children; unrelated joints preserved",
         children.len()
     );
 }
