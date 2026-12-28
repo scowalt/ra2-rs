@@ -17,6 +17,14 @@ const MODES: [(&str, Mode); 5] = [
     ("tabletop checkbox", Mode::TableTop),
     ("kingofhill checkbox", Mode::KingOfHill),
 ];
+const MATCH_TIMES: [u32; 9] = [0, 1, 2, 3, 4, 5, 10, 15, 20];
+fn time_label(minutes: u32) -> String {
+    if minutes == 0 {
+        "No limit".into()
+    } else {
+        minutes.to_string()
+    }
+}
 fn open(s: &mut Session, slot: usize) {
     s.picker = Some(slot);
     s.picker_bot = s.selected[slot];
@@ -38,11 +46,7 @@ fn set_value(s: &mut Session, state: &mut State, name: &str, value: &str) {
             state.scroll.remove("robots grid");
         }
     } else if name == "time dropdown"
-        && let Some(minutes) = value
-            .split_whitespace()
-            .next()
-            .and_then(|v| v.parse::<u32>().ok())
-        && [1, 2, 3, 4, 5, 10, 15, 20].contains(&minutes)
+        && let Some(minutes) = MATCH_TIMES.into_iter().find(|&n| time_label(n) == value)
     {
         s.minutes = minutes;
     }
@@ -234,14 +238,11 @@ pub(crate) fn bind(
         }
         state.choices.insert(
             "time dropdown".into(),
-            [1, 2, 3, 4, 5, 10, 15, 20]
-                .iter()
-                .map(|n| format!("{n} minutes"))
-                .collect(),
+            MATCH_TIMES.into_iter().map(time_label).collect(),
         );
         state
             .values
-            .insert("time dropdown".into(), format!("{} minutes", s.minutes));
+            .insert("time dropdown".into(), time_label(s.minutes));
         state.cells.insert(
             "arena listbox".into(),
             s.arenas
@@ -344,5 +345,36 @@ pub(crate) fn bind(
         }
         visible(&mut dialog, "ok button", true);
         state.dialogs.push(Arc::new(dialog));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_time_offers_the_original_list_and_accepts_no_limit() {
+        let mut app = App::new();
+        app.insert_resource(Navigation {
+            page: Page::Exhibition,
+            back: Page::Main,
+        })
+        .init_resource::<Session>()
+        .init_resource::<LegacyAssets>()
+        .init_resource::<State>()
+        .add_systems(Update, bind);
+        app.update();
+        let state = app.world().resource::<State>();
+        assert_eq!(
+            state.choices["time dropdown"],
+            ["No limit", "1", "2", "3", "4", "5", "10", "15", "20"]
+        );
+        assert_eq!(state.values["time dropdown"], "3");
+        let mut session = Session::default();
+        let mut state = State::default();
+        for (choice, minutes) in [("No limit", 0), ("20", 20), ("7", 20)] {
+            set_value(&mut session, &mut state, "time dropdown", choice);
+            assert_eq!(session.minutes, minutes);
+        }
     }
 }

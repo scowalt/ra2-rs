@@ -263,7 +263,7 @@ pub(crate) fn bind(
     );
     state.visibility.insert(
         "time group".into(),
-        matches!(s.phase, Phase::Playing | Phase::Finished(_)),
+        s.minutes != 0 && matches!(s.phase, Phase::Playing | Phase::Finished(_)),
     );
     state.values.insert(
         "count number".into(),
@@ -525,6 +525,59 @@ mod tests {
             assert_eq!(tint(1, part), "0.3 0.3 0.3 1", "{part}");
         }
         assert_eq!(tint(1, "armor bar"), "1 1 1 1");
+    }
+
+    #[test]
+    fn no_limit_hides_the_clock_and_only_elimination_ends_the_duel() {
+        use arena_core::health::PartHealth;
+        let mut app = App::new();
+        let mut session = Session {
+            minutes: 0,
+            remaining: 0.,
+            phase: Phase::Playing,
+            ..default()
+        };
+        session.arena_state.ringout_y = -10.;
+        let mut document = arena_core::editor::Workshop::new().robot;
+        let mut board = document.components[0].clone();
+        board.class = "ControlBoard".into();
+        document.components.push(board);
+        for id in 1..=2 {
+            let mut robot = RobotInstance::new(id, Entity::PLACEHOLDER, default());
+            robot.document = Some(document.clone());
+            robot.damage.health.parts = vec![PartHealth::new(100., true); 2];
+            robot.bodies.push(
+                app.world_mut()
+                    .spawn((RobotBody, Transform::default()))
+                    .id(),
+            );
+            session.robots.push(robot);
+        }
+        app.insert_resource(session)
+            .insert_resource(Navigation {
+                page: Page::Match,
+                back: Page::Main,
+            })
+            .init_resource::<LegacyAssets>()
+            .init_resource::<State>()
+            .init_resource::<crate::settings::EngineSettings>()
+            .init_resource::<crate::multiplayer::Multiplayer>()
+            .init_resource::<Time<bevy::time::Real>>()
+            .add_systems(Update, (crate::battle::step, bind).chain());
+        app.update();
+        for damage in [100., 41., 41., 41.] {
+            assert_eq!(app.world().resource::<Session>().phase, Phase::Playing);
+            assert!(!app.world().resource::<State>().visibility["time group"]);
+            app.world_mut().resource_mut::<Session>().robots[1]
+                .damage
+                .health
+                .apply(0, damage, Vec3::ZERO);
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Session>().phase,
+            Phase::Finished(Some(0))
+        );
     }
 
     #[test]

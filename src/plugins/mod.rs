@@ -10,6 +10,7 @@ mod computer_takeover;
 mod cut_fades;
 mod enhanced_menus;
 mod fps_counter;
+mod keep_selected_part;
 #[cfg(any(target_os = "ios", test))]
 mod keyboard_arrows;
 mod league_promotion;
@@ -17,6 +18,7 @@ mod round_calls;
 mod shared_textures;
 mod smart_driving;
 mod turning_prize;
+mod twelve_control_wiring;
 
 use crate::{
     Options,
@@ -115,6 +117,22 @@ const REGISTRY: &[Registered] = &[
             description: "Online players see each other's custom part textures",
         },
         add: shared_textures::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: twelve_control_wiring::ID,
+            name: "12-Control Wiring",
+            description: "Always show four columns in Wiring",
+        },
+        add: twelve_control_wiring::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: keep_selected_part::ID,
+            name: "Keep Selected Part",
+            description: "Keep the selected part when changing categories",
+        },
+        add: keep_selected_part::add,
     },
     #[cfg(any(target_os = "ios", test))]
     Registered {

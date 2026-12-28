@@ -7,8 +7,6 @@ use arena_core::{
 use bevy::prelude::*;
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(super) const COLOR: [f32; 3] = [0.95, 0.75, 0.2];
-
 /// Bounds of each zone's mesh in the component's frame, which places them.
 fn boxes<'a>(
     robot: &'a RobotDefinition,
@@ -20,30 +18,6 @@ fn boxes<'a>(
         let (min, max) = models.get(&part.model)?.bounds()?;
         Some((part.transform, min, max))
     })
-}
-/// Pairs of points for a line list.
-pub(super) fn outlines(
-    robot: &RobotDefinition,
-    assembly: &RobotAssembly,
-    models: &BTreeMap<String, Arc<Model>>,
-) -> Vec<Vec3> {
-    let mut lines = vec![];
-    for (transform, min, max) in boxes(robot, assembly, models) {
-        let corner = |bits: usize| {
-            transform.transform_point3(Vec3::from_array(std::array::from_fn(|axis| {
-                let corner = if bits & (1 << axis) == 0 { min } else { max };
-                corner[axis]
-            })))
-        };
-        for bits in 0..8 {
-            for axis in 0..3 {
-                if bits & (1 << axis) == 0 {
-                    lines.extend([corner(bits), corner(bits | (1 << axis))]);
-                }
-            }
-        }
-    }
-    lines
 }
 /// Entry distance of a ray into an axis-aligned box.
 fn enter(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<f32> {

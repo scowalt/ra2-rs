@@ -576,21 +576,11 @@ pub fn update(
                         [0.7, 0.7, 0.7],
                     );
                 }
-                if editor.mode == Mode::Wiring {
-                    let edges =
-                        super::zones::outlines(&editor.document.robot, &assembly, &view.models);
-                    if !edges.is_empty() {
-                        spawn_lines(
-                            &mut commands,
-                            &mut meshes,
-                            &mut materials,
-                            root,
-                            edges,
-                            super::zones::COLOR,
-                        );
-                    }
-                }
-                for part in assembly.parts.iter().filter(|p| p.visible) {
+                for part in assembly.parts.iter().filter(|p| {
+                    p.visible
+                        || (editor.mode == Mode::Wiring
+                            && editor.document.robot.components[p.component].class == "SmartZone")
+                }) {
                     if editor.moving_contains(part.component) {
                         continue;
                     }
@@ -630,7 +620,16 @@ pub fn update(
                             ))
                         {
                             let source = FileTextures::new(asset.source.parent().unwrap());
-                            let posed_model = view.models[&part.model].clone();
+                            let mut posed_model = view.models[&part.model].clone();
+                            // The importer hides collision proxies. The zone's translucent
+                            // mesh is itself the proxy; show it only in this Wiring preview.
+                            if !part.visible {
+                                for object in &mut Arc::make_mut(&mut posed_model).objects {
+                                    if object.name == "smart_zone" {
+                                        object.visible = true;
+                                    }
+                                }
+                            }
                             if let Ok(prepared) = render::prepare_model(
                                 &posed_model,
                                 &source,

@@ -21,6 +21,14 @@ The settings file stores the ids in `plugins`. An id that a build does not know 
 Fire to the right trigger, the trigger still fires. The plugin skips it when assigning keys.
 Switching the plugin off leaves Wiring and the saved robot unchanged.
 
+The Workshop switches are independent. **12-Control Wiring** reserves a fourth column even on a new
+robot. Switch it off and the column stays until you move or delete its last control.
+
+Switching categories in Components selects the first available part. For example, on Walrus,
+switching from Power to Mechanics selects Powered Steering Unit. Clicking Mechanics again leaves
+your selection alone. Turn on **Keep Selected Part** to keep the previous part and scroll position
+when switching categories.
+
 ## What there is
 
 | Plugin id | What it adds | The original |
@@ -31,6 +39,8 @@ Switching the plugin off leaves Wiring and the saved robot unchanged.
 | `fps-counter` | Shows frames per second just left of the upper-right robot panel during a match. | The Video tab has no frame rate switch. |
 | `auto-gamepad` | The left stick drives. Free pad inputs press the robot's other keys. If a saved pad is missing, any connected pad can take its place. | Wiring assigns each input to a key or to a particular control on a particular joystick. A missing joystick gives no input. |
 | `enhanced-menus` | Quick Import fills the first empty slot when none is selected. Repair All repairs as many parts as time permits. | Import Bot waits for a slot selection. The repair bench has Repair Item and Finished. |
+| `twelve-control-wiring` | Always show twelve Wiring slots, even when the fourth column is empty. | Nine slots unless a saved control needs a fourth column. |
+| `keep-selected-part` | Keep the selected part and scroll position when changing categories. | Changing categories scrolls to the start and selects the first available part. |
 | `turning-prize` | The prize turns in the event results window. | It stands still. |
 | `league-promotion` | Each Golden Sawblade moves the team up one league. | No team ever changes league, and the League tab names none. |
 | `computer-takeover` | The host's computer drives the robot of a player who leaves an online match, and stands in for one who falls silent. | The robot is taken out of the arena at once, its status panel goes dark, and the others play on. |
@@ -69,6 +79,7 @@ default:
 
 | In the core | Default | Used by |
 | --- | --- | --- |
+| `editor::WorkshopLayout`, set before each frame's input | fit the controls and select the first available part when changing categories | `twelve-control-wiring`, `keep-selected-part` |
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
 | `frontend::options::PluginList::video_switch`, a switch to show on the Video tab too | no extra row | `fps-counter` |

@@ -213,6 +213,12 @@ impl Layout<'_> {
         } else {
             w.value("Columns").parse::<usize>().unwrap_or(1).max(1)
         };
+        let (column_width, row_height) = if w.flag("FitCells") {
+            let rows = w.value("Rows").parse::<usize>().unwrap_or(1).max(1);
+            (r.width() / columns as f32, r.height() / rows as f32)
+        } else {
+            (column_width, row_height)
+        };
         let widths = w.numbers("ColumnWidths");
         let explicit = widths.len() == columns && widths.iter().all(|v| v.is_finite() && *v > 0.);
         let visible = if horizontal {
