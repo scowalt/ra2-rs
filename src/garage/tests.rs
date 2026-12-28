@@ -3006,6 +3006,21 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
         settled.abs() < 0.15,
         "heavy servo arm sagged under gravity: {settled:.3} rad"
     );
+    press_native_keys(&mut app, &robot, &[45]);
+    for _ in 0..18 {
+        app.update();
+    }
+    let released = measure(&mut app);
+    assert!(released > 0. && released < 0.4, "release angle {released}");
+    press_native_keys(&mut app, &robot, &[]);
+    for _ in 0..120 {
+        app.update();
+        let held = measure(&mut app);
+        assert!(
+            (held - released).abs() < 0.01,
+            "servo moved from {released} to {held} after release"
+        );
+    }
     for _ in 0..120 {
         press_native_keys(&mut app, &robot, &[45]);
         app.update();

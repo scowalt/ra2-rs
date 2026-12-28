@@ -228,13 +228,23 @@ pub(crate) fn motors_for(
             wheel_thrust[*i] = motor_push(spec.force, drive, supply, effectiveness);
         }
         let data = joint.data.as_mut();
-        if spec.kind == ActuatorKind::Servo && spec.limits.is_none() {
-            if activity > 0. || supply <= 0. {
+        if spec.kind == ActuatorKind::Servo {
+            if activity == 0. && supply > 0. {
+                // 480e20 locks at the measured angle once, not the target the arm
+                // was still chasing. Resume from there on the next command.
+                if data.limits(axis).is_none_or(|l| l.min != l.max)
+                    && let Some(angle) = measured[*i]
+                {
+                    data.set_limits(axis, [angle, angle]);
+                    states[*i].position = angle;
+                }
+                data.set_motor_max_force(axis, 0.);
+                continue;
+            }
+            if let Some(limits) = spec.limits {
+                data.set_limits(axis, limits);
+            } else {
                 data.raw.limit_axes.remove(axis.into());
-            } else if data.limits(axis).is_none()
-                && let Some(angle) = measured[*i]
-            {
-                data.set_limits(axis, [angle, angle]);
             }
         }
         if spec.kind == ActuatorKind::Spin {
