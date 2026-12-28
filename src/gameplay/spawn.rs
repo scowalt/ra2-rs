@@ -241,6 +241,12 @@ pub(crate) fn robot(
         let inverse = body.frame.inverse();
         let mut visual_models = vec![];
         let mut wheel_contact = false;
+        // A track on a limited axle cannot roll through a revolution. Its
+        // length is not a wheel diameter. Keep the installed collision hull.
+        let limited_axle = rig
+            .joints
+            .iter()
+            .any(|j| j.child == body_index && j.kind == ActuatorKind::Spin && j.limits.is_some());
         let mut treads = tyres::Tyres::default();
         for (i, asset) in models.iter().enumerate().filter(|(_, a)| !a.hidden) {
             if robot.components[i].class == "Wheel" && rig.objects[i].contains(&body_index) {
@@ -361,28 +367,23 @@ pub(crate) fn robot(
                     Some(o)
                 })
                 .collect();
-            let colliders =
-                if robot.components[i].class == "Wheel" && garage.tuning.smooth_wheel_contacts {
+            let colliders = if robot.components[i].class == "Wheel"
+                && garage.tuning.smooth_wheel_contacts
+                && !limited_axle
+                && let Some((name, position, rotation, shape)) =
                     arena_runtime::robot::wheel_collider(&asset.model)
-                        .map(|(name, position, rotation, shape)| {
-                            vec![(
-                                name,
-                                Mat4::from_rotation_translation(rotation, position),
-                                shape,
-                            )]
-                        })
-                        .unwrap_or_else(|| {
-                            arena_runtime::robot::collision_parts(&asset.model)
-                                .into_iter()
-                                .map(|(n, c)| (n, Mat4::IDENTITY, c))
-                                .collect()
-                        })
-                } else {
-                    arena_runtime::robot::collision_parts(&asset.model)
-                        .into_iter()
-                        .map(|(n, c)| (n, Mat4::IDENTITY, c))
-                        .collect()
-                };
+            {
+                vec![(
+                    name,
+                    Mat4::from_rotation_translation(rotation, position),
+                    shape,
+                )]
+            } else {
+                arena_runtime::robot::collision_parts(&asset.model)
+                    .into_iter()
+                    .map(|(n, c)| (n, Mat4::IDENTITY, c))
+                    .collect()
+            };
             for (name, local, collider) in colliders {
                 if let Some(object) = asset
                     .model
@@ -698,7 +699,16 @@ pub(crate) fn robot(
         } else {
             JointAxis::AngX
         };
-        if let Some(limits) = j.limits {
+        if let Some(mut limits) = j.limits {
+            if j.kind == ActuatorKind::Spin
+                && !parts.wheels.is_empty()
+                && !(limits[0]..=limits[1]).contains(&0.)
+            {
+                // The track lock is authored around its installed angle. The
+                // two Rapier joint frames already coincide there.
+                let half_travel = (limits[1] - limits[0]) * 0.5;
+                limits = [-half_travel, half_travel];
+            }
             joint.set_limits(motor_axis, limits);
         }
         joint.set_motor_model(

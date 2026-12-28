@@ -417,6 +417,12 @@ pub(crate) fn contacts(
             if *friction != material {
                 *friction = material;
             }
+            if spec.limits.is_some() {
+                // A locked tread still drives the chassis, but the track
+                // housing does not spin at the speed of the belt.
+                joint.data.as_mut().set_motor_max_force(JointAxis::AngX, 0.);
+                continue;
+            }
             if tread.grip <= 0. {
                 continue;
             }
