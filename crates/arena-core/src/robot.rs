@@ -13,7 +13,8 @@ pub struct RobotComponent {
     pub settings: BTreeMap<String, String>,
 }
 
-/// Editable placement between attachment frames, in engine coordinates.
+/// Editable placement between attachment frames, in engine coordinates. `position` is in robot
+/// space, as in the original (4de9c0-4dea94).
 #[derive(Clone, Copy, Debug)]
 pub struct MountPlacement {
     pub position: Vec3,
@@ -33,9 +34,15 @@ impl Default for MountPlacement {
 }
 impl MountPlacement {
     pub fn matrix(&self) -> Mat4 {
-        Mat4::from_rotation_translation(self.rotation, self.position)
+        self.on_socket(Mat4::IDENTITY)
+    }
+    /// Where this placement puts a part's own socket, given the parent's socket frame on the
+    /// robot. `position` runs along the robot's axes. The rest turns with the socket.
+    pub fn on_socket(&self, socket: Mat4) -> Mat4 {
+        let turn = Mat4::from_quat(self.rotation)
             * Mat4::from_translation(Vec3::Z * self.offset)
-            * Mat4::from_rotation_z(self.twist)
+            * Mat4::from_rotation_z(self.twist);
+        Mat4::from_translation(self.position) * (socket * turn)
     }
 }
 

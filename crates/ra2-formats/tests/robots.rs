@@ -261,8 +261,7 @@ fn socket_rotation_matches_original_executable_measurement() {
 fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
     use arena_core::{Quat, robot::MountPlacement};
     use std::f32::consts::FRAC_PI_2;
-    // The original adds a part's saved XYZ in robot space (4de9c0-4dea94), so a turned socket
-    // must not turn it. Expected points are worked out by hand from the sockets below.
+    // The original adds a part's saved XYZ in robot space (4de9c0-4dea94).
     let socket = |id: &str, rotation, x| Attachment {
         name: id.into(),
         transform: Mat4::from_rotation_translation(rotation, Vec3::X * x),
@@ -283,8 +282,7 @@ fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
             hidden: false,
         })
         .collect();
-    // Where each part's own socket ends up on the robot.
-    let mut check = |mountings: [MountPlacement; 3], expected: [Vec3; 3]| {
+    let mut assert_socket_positions = |mountings: [MountPlacement; 3], expected: [Vec3; 3]| {
         for (i, mounting) in mountings.into_iter().enumerate() {
             let component = &mut robot.components[i + 1];
             component.parent = Some(i);
@@ -311,7 +309,7 @@ fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
         offset: 0.1,
         ..Default::default()
     };
-    check(
+    assert_socket_positions(
         [turned, child, Default::default()],
         [
             Vec3::ZERO,
@@ -319,8 +317,7 @@ fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
             Vec3::new(-0.7, 0.1, -0.7),
         ],
     );
-    // Lowering the child carries its own child down with it, which then moves sideways.
-    check(
+    assert_socket_positions(
         [
             turned,
             MountPlacement {

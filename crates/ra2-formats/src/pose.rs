@@ -401,17 +401,12 @@ pub fn freeze(
         } else {
             source.key.clone()
         };
-        if !source.hidden {
-            for p in model
-                .objects
-                .iter()
-                .filter(|o| o.visible)
-                .flat_map(|o| o.positions())
-            {
-                let p = transform.transform_point3(p);
-                min = min.min(p);
-                max = max.max(p);
-            }
+        if !source.hidden
+            && let Some((lo, hi)) =
+                assembly::component_bounds(model.objects.iter().filter(|o| o.visible), transform)
+        {
+            min = min.min(lo);
+            max = max.max(hi);
         }
         assembly.parts[i].transform = transform;
         assembly.parts[i].model = key.clone();
