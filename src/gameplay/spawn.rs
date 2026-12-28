@@ -62,6 +62,22 @@ fn wheel_center(model: &Model) -> Option<Vec3> {
     (total > 0.).then(|| weighted / total)
 }
 
+// The original loads `contact` at its rigid pose, without the display scale.
+fn sensor_reach(sensor: &arena_core::Object, center: Vec3, rotation: Quat) -> Option<f32> {
+    let frame = sensor.transform;
+    let axes = Mat3::from_cols(
+        frame.x_axis.truncate().try_normalize()?,
+        frame.y_axis.truncate().try_normalize()?,
+        frame.z_axis.truncate().try_normalize()?,
+    );
+    let offset = frame.w_axis.truncate() - center;
+    sensor
+        .vertices
+        .iter()
+        .map(|&p| (rotation.inverse() * (axes * p + offset)).xz().length())
+        .reduce(f32::max)
+}
+
 fn bottom(parts: &damage::BodyParts, frame: Mat4) -> f32 {
     let down = frame.inverse().transform_vector3(Vec3::NEG_Y);
     parts
@@ -188,14 +204,7 @@ pub(crate) fn robot(
                         let ground_reach = asset
                             .model
                             .object(definitions[i].value("contact"))
-                            .and_then(|o| {
-                                o.positions()
-                                    .map(|p| {
-                                        let d = rotation.inverse() * (p - center);
-                                        Vec3::new(d.x, 0., d.z).length()
-                                    })
-                                    .reduce(f32::max)
-                            })
+                            .and_then(|o| sensor_reach(o, center, rotation))
                             .unwrap_or(
                                 cylinder.inner_shape.radius + cylinder.border_radius + 0.025,
                             );
