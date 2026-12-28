@@ -405,14 +405,12 @@ fn spawn_inner(
         .flat_map(|b| display_names(raw, b))
         .collect::<BTreeSet<_>>();
     display.objects.retain(|o| !moving_names.contains(&o.name));
+    let settings = RenderSettings {
+        glass: false,
+        ..Default::default()
+    };
     let visual = render::prepare_model(
-        &display,
-        &source,
-        &RenderSettings::default(),
-        &mut cache,
-        meshes,
-        materials,
-        images,
+        &display, &source, &settings, &mut cache, meshes, materials, images,
     )?
     .spawn_on_layer(commands, &descriptor.name, Transform::default(), LAYER);
     commands.entity(visual).insert(ChildOf(root));
@@ -568,13 +566,7 @@ fn spawn_inner(
                 o.transform = body.transform.inverse() * o.transform;
             }
             let display = render::prepare_model(
-                &part,
-                &source,
-                &RenderSettings::default(),
-                &mut cache,
-                meshes,
-                materials,
-                images,
+                &part, &source, &settings, &mut cache, meshes, materials, images,
             )?
             .spawn_on_layer(commands, &body.name, Transform::default(), LAYER);
             commands.entity(display).insert(ChildOf(id));

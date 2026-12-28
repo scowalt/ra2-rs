@@ -82,6 +82,62 @@ fn model_instances_share_gpu_assets_and_have_visible_transform_roots() {
     assert_eq!(meshes.len(), 1);
 }
 
+#[test]
+fn light_passes_through_the_clear_lid_of_a_robot() {
+    let shadows = |alpha, glass| {
+        let model = Model {
+            materials: BTreeMap::from([(
+                0,
+                Material {
+                    alpha,
+                    ..plain_material()
+                },
+            )]),
+            objects: vec![arena_core::Object {
+                name: "lid".into(),
+                visible: true,
+                double_sided: false,
+                parent: None,
+                transform: Mat4::IDENTITY,
+                vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+                faces: vec![arena_core::Face {
+                    vertices: [0, 1, 2],
+                    material: 0,
+                    uv: [[0.0; 2]; 3],
+                    normals: [Vec3::Y; 3],
+                }],
+                material: 0,
+                uv_channels: BTreeMap::new(),
+            }],
+            ..Default::default()
+        };
+        let settings = RenderSettings {
+            glass,
+            ..Default::default()
+        };
+        let prepared = prepare_model(
+            &model,
+            &NoTextures,
+            &settings,
+            &mut TextureCache::default(),
+            &mut Assets::default(),
+            &mut Assets::default(),
+            &mut Assets::default(),
+        )
+        .unwrap();
+        let mut world = World::new();
+        prepared.spawn(&mut world.commands(), "lid", Transform::default());
+        world.flush();
+        world
+            .query_filtered::<&Mesh3d, Without<bevy::light::NotShadowCaster>>()
+            .iter(&world)
+            .count()
+    };
+    assert_eq!(shadows(1., true), 1);
+    assert_eq!(shadows(0.25, true), 0);
+    assert_eq!(shadows(0.25, false), 1, "arenas keep their shadows");
+}
+
 /// Fan-made parts store a panel twice, back to back, under a two-sided material. Drawing both
 /// sides of each copy would leave a lit and a dark one in the same place.
 #[test]
@@ -190,6 +246,41 @@ fn a_wall_with_windows_is_solid_and_a_fence_is_not() {
     glass.opacity_texture.as_mut().unwrap().file = "glass.tga".into();
     assert!(!solid(&glass, &[255, 255, 0]));
     assert!(!solid(&plain_material(), &[255, 255, 0]));
+}
+
+#[test]
+fn a_half_clear_texture_is_blended_and_soft_edged_holes_are_not() {
+    let mut separate = perforated_material();
+    separate.opacity_texture.as_mut().unwrap().file = "other.tga".into();
+    let mode = |material: &Material, alpha: &'static [u8]| {
+        let model = Model {
+            materials: BTreeMap::from([(0, material.clone())]),
+            ..Default::default()
+        };
+        let mut materials = Assets::default();
+        prepare_model(
+            &model,
+            &PerforatedTexture(alpha),
+            &RenderSettings::default(),
+            &mut TextureCache::default(),
+            &mut Assets::default(),
+            &mut materials,
+            &mut Assets::default(),
+        )
+        .unwrap();
+        let material = materials.iter().next().unwrap().1;
+        (material.alpha_mode, material.base_color.alpha())
+    };
+    let armour = &[255, 158, 160, 255];
+    let glass = (AlphaMode::Blend, 1.);
+    assert_eq!(mode(&perforated_material(), armour), glass);
+    // The original never reads the opacity map, so another file there makes no difference.
+    assert_eq!(mode(&separate, armour), glass);
+    let fence = &[0, 0, 0, 40, 90, 140, 190, 255];
+    let cut = (AlphaMode::Mask(0.5), 1.);
+    assert_eq!(mode(&perforated_material(), fence), cut);
+    let nearly_solid_lid = &[189, 189, 189, 0];
+    assert_eq!(mode(&perforated_material(), nearly_solid_lid), cut);
 }
 
 #[test]
