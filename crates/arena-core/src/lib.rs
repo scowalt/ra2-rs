@@ -29,6 +29,7 @@ pub struct Material {
     pub name: String,
     pub color: [f32; 3],
     pub alpha: f32,
+    /// Stored in the file, but the original ignores it. See [`Object::double_sided`].
     pub two_sided: bool,
     pub texture: Option<Texture>,
     pub opacity_texture: Option<Texture>,
@@ -53,6 +54,8 @@ pub struct UvChannel {
 pub struct Object {
     pub name: String,
     pub visible: bool,
+    /// The file turns back-face culling off for this mesh, whatever its material says.
+    pub double_sided: bool,
     pub parent: Option<String>,
     /// Authored node transform; scene adapters flatten parent-local empty groups.
     /// Geometry parents otherwise describe ownership of already authored frames.

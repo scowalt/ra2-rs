@@ -369,7 +369,8 @@ impl Reader<'_> {
         }
         // Some fan exporters leave face and vertex normals in 3ds Max Z-up (Y/Z
         // swapped), and often negated relative to the face winding. Fix the
-        // basis before comparing against geometric winding and shading.
+        // basis before shading. The triangle order stays as stored: the original draws
+        // it as is, even where it disagrees with the normals.
         let swap_yz = valid_faces > 0
             && fn_xzy > 0.9 * valid_faces as f32
             && fn_xzy > fn_id.abs() + 0.05 * valid_faces as f32
@@ -382,10 +383,9 @@ impl Reader<'_> {
             ));
         }
         let mut faces = vec![];
-        for (i, ((mut triangle, material), corners)) in
-            indices.into_iter().zip(raw_normals).enumerate()
+        for (i, ((triangle, material), corners)) in indices.into_iter().zip(raw_normals).enumerate()
         {
-            let mut normals = corners.map(|n| {
+            let normals = corners.map(|n| {
                 let n = if swap_yz {
                     let s = Vec3::new(n.x, n.z, n.y);
                     if negate_swapped { -s } else { s }
@@ -394,22 +394,6 @@ impl Reader<'_> {
                 };
                 reflect(n).normalize_or_zero()
             });
-            // Exporters differ even within one mesh. Compare in reflected space
-            // and keep every per-corner attribute paired with its vertex.
-            let [a, b, c] = triangle.map(|j| vertices[j]);
-            let geometric = (b - a).cross(c - a);
-            if normals.iter().all(|n| geometric.dot(*n) < 0.) {
-                triangle.swap(1, 2);
-                normals.swap(1, 2);
-                if let Some(face) = uv_faces.get_mut(i) {
-                    face.swap(1, 2);
-                }
-                for channel in uv_channels.values_mut() {
-                    if let Some(face) = channel.faces.get_mut(i) {
-                        face.swap(1, 2);
-                    }
-                }
-            }
             let uv = uv_faces
                 .get(i)
                 .map_or([[0.0; 2]; 3], |f| f.map(|j| uv_vertices[j].to_array()));
@@ -420,7 +404,7 @@ impl Reader<'_> {
                 normals,
             });
         }
-        self.u32()?; // backface culling
+        let double_sided = self.u32()? == 0; // back-face culling
         if uv_count > 0 {
             uv_channels.insert(
                 1,
@@ -434,6 +418,7 @@ impl Reader<'_> {
         Ok(Object {
             name,
             visible: true,
+            double_sided,
             parent,
             transform,
             vertices,
@@ -833,48 +818,35 @@ mod tests {
     }
 
     #[test]
-    fn winding_repair_keeps_normals_and_both_uv_sets_on_their_vertices() {
-        let mut words = vec![16u32, 2, 0, 0, 3, 2, 3, 0, 0];
+    fn triangles_keep_the_winding_in_the_file_whatever_their_normals_say() {
         let xyz = [Vec3::ZERO, Vec3::X, Vec3::Y].map(|v| v.to_array().map(f32::to_bits));
-        words.extend(xyz.into_iter().flatten());
-        // Same triangle, first wound against the decoded normal and then correctly.
-        words.extend([0, 1, 2, 7, 0, 2, 1, 8]);
-        words.extend(xyz.into_iter().flatten());
-        words.extend([2, 0, 1, 2, 1, 0]);
-        words.extend([1, 1, 2, 3, 0, 2, 0, 0, 3, 2]);
-        words.extend(xyz.into_iter().flatten());
-        words.extend([1, 2, 0, 1, 0, 2]);
-        let n = Vec3::Z;
-        let corners = [n, n + Vec3::X, n + Vec3::Y];
-        for i in [0, 1, 2, 0, 2, 1] {
-            if i == 0 {
-                // A stale face normal must not override the corner normals.
-                words.extend((-n).to_array().map(f32::to_bits));
+        // Along the winding, against it, and in the plane of the triangle.
+        for normal in [
+            Vec3::Z,
+            -Vec3::Z,
+            Vec3::new(1., 0., 1e-7),
+            Vec3::new(1., 0., -1e-7),
+        ] {
+            let mut words = vec![16u32, 2, 0, 0, 3, 1, 3, 0, 0];
+            words.extend(xyz.into_iter().flatten());
+            words.extend([0, 1, 2, 7]);
+            words.extend(xyz.into_iter().flatten());
+            words.extend([2, 0, 1, 0]);
+            for _ in 0..4 {
+                words.extend(normal.to_array().map(f32::to_bits));
             }
-            words.extend(corners[i].to_array().map(f32::to_bits));
-        }
-        words.push(1);
-        words[2] = ((words.len() - 3) * 4) as u32;
-        let bytes = words
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect::<Vec<_>>();
-        let mut reader = Reader {
-            bytes: &bytes,
-            pos: 0,
-            context: String::new(),
-            report: Default::default(),
-        };
-        let mesh = reader.mesh("panel".into(), None, Mat4::IDENTITY).unwrap();
-        for (i, face) in mesh.faces.iter().enumerate() {
-            assert_eq!(face.vertices, [0, 2, 1]);
-            assert_eq!(face.material, 7 + i);
-            assert_eq!(face.uv, [[0., 0.], [1., 1.], [0., 1.]]);
-            assert_eq!(mesh.uv_channels[&1].faces[i], [2, 1, 0]);
-            assert_eq!(mesh.uv_channels[&2].faces[i], [1, 0, 2]);
-            for (j, v) in face.vertices.iter().enumerate() {
-                assert!(face.normals[j].abs_diff_eq(reflect(corners[*v]).normalize(), 1e-6));
-            }
+            words.push(1);
+            words[2] = ((words.len() - 3) * 4) as u32;
+            let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            let mut reader = Reader {
+                bytes: &bytes,
+                pos: 0,
+                context: String::new(),
+                report: Default::default(),
+            };
+            let mesh = reader.mesh("panel".into(), None, Mat4::IDENTITY).unwrap();
+            assert_eq!(mesh.faces[0].vertices, [0, 1, 2], "{normal}");
+            assert_eq!(mesh.uv_channels[&1].faces[0], [2, 0, 1]);
         }
     }
 
@@ -952,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn yz_swapped_inverted_normals_are_converted_before_winding_check() {
+    fn yz_swapped_inverted_normals_are_converted() {
         // Two tilted triangles with distinct Y and Z face normals so Y/Z swap is unambiguous.
         let pts = [
             Vec3::new(0., 0., 0.),

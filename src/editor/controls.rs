@@ -2084,6 +2084,7 @@ pub(crate) mod slot_tests {
         let cube = Object {
             name: "zone".into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::IDENTITY,
             vertices: vec![Vec3::NEG_ONE, Vec3::ONE],
