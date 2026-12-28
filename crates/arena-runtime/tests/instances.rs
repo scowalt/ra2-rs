@@ -193,6 +193,38 @@ fn a_wall_with_windows_is_solid_and_a_fence_is_not() {
 }
 
 #[test]
+fn a_half_clear_texture_is_blended_and_soft_edged_holes_are_not() {
+    let mut separate = perforated_material();
+    separate.opacity_texture.as_mut().unwrap().file = "other.tga".into();
+    let mode = |material: &Material, alpha: &'static [u8]| {
+        let model = Model {
+            materials: BTreeMap::from([(0, material.clone())]),
+            ..Default::default()
+        };
+        let mut materials = Assets::default();
+        prepare_model(
+            &model,
+            &PerforatedTexture(alpha),
+            &RenderSettings::default(),
+            &mut TextureCache::default(),
+            &mut Assets::default(),
+            &mut materials,
+            &mut Assets::default(),
+        )
+        .unwrap();
+        let material = materials.iter().next().unwrap().1;
+        (material.alpha_mode, material.base_color.alpha())
+    };
+    let armour = &[255, 158, 160, 255];
+    assert_eq!(mode(&perforated_material(), armour), (AlphaMode::Blend, 1.));
+    // The original never reads the opacity map, so another file there makes no difference.
+    assert_eq!(mode(&separate, armour), (AlphaMode::Blend, 1.));
+    let fence = &[0, 0, 0, 40, 90, 140, 190, 255];
+    let cut = (AlphaMode::Mask(0.5), 1.);
+    assert_eq!(mode(&perforated_material(), fence), cut);
+}
+
+#[test]
 fn shared_diffuse_opacity_map_preserves_solid_metal_and_real_holes() {
     let model = Model {
         materials: BTreeMap::from([(0, perforated_material())]),

@@ -19,12 +19,16 @@ pub struct RenderSettings {
     /// Fallback for separate opacity maps. Shared diffuse/opacity RGBA textures
     /// use their real alpha mask, without this global transparency approximation.
     pub opacity_map_alpha: f32,
+    /// Blend half-clear textures. Off for arenas: blended glass casts a solid shadow here,
+    /// which would darken half the Box arena's floor.
+    pub glass: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             roughness: 0.85,
             opacity_map_alpha: 0.18,
+            glass: true,
         }
     }
 }
@@ -59,15 +63,10 @@ impl TextureCache {
         let Some(texture) = material.texture.as_ref().filter(|_| alpha_mask(material)) else {
             return false;
         };
-        let pixels = self
+        let levels = self
             .load(source, &texture.file, images)
-            .ok()
-            .and_then(|handle| images.get(&handle)?.convert(TextureFormat::Rgba8UnormSrgb))
-            .and_then(|image| image.data)
-            .unwrap_or_default();
-        let (pixels, _) = pixels.as_chunks::<4>();
-        let solid = pixels.iter().filter(|pixel| pixel[3] >= 128).count();
-        solid * 2 > pixels.len()
+            .map_or([0; 256], |handle| alpha_levels(images.get(&handle)));
+        levels[128..].iter().sum::<usize>() * 2 > levels.iter().sum()
     }
     fn load(
         &mut self,
@@ -99,6 +98,29 @@ impl TextureCache {
         self.images.insert(content.key, handle.clone());
         Ok(handle)
     }
+}
+
+/// How many pixels have each alpha level.
+fn alpha_levels(image: Option<&Image>) -> [usize; 256] {
+    let mut levels = [0; 256];
+    let pixels = image
+        .and_then(|image| image.convert(TextureFormat::Rgba8UnormSrgb))
+        .and_then(|image| image.data)
+        .unwrap_or_default();
+    for pixel in pixels.as_chunks::<4>().0 {
+        levels[pixel[3] as usize] += 1;
+    }
+    levels
+}
+
+/// Whether a texture has a pane of glass: about one half-clear level over a quarter of it.
+/// The soft edges of a grille's holes spread thinly over all levels instead. The stock
+/// chain-link fence has 4% at its commonest level, Terrorhurtz's armour 49%.
+fn glazed(levels: &[usize; 256]) -> bool {
+    let all: usize = levels.iter().sum();
+    levels[16..240]
+        .windows(16)
+        .any(|near| near.iter().sum::<usize>() * 4 >= all.max(1))
 }
 
 #[derive(Clone)]
@@ -228,8 +250,16 @@ pub fn prepare_model(
                     })
                     .clone()
             });
+            // The original blends every material that has an opacity map by the alpha of its color
+            // texture, and never reads the map (5aed4c, 5b24e0). It sorts single triangles for
+            // that. Here only glass is blended, and textures with plain holes are cut out.
+            let glass = settings.glass
+                && material.opacity_texture.is_some()
+                && texture
+                    .as_ref()
+                    .is_some_and(|handle| glazed(&alpha_levels(images.get(handle))));
             let alpha_mask = texture.is_some() && alpha_mask(material);
-            let alpha = if material.opacity_texture.is_some() && !alpha_mask {
+            let alpha = if material.opacity_texture.is_some() && !alpha_mask && !glass {
                 material.alpha.min(settings.opacity_map_alpha)
             } else {
                 material.alpha
@@ -245,7 +275,7 @@ pub fn prepare_model(
                     base_color: Color::srgba(color[0], color[1], color[2], alpha),
                     base_color_texture: texture,
                     perceptual_roughness: settings.roughness,
-                    alpha_mode: if alpha < 0.99 {
+                    alpha_mode: if alpha < 0.99 || glass {
                         AlphaMode::Blend
                     } else if alpha_mask {
                         // Perforated metal: solid pixels write depth and holes are
