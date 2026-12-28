@@ -67,8 +67,14 @@ pub fn assemble(
                 socket(&models[parent].model, c.parent_mount)?
                     * Mat4::from_rotation_x(std::f32::consts::PI)
             };
-            base * parent_mount
-                * c.mounting.matrix()
+            // BOT position shifts the mounted part along chassis axes. Only
+            // the separate height offset follows the rotated socket.
+            let mut local = c.mounting;
+            local.position = Vec3::ZERO;
+            Mat4::from_translation(c.mounting.position)
+                * base
+                * parent_mount
+                * local.matrix()
                 * socket(&models[index].model, c.own_mount)?.inverse()
         };
         if !transform.is_finite() {
