@@ -446,8 +446,9 @@ pub(crate) fn contacts(
             let tangent = axle.cross(normal);
             let speed = (centre_velocity - ground_velocity).dot(tangent.normalize_or_zero())
                 / (radius * tangent.length().max(0.001));
-            let inv = axle.dot(wheel_mass.effective_world_inv_inertia * axle)
-                + ground.map_or(0., |(_, p)| axle.dot(p.effective_world_inv_inertia * axle));
+            let ground_inv =
+                ground.map_or(0., |(_, p)| axle.dot(p.effective_world_inv_inertia * axle));
+            let inv = axle.dot(wheel_mass.effective_world_inv_inertia * axle) + ground_inv;
             if inv > 0. {
                 let load = gravity * crate::STEP as f32
                     / (connected.effective_inv_mass.x * rolling.len() as f32).max(0.00001);
@@ -474,7 +475,11 @@ pub(crate) fn contacts(
                 }
                 let torque = axle * correction.clamp(-limit, limit);
                 sums.entry(entity).or_default().torque_impulse += torque;
-                if let Some((other, _)) = other.zip(ground) {
+                // Adding an impulse component to fixed scenery changes body
+                // insertion order when prediction rebuilds the same scene.
+                if ground_inv > 0.
+                    && let Some(other) = other
+                {
                     sums.entry(other).or_default().torque_impulse -= torque;
                 }
                 joint.data.as_mut().set_motor_max_force(JointAxis::AngX, 0.);

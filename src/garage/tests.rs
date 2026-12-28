@@ -1689,7 +1689,8 @@ fn forward_heading_rotates_whole_garage_robot_and_preserves_wiring() {
     }
 }
 
-fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) {
+fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) -> f32 {
+    let mut peak_tilt = 0_f32;
     for direction in [-1., 1.] {
         let (mut app, robot) = native_garage(path);
         for _ in 0..240 {
@@ -1712,7 +1713,9 @@ fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) {
         let mut turn = 0.;
         for _ in 0..ticks {
             app.update();
-            let nose = (rotation(&app) * Vec3::NEG_Z).xz();
+            let orientation = rotation(&app);
+            peak_tilt = peak_tilt.max((orientation * Vec3::Y).angle_between(Vec3::Y));
+            let nose = (orientation * Vec3::NEG_Z).xz();
             // acos rounds small changes to zero before they can accumulate.
             turn -= last.perp_dot(nose).atan2(last.dot(nose)).to_degrees();
             last = nose;
@@ -1720,6 +1723,16 @@ fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) {
         println!("{path} turn {direction}: {turn:.2} degrees");
         check(tilt, direction * turn);
     }
+    peak_tilt.to_degrees()
+}
+
+#[test]
+#[ignore = "requires community Backstabber and its parts in RA2_GAME_DIR"]
+fn a_fast_pivot_does_not_throw_the_robot_onto_its_side() {
+    let peak = check_stick_turns("Robot Designs/Backstabber.bot", 240, |_, turn| {
+        assert!(turn > 360., "Backstabber turned {turn:.2} degrees");
+    });
+    assert!(peak < 80., "Backstabber tilted {peak:.2} degrees");
 }
 
 #[test]

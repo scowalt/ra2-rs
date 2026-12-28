@@ -523,6 +523,9 @@ pub(crate) fn robot(
         garage.bodies.push(entity);
         commands.entity(entity).insert((
             ReadWorldMassProperties::default(),
+            // 521299 integrates inverse inertia times applied torque. Rapier's
+            // extra gyroscopic term pitches a fast pivot onto its side.
+            GyroscopicForces::disabled(),
             treads,
             RobotOwner(garage.id),
             ExternalImpulse::default(),

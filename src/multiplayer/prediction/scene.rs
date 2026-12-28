@@ -32,6 +32,7 @@ struct Body {
     sensor: bool,
     disabled: bool,
     gravity: Option<GravityScale>,
+    gyroscopic: Option<GyroscopicForces>,
     axes: Option<LockedAxes>,
     joint: Option<ImpulseJoint>,
     motor: Option<usize>,
@@ -153,6 +154,7 @@ impl Blueprint {
                 sensor: entity.contains::<Sensor>(),
                 disabled: entity.contains::<ColliderDisabled>(),
                 gravity: entity.get::<GravityScale>().copied(),
+                gyroscopic: entity.get::<GyroscopicForces>().copied(),
                 axes: entity.get::<LockedAxes>().copied(),
                 joint: if local {
                     entity.get::<ImpulseJoint>().copied()
@@ -293,6 +295,7 @@ impl Scene {
             component!(ccd);
             component!(iterations);
             component!(gravity);
+            component!(gyroscopic);
             component!(axes);
             component!(tyres);
             if b.sensor {

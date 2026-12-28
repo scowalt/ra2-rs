@@ -466,6 +466,7 @@ fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
         p.advance(v, &mut stats);
     }
     let expected = p.scene.as_ref().unwrap().checkpoint(60);
+    let poses = p.scene.as_ref().unwrap().poses();
     for tick in 1..20 {
         let mut f = initial.clone();
         f.tick = tick;
@@ -475,6 +476,13 @@ fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
         assert_eq!(r.energy, expected.energy);
         assert_eq!(r.motors, expected.motors);
         assert_eq!(r.controls, expected.controls);
+        let replay = p.scene.as_ref().unwrap().poses();
+        assert_eq!(replay.len(), poses.len());
+        for (actual, expected) in replay.iter().zip(&poses) {
+            assert_eq!(actual.id, expected.id);
+            assert_eq!(actual.position, expected.position);
+            assert_eq!(actual.rotation, expected.rotation);
+        }
     }
     let mut paused = initial.clone();
     paused.tick = 21;
