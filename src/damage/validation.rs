@@ -158,6 +158,7 @@ fn check_lifecycle(catalogue: &content::Catalogue) -> Result<(), String> {
         .init_asset::<Image>()
         .insert_resource(lab)
         .insert_resource(catalogue)
+        .init_resource::<bevy::input_focus::InputFocus>()
         .add_message::<crate::shutdown::ExitRequest>()
         .add_observer(ui::activate)
         .add_observer(ui::range_change)
