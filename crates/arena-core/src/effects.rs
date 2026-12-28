@@ -110,11 +110,11 @@ pub struct Burst {
     pub speed: f32,
 }
 
-/// Smoke puffs per second from a part with this fraction of its HP left. The original smokes
-/// from failing internals as well as the hull; parts above half HP stay clean.
-pub fn smoke_rate(fraction: f32, chassis: bool) -> f32 {
-    let severity = ((0.5 - fraction) / 0.5).clamp(0., 1.);
-    severity * if chassis { 14. } else { 5. }
+/// Smoke puffs per second from a damaged motor (0x48dc50).
+pub const MOTOR_SMOKE_RATE: f32 = 5.;
+/// Whether a motor with this fraction of its HP left smokes (0x48e10f). No other part does.
+pub fn motor_smokes(fraction: f32) -> bool {
+    fraction <= 0.5
 }
 
 #[cfg(test)]
@@ -157,12 +157,9 @@ mod tests {
         assert!(strike(1e6).burst().shrapnel <= 16);
     }
     #[test]
-    fn only_heavily_damaged_parts_smoke() {
-        assert_eq!(smoke_rate(1., true), 0.);
-        assert_eq!(smoke_rate(0.5, false), 0.);
-        assert!(smoke_rate(0.1, true) > smoke_rate(0.4, true));
-        assert!(smoke_rate(0.1, true) > smoke_rate(0.1, false));
-        assert_eq!(smoke_rate(-1., true), smoke_rate(0., true));
+    fn motors_smoke_from_half_hp_down() {
+        assert!(!motor_smokes(1.) && !motor_smokes(0.51));
+        assert!(motor_smokes(0.5) && motor_smokes(0.));
     }
     #[test]
     fn marks_follow_the_weapon_and_the_direction_of_motion() {

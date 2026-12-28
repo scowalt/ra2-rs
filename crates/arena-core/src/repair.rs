@@ -9,12 +9,13 @@ pub const BENCH_SECONDS: u32 = 30 * 60;
 /// this time, as in the original (`0x4d671b`). See docs/COMPETITION_EVENTS.md.
 pub const FULL_REPAIR_SECONDS: u32 = 20 * 60;
 
-/// Shares of a part's full HP. The two are apart because only direct hits can break a part off.
+/// Shares of a part's full HP. The two are apart because only `left` can break a part off.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PartWear {
-    /// Left after direct hits. A part breaks off its mount when this reaches zero.
+    /// Left after direct hits on a part that another part carries. It breaks off its mount
+    /// when this reaches zero.
     pub left: f32,
-    /// Lost to chassis hits nearby.
+    /// Lost by a part fixed to the chassis, which stays on.
     pub internal: f32,
 }
 impl PartWear {

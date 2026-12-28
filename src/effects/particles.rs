@@ -232,6 +232,16 @@ impl Particles {
         );
         let duration = 1.2 + self.random() * 0.8;
         let size = 0.13 + self.random() * 0.09;
+        self.smoke(position, velocity, duration, size);
+    }
+    /// The emitter of a damaged motor (0x48dc50). It sits inside the chassis, so the puffs
+    /// have to rise fast to show above the lid.
+    pub fn motor_smoke(&mut self, position: Vec3) {
+        let velocity = Vec3::new(self.random() - 0.5, 2., self.random() - 0.5);
+        let duration = 0.7 + (self.random() - 0.5) * 0.5;
+        self.smoke(position, velocity, duration, 0.1);
+    }
+    fn smoke(&mut self, position: Vec3, velocity: Vec3, duration: f32, size: f32) {
         let angle = self.random() * std::f32::consts::TAU;
         let spin = (self.random() - 0.5) * 1.5;
         let sprite =
@@ -292,14 +302,16 @@ impl Particles {
         for p in self.smoke.live() {
             let age = 1. - p.life / p.duration;
             let size = p.size * (1. + 2.2 * age);
-            let alpha = (age * 8.).min(1.) * (1. - age) * 0.9;
+            // The original fades linearly, but blends in display space. In linear light the
+            // same dark smoke looks paler, and this curve makes up for part of that.
+            let alpha = 1. - age.powf(2.2);
             let (x, y) = turned(p.angle);
             blended.push(
                 p.position,
                 x * size,
                 y * size,
                 p.sprite,
-                [1.3, 1.3, 1.3, alpha],
+                [1., 1., 1., alpha],
             );
         }
         for p in self.shrapnel.live() {

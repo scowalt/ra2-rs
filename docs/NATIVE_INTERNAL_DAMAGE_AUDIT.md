@@ -17,7 +17,7 @@ same file and SHA-256 as in `NATIVE_IMPACT_AUDIT.md`.
 | `0x45fa90` | Effectiveness: `0.5 + 0.5 x HP / maximum HP`. A part at zero HP keeps half its output. |
 | `0x446810`, `0x4f5800`, `0x4ed3c0` | Burst, spin and servo motors run at speed x effectiveness. Burst motors scale their torque too. |
 | `0x4b40a0`, `0x4b40c0` | A battery supplies its rated output x effectiveness, but drains by its rated output. Air tanks do the same (`0x4b4450`). |
-| `0x48e0d0`, `0x48e0b0` | At half HP a motor turns on its smoke emitter, which `0x48dc50` builds from `Arenas\particles\smoke.tga`. An earlier audit read this as switching the motor off. |
+| `0x48e0d0`, `0x4f6dd0`, `0x48e0b0` | At half HP a motor turns on its smoke emitter, which `0x48dc50` builds from `Arenas\particles\smoke.tga`. An earlier audit read this as switching the motor off. By the RTTI of the classes that use these two handlers, the motors are `BurstMotor`, `SpinMotor`, `ServoMotor` and `Steering`. The chassis (`0x44f370`) and every other class (`0x45f2b0`, which `Cannon` reaches through `0x503c00`) start no smoke at half HP. |
 
 Handlers called through `0x44f370` add no score and no damage number for internals.
 
@@ -63,13 +63,15 @@ critical hits and the third destroyed Iceberg. Its control board still had all 4
 Test Robot, Exhibition, events and multiplayer hosts share that code (`gameplay/damage.rs`).
 `ra2_formats::health::internals` lists the parts at mount level 1 when a robot spawns.
 
-Three things differ on purpose.
+Parts at mount level 1 never break off, as at `0x45f2b3`. `PartHealth::fixed` marks them. Direct
+hits and chassis hits take HP from the same pool, `internal`, which only lowers effectiveness. A
+hit on such a part at zero HP does nothing: it adds no score and no damage number.
 
-**A shared pool.** The original never tears off a part fixed to the chassis. The port
-does, when direct hits take all its HP. If chassis damage used the same HP, a light tap could tear off
-a motor that the chassis had worn down. So `PartHealth` counts it separately, in `internal`. It
-lowers effectiveness exactly as in the original, and a part still takes the same amount of direct
-damage to destroy as it did before.
+Three things differ.
+
+**Breaking off.** The port breaks a deeper part off with the hit that takes its last HP. The original
+needs one more hit on a part that is already at zero, and that hit must do more than a limit stored
+in the part (`0x45f2bc` to `0x45f2f5`).
 
 **Supplies.** In the port, motors that need more than the batteries' rated output still run at full
 force (`EDITOR_COMPATIBILITY.md`). That stays true for intact batteries and air tanks. Worn ones
@@ -83,4 +85,6 @@ carry signed chassis HP, the critical-hit count and `internal` so the client pre
 from the host's state. Between event matches, a depleted chassis needs a full repair, but the next
 match starts with no critical hits.
 
-The port does not draw the smoke of half-worn motors.
+Only motors smoke (`ActuatorKind::is_motor`), from half HP down and always equally much. Rate, speed,
+size and life of the puffs are the ones `0x48dc50` sets: 5 per second, 2 units per second upward,
+0.2 to 0.6 units wide and about 0.7 seconds.

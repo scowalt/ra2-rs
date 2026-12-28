@@ -548,18 +548,13 @@ fn run(world: &mut World, mut check: Local<Check>) {
             function_key(world, KeyCode::F1, ButtonState::Released);
             // Exercise detachment and KO through the same scripted damage queue as hazards.
             let mut session = world.resource_mut::<Session>();
-            let part = session.robots[1]
-                .document
-                .as_ref()
-                .unwrap()
-                .components
-                .iter()
-                .position(|c| c.class == "Wheel")
-                .unwrap();
-            session.robots[1]
-                .damage
-                .pending
-                .push((part, 100000., Vec3::ZERO, None));
+            let robot = &mut session.robots[1];
+            let parts = &robot.document.as_ref().unwrap().components;
+            // The wheel breaks off. A motor on the chassis stays on.
+            for class in ["Wheel", "SpinMotor"] {
+                let part = parts.iter().position(|c| c.class == class).unwrap();
+                robot.damage.pending.push((part, 100000., Vec3::ZERO, None));
+            }
         }
         16 => {
             expect_reminder(world, true);
@@ -569,6 +564,14 @@ fn run(world: &mut World, mut check: Local<Check>) {
                     .fragments
                     .is_empty(),
                 "Broken wheel did not detach"
+            );
+            let robot = &world.resource::<Session>().robots[1];
+            let parts = &robot.document.as_ref().unwrap().components;
+            let motor = parts.iter().position(|c| c.class == "SpinMotor").unwrap();
+            let health = &robot.damage.health;
+            assert!(
+                health.operational(motor) && health.parts[motor].fraction() == 0.,
+                "A worn-out motor on the chassis broke off"
             );
             queue_knockout(&mut world.resource_mut::<Session>().robots[1]);
         }

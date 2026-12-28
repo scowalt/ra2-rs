@@ -306,3 +306,49 @@ fn worn_batteries_weaken_intact_motors_and_worn_pistons_waste_no_air() {
     assert!(intact > 0. && worn > 0.);
     assert!(worn < intact * 1.1, "a worn piston wastes air");
 }
+
+#[test]
+#[ignore = "requires original Scout, C.R.U.S.H., Walrus and garage assets (RA2_GAME_DIR)"]
+fn no_hit_tears_a_part_off_the_chassis_but_parts_on_other_parts_still_break_off() {
+    for path in [SCOUT, CRUSH, WALRUS] {
+        let (mut app, document) = settled(path);
+        let point = app
+            .world()
+            .get::<Transform>(robot(&app).bodies[0])
+            .unwrap()
+            .translation;
+        let on_chassis = |i: &usize| document.components[*i].parent == Some(0);
+        let (fixed, carried): (Vec<_>, Vec<_>) =
+            (1..document.components.len()).partition(on_chassis);
+        let hit = |app: &mut App, parts: &[usize]| {
+            robot_mut(app)
+                .damage
+                .pending
+                .extend(parts.iter().map(|&part| (part, 1e6, point, None)));
+            app.update();
+        };
+        for _ in 0..2 {
+            hit(&mut app, &fixed);
+        }
+        let damage = &robot(&app).damage;
+        assert!(damage.fragments.is_empty(), "{path}");
+        assert!(damage.detached_roots.is_empty(), "{path}");
+        for &i in &fixed {
+            let part = &damage.health.parts[i];
+            let class = &document.components[i].class;
+            assert!(damage.health.operational(i), "{path}: {class}");
+            let left = if part.damageable { 0. } else { 1. };
+            assert_eq!(part.fraction(), left, "{path}: {class}");
+        }
+        hit(&mut app, &carried);
+        let health = &robot(&app).damage.health;
+        assert!(
+            carried
+                .iter()
+                .filter(|&&i| health.parts[i].damageable)
+                .all(|&i| !health.operational(i)),
+            "{path}"
+        );
+        assert!(!robot(&app).damage.fragments.is_empty(), "{path}");
+    }
+}

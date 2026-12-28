@@ -79,11 +79,14 @@ pub fn build(
                     .filter(|v| v.is_finite() && *v > 0.)
                     .unwrap_or(category)
             };
-            PartHealth::new(
-                maximum,
-                !d.value("damageable").eq_ignore_ascii_case("false")
-                    && d.value("damageable") != "0",
-            )
+            PartHealth {
+                fixed: robot.components[i].parent == Some(0),
+                ..PartHealth::new(
+                    maximum,
+                    !d.value("damageable").eq_ignore_ascii_case("false")
+                        && d.value("damageable") != "0",
+                )
+            }
         })
         .collect();
     Ok(Health {
@@ -128,6 +131,24 @@ mod tests {
         let before = h.parts[0].maximum;
         r.chassis.hardness *= 2.;
         assert!((build(&r, &defs).unwrap().parts[0].maximum - before * 2.).abs() <= 1.);
+    }
+    #[test]
+    fn only_parts_mounted_straight_on_the_chassis_are_fixed() {
+        let mut r = arena_core::editor::Workshop::new().robot;
+        r.components[0].parent = None;
+        for parent in [0, 1, 2, 0] {
+            let mut part = r.components[0].clone();
+            part.parent = Some(parent);
+            r.components.push(part);
+        }
+        let defs = vec![ComponentDefinition::parse(""); r.components.len()];
+        let fixed: Vec<_> = build(&r, &defs)
+            .unwrap()
+            .parts
+            .iter()
+            .map(|p| p.fixed)
+            .collect();
+        assert_eq!(fixed, [false, true, false, false, true]);
     }
 }
 
