@@ -268,16 +268,24 @@ pub(crate) fn motors_for(
                 } else {
                     1.
                 };
-            // Native velocity motor with a torque cap, fast stroke and slower return.
-            data.set_motor_velocity(
-                axis,
-                (error * if striking { 60. } else { 20. }).clamp(-speed, speed),
-                tuning.motor_damping * if striking { 1.5 } else { 1. },
-            );
+            // A blade below the tires can give under load. Let the capped
+            // motor close the error over a native pass instead of welding it
+            // to the start angle and lifting the wheels clear of the floor.
+            let idle = states[*i].burst_time <= 0.;
+            let yielding = idle && damage.bodies[spec.child].ground_arm;
+            let (rate, damping) = if yielding {
+                let rate = tyres::PASS_HZ as f32;
+                (rate, rate)
+            } else if striking {
+                (60., tuning.motor_damping * 1.5)
+            } else {
+                (20., tuning.motor_damping)
+            };
+            data.set_motor_velocity(axis, (error * rate).clamp(-speed, speed), damping);
             if let Some(limits) = spec.limits {
                 data.set_limits(
                     axis,
-                    if states[*i].burst_time <= 0. && error.abs() < 0.05 {
+                    if idle && !yielding && error.abs() < 0.05 {
                         [spec.start, spec.start]
                     } else {
                         limits

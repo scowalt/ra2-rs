@@ -23,6 +23,8 @@ pub(super) const JOINT_SOFTNESS: SpringCoefficients<f32> = SpringCoefficients {
 };
 /// How far above its place a robot spawns, to drop onto the ground.
 pub(crate) const DROP: f32 = 0.12;
+/// The original floor pass admits contacts up to 100 mm apart (559720).
+const CONTACT_RANGE: f32 = 0.1;
 struct Paint<'a>(&'a [u8]);
 impl TextureSource for Paint<'_> {
     fn read(&self, _: &str) -> Result<TextureBytes, String> {
@@ -76,6 +78,43 @@ fn sensor_reach(sensor: &arena_core::Object, center: Vec3, rotation: Quat) -> Op
         .iter()
         .map(|&p| (rotation.inverse() * (axes * p + offset)).xz().length())
         .reduce(f32::max)
+}
+
+// A polygonal wheel changes height as it rolls. The mean support radius
+// over a revolution is the perimeter of its projected hull divided by 2π.
+fn rolling_radius(mut points: Vec<Vec2>) -> f32 {
+    points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.dedup();
+    if points.len() < 3 {
+        return 0.;
+    }
+    let mut perimeter = 0.;
+    let mut edge: Vec<Vec2> = Vec::new();
+    for _ in 0..2 {
+        edge.clear();
+        for &p in &points {
+            while let [.., a, b] = edge.as_slice() {
+                if (*b - *a).perp_dot(p - *b) > 0. {
+                    break;
+                }
+                edge.pop();
+            }
+            edge.push(p);
+        }
+        perimeter += edge.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>();
+        points.reverse();
+    }
+    perimeter / std::f32::consts::TAU
+}
+
+fn proxy_radius(model: &Model, rotation: Quat) -> Option<f32> {
+    let body = model.all_bodies().into_iter().find(|b| {
+        !b.disabled && b.mass > 0. && b.geometry == CollisionGeometry::TriangleMeshProxy
+    })?;
+    let proxy = model.object(&body.proxy)?;
+    let inverse = rotation.inverse();
+    let radius = rolling_radius(proxy.positions().map(|p| (inverse * p).xz()).collect());
+    (radius > 0.).then_some(radius)
 }
 
 fn bottom(parts: &damage::BodyParts, frame: Mat4) -> f32 {
@@ -168,6 +207,7 @@ pub(crate) fn robot(
         })
         .collect();
     let chassis_inverse = rest[0].inverse();
+    let mut tread_offsets = vec![0.; rig.bodies.len()];
     let mut cache = TextureCache::default();
     for (body_index, body) in rig.bodies.iter().enumerate() {
         let mut parts = damage::BodyParts::default();
@@ -190,9 +230,11 @@ pub(crate) fn robot(
                         arena_runtime::robot::wheel_collider(&asset.model)
                     && let Some(cylinder) = shape.raw.as_round_cylinder()
                 {
-                    parts
-                        .wheels
-                        .push((i, cylinder.inner_shape.radius + cylinder.border_radius));
+                    let radius = cylinder.inner_shape.radius + cylinder.border_radius;
+                    parts.wheels.push((i, radius));
+                    if let Some(proxy) = proxy_radius(&asset.model, rotation) {
+                        tread_offsets[body_index] = radius - proxy;
+                    }
                     // Passive/caster wheels keep Rapier friction. In particular,
                     // a caster may share the chassis body: disabling its whole
                     // compound material would also remove hull-floor friction.
@@ -524,6 +566,14 @@ pub(crate) fn robot(
         garage.damage.bodies.push(parts);
     }
     let hull_bottom = bottom(&garage.damage.bodies[0], rest[0]);
+    let tread_bottom = garage
+        .damage
+        .bodies
+        .iter()
+        .zip(&rest)
+        .filter(|(parts, _)| !parts.wheels.is_empty())
+        .map(|(parts, &frame)| bottom(parts, frame))
+        .fold(f32::INFINITY, f32::min);
     for (i, j) in rig.joints.iter().enumerate() {
         if missing.contains(&j.component) || empty_bodies.contains(&j.child) {
             continue;
@@ -543,11 +593,17 @@ pub(crate) fn robot(
         };
         let parent_delta = rest[j.parent] * rig.bodies[j.parent].frame.inverse();
         let posed_axis = parent_delta.transform_vector3(axis).normalize();
-        let parts = &garage.damage.bodies[j.child];
+        let parts = &mut garage.damage.bodies[j.child];
+        if j.kind == ActuatorKind::Burst {
+            // The blade and tires share the floor pass, but the hull is out of reach.
+            let blade = bottom(parts, rest[j.child]);
+            parts.ground_arm = hull_bottom - blade > CONTACT_RANGE
+                && (0.0..CONTACT_RANGE).contains(&(tread_bottom - blade));
+        }
         let rate = tyres::PASS_HZ as f32;
         let support = (j.kind == ActuatorKind::Spin && !parts.wheels.is_empty())
             .then(|| hull_bottom - bottom(parts, rest[j.child]))
-            .filter(|gap| *gap != 0. && gap.abs() < 0.1)
+            .filter(|gap| *gap != 0. && gap.abs() < CONTACT_RANGE)
             .and_then(|gap| {
                 let z = posed_axis.cross(Vec3::Y).try_normalize()?;
                 let inverse_mass = |i: usize| rig.bodies[i].mass.max(0.01).recip();
@@ -589,7 +645,16 @@ pub(crate) fn robot(
             // its return velocity to -gap/dt (535a50). Rapier solves both at
             // once. Both bodies move, so use their reduced mass to turn the
             // requested change in relative speed into a force along the load axis.
-            let rest = if gap < 0. { -sag } else { 0. };
+            // Keep the smooth tire on the floor, but load the axle only by
+            // how far the original collision proxy projects below the hull.
+            let offset = tread_offsets[j.child];
+            let rest = if gap < 0. {
+                -sag
+            } else if parts.wheels.len() == 1 && offset > 0. && offset < gap {
+                offset
+            } else {
+                0.
+            };
             joint.raw.locked_axes.remove(JointAxesMask::LIN_Y);
             joint.set_motor_model(JointAxis::LinY, MotorModel::ForceBased);
             joint.set_motor_position(JointAxis::LinY, rest, mass * rate * rate, mass * rate);
@@ -657,4 +722,23 @@ pub(crate) fn read(catalog: &Catalog, path: &str) -> Result<(Model, FileTextures
         .decode(&std::fs::read(file).map_err(|e| e.to_string())?)?
         .model;
     Ok((model, FileTextures::new(file.parent().unwrap())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_support_uses_the_outline_not_hubs_or_repeated_rim_vertices() {
+        let radius = rolling_radius(vec![
+            Vec2::ONE,
+            Vec2::ZERO,
+            Vec2::NEG_ONE,
+            Vec2::X,
+            Vec2::ONE,
+            Vec2::new(-1., 1.),
+            Vec2::new(1., -1.),
+        ]);
+        assert!((radius * std::f32::consts::TAU - 8.).abs() < 1e-5);
+    }
 }
