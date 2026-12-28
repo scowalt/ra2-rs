@@ -154,10 +154,37 @@ pub fn weigh(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
 /// body rotation. Attachment records already describe connector-local frames.
 /// Preserve mesh scale and source vertices/UVs. Scene imports do not use this.
 pub fn bind_model(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
-    match seat_baked_meshes(model) {
+    let bound = match seat_baked_meshes(model) {
         Some(seated) => bind_to_master(&seated, definition).or(Some(seated)),
         None => bind_to_master(model, definition),
+    };
+    seat_drawn_meshes(bound.as_ref().unwrap_or(model)).or(bound)
+}
+
+/// Seat a body's meshes in the frame of the body when its drawn mesh is anywhere else.
+///
+/// The original places both meshes there and ignores the transforms of their nodes (4b0073,
+/// 4b0650). A body nested in another one keeps its nodes (4aff28).
+fn seat_drawn_meshes(model: &Model) -> Option<Model> {
+    let mut seated: Option<Model> = None;
+    for body in &model.bodies {
+        let index = |name: &str| {
+            let named = |o: &Object| o.name.eq_ignore_ascii_case(name);
+            model.objects.iter().position(named)
+        };
+        let Some(drawn) = index(&body.name) else {
+            continue;
+        };
+        let transform = model.objects[drawn].transform;
+        if transform.abs_diff_eq(body.transform, 0.00001) {
+            continue;
+        }
+        let objects = &mut seated.get_or_insert_with(|| model.clone()).objects;
+        for mesh in [Some(drawn), index(&body.proxy)].into_iter().flatten() {
+            objects[mesh].transform = body.transform;
+        }
     }
+    seated
 }
 
 fn bind_to_master(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
@@ -603,8 +630,21 @@ mod tests {
         assert_eq!(bound.bounds(), Some((Vec3::ZERO, Vec3::ONE)));
         assert!(bind_model(&bound, &ComponentDefinition::parse("")).is_none());
 
+        // Two meshes that agree with each other but not with their body (King B's armour).
+        baked.objects[0].transform = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
         baked.objects[1].transform = baked.objects[0].transform;
-        assert!(bind_model(&baked, &ComponentDefinition::parse("")).is_none());
+        let bound = bind_model(&baked, &ComponentDefinition::parse("")).unwrap();
+        assert!(bound.objects.iter().all(|o| o.transform == Mat4::IDENTITY));
+        // In a body nested in another one, the original uses the node.
+        let mut nested = baked.clone();
+        let outer = Body {
+            name: "group".into(),
+            proxy: String::new(),
+            ..nested.bodies[0].clone()
+        };
+        let inner = std::mem::replace(&mut nested.bodies[0], outer);
+        nested.bodies[0].children.push(inner);
+        assert!(bind_model(&nested, &ComponentDefinition::parse("")).is_none());
 
         // Only the collision node moved, in a part with a second body (the TWM3R motor).
         let mut motor = baked.clone();
