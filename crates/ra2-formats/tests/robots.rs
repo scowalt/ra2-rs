@@ -338,6 +338,72 @@ fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
 }
 
 #[test]
+fn saved_offsets_follow_robot_axes_after_a_burst_motor_takes_its_start_angle() {
+    use arena_core::{JointKind, ModelJoint};
+    use ra2_formats::{components::ComponentDefinition, pose};
+
+    let mut robot = bot::decode(&fixture(12, 4)).unwrap();
+    robot.components[1].class = "BurstMotor".into();
+    robot.components[1].mounting = Default::default();
+    robot.components[1]
+        .settings
+        .insert("start_angle".into(), "1.2".into());
+    robot.components[2].parent = Some(1);
+    robot.components[2].parent_mount = 2;
+    robot.components[3].parent = Some(2);
+    let mut part = robot.chassis.model.clone().unwrap();
+    part.attachments.push(Attachment {
+        name: "input".into(),
+        transform: Mat4::IDENTITY,
+        properties: BTreeMap::from([("id".into(), "1".into())]),
+    });
+    let mut motor = part.clone();
+    motor.attachments.push(Attachment {
+        name: "output".into(),
+        transform: Mat4::from_translation(Vec3::Y),
+        properties: BTreeMap::from([("id".into(), "2".into()), ("host".into(), "arm".into())]),
+    });
+    motor.joints.push(ModelJoint {
+        name: "hinge".into(),
+        bodies: ["base".into(), "arm".into()],
+        pivot: Vec3::ZERO,
+        axis: Vec3::X,
+        kind: JointKind::Hinge {
+            limited: false,
+            friction: 0.,
+            limits: [0.; 2],
+        },
+    });
+    let models = [
+        robot.chassis.model.clone().unwrap(),
+        motor,
+        part.clone(),
+        part,
+    ]
+    .map(|model| ResolvedComponent {
+        key: "part".into(),
+        model: Arc::new(model),
+        hidden: false,
+    });
+    let definitions = models.each_ref().map(|_| ComponentDefinition::parse(""));
+    let offset = Vec3::Z * 0.63;
+    robot.components[2].mounting.position = offset;
+    let frozen = pose::freeze(&robot, &models, &definitions).unwrap();
+    let anchor = frozen.models[1].model.attachments[1]
+        .transform
+        .w_axis
+        .truncate();
+    assert!(!anchor.abs_diff_eq(Vec3::Y, 0.001));
+    for i in [2, 3] {
+        let actual = frozen.assembly.parts[i].transform.w_axis.truncate() - anchor;
+        assert!(
+            actual.abs_diff_eq(offset, 0.00001),
+            "part {i}: {actual}, expected {offset}"
+        );
+    }
+}
+
+#[test]
 fn cfz_roundtrip_bounds_and_case_insensitive_keys() {
     fn block(data: &[u8]) -> Vec<u8> {
         let mut encoder =
