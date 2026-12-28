@@ -1690,6 +1690,46 @@ fn forward_heading_rotates_whole_garage_robot_and_preserves_wiring() {
 }
 
 #[test]
+#[ignore = "requires community Widow's Revenge and its parts in RA2_GAME_DIR"]
+fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
+    for direction in [-1., 1.] {
+        let (mut app, robot) = native_garage("Robot Designs/Widow's Revenge.bot");
+        for _ in 0..240 {
+            app.update();
+        }
+        let garage = app.world().resource::<Garage>();
+        let body = garage.bodies[0];
+        let rotation = |app: &App| app.world().get::<Transform>(body).unwrap().rotation;
+        let start = rotation(&app);
+        assert!(
+            (start * Vec3::Y).angle_between(Vec3::Y).to_degrees() > 5.,
+            "expected the tilted start"
+        );
+        let mut stick = crate::touch::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+        let levels = stick.levels(0., direction);
+        apply_key_levels(&mut app, &robot, |code| {
+            levels
+                .iter()
+                .find(|(key, _)| *key == code)
+                .map_or(0., |&(_, level)| level)
+        });
+        let mut last = (start * Vec3::NEG_Z).xz();
+        let mut turn = 0.;
+        for _ in 0..150 {
+            app.update();
+            let nose = (rotation(&app) * Vec3::NEG_Z).xz();
+            turn -= last.angle_to(nose).to_degrees();
+            last = nose;
+        }
+        println!("Widow turn {direction}: {turn:.2} degrees");
+        assert!(
+            direction * turn > 5.,
+            "stuck or turned the wrong way: {turn:.2} degrees"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires community Wheelosaurus and its parts in RA2_GAME_DIR"]
 fn wheelosaurus_drives_on_its_discs_without_somersaulting() {
     let (mut app, robot) = native_garage("Robot Designs/Wheelosaur-azer-us.bot");
