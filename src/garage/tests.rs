@@ -3168,7 +3168,7 @@ fn hitting_garage_wall(app: &App) -> bool {
     let sim = context.get::<RapierContextSimulation>().unwrap();
     let colliders = context.get::<RapierContextColliders>().unwrap();
     let bodies = context.get::<RapierRigidBodySet>().unwrap();
-    // The garage floor and walls share a collider. Only a wall pushes sideways.
+    let sideways = |normal: Vec3| normal.y.abs() < 0.5;
     sim.contact_pairs(colliders, bodies).any(|pair| {
         [pair.collider1(), pair.collider2()]
             .into_iter()
@@ -3176,7 +3176,7 @@ fn hitting_garage_wall(app: &App) -> bool {
             .any(|e| garage.environment.contains(&e))
             && pair
                 .solver_manifolds()
-                .any(|m| m.normal().y.abs() < 0.5 && m.points().any(|c| c.impulse() > 0.))
+                .any(|m| sideways(m.normal()) && m.points().any(|c| c.impulse() > 0.))
     })
 }
 
@@ -3265,7 +3265,6 @@ fn community_robot_stays_upright_when_it_drives_into_the_garage_wall() {
         assert!(steps < 480, "robot did not reach the wall");
     };
     let reached = drive.forward(&app);
-    // Keep pushing against the wall, then let go.
     for _ in 0..120 {
         tilt = tilt.max(drive.step(&mut app));
     }
@@ -3285,12 +3284,7 @@ fn community_robot_stays_upright_when_it_drives_into_the_garage_wall() {
     assert!(end < 5., "robot did not settle level: {end:.1} deg");
 }
 
-#[test]
-#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
-fn community_robot_drives_and_actuates_weapons_in_garage() {
-    let (mut app, robot) = native_garage(&community_crusher());
-    app.update();
-    // Razer travels farther in two seconds than the distance to the garage wall.
+fn double_garage_length(app: &mut App) {
     let shell = *app
         .world()
         .resource::<Garage>()
@@ -3299,6 +3293,14 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
         .find(|e| app.world().get::<Collider>(**e).is_some())
         .unwrap();
     app.world_mut().get_mut::<Transform>(shell).unwrap().scale.z *= 2.;
+}
+
+#[test]
+#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
+fn community_robot_drives_and_actuates_weapons_in_garage() {
+    let (mut app, robot) = native_garage(&community_crusher());
+    app.update();
+    double_garage_length(&mut app);
     for _ in 1..240 {
         app.update();
     }
