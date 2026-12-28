@@ -1742,6 +1742,17 @@ fn elvis_turns_slowly_instead_of_sticking_or_spinning_on_its_hull() {
 }
 
 #[test]
+#[ignore = "requires community Enderbot and Rick and their parts in RA2_GAME_DIR"]
+fn wide_drive_wheels_do_not_brake_a_pivot_turn() {
+    check_stick_turns("Robot Designs/Enderbot.bot", 240, |_, turn| {
+        assert!(turn > 360., "Enderbot turned {turn:.2} degrees");
+    });
+    check_stick_turns("Robot Designs/Rick.bot", 240, |_, turn| {
+        assert!(turn > 90., "Rick turned {turn:.2} degrees");
+    });
+}
+
+#[test]
 #[ignore = "requires community Wheelosaurus and its parts in RA2_GAME_DIR"]
 fn wheelosaurus_drives_on_its_discs_without_somersaulting() {
     let (mut app, robot) = native_garage("Robot Designs/Wheelosaur-azer-us.bot");
