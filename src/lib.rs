@@ -1,4 +1,5 @@
 mod battle;
+mod camera_light;
 mod config;
 mod content;
 mod controls_reminder;

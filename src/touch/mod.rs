@@ -193,7 +193,13 @@ const MODE_START_PX: f32 = 12.0;
 fn follow_settings(
     settings: Res<crate::settings::EngineSettings>,
     mut cameras: Query<&mut Msaa, Added<Camera3d>>,
-    mut lights: Query<&mut DirectionalLight, Added<DirectionalLight>>,
+    mut lights: Query<
+        &mut DirectionalLight,
+        (
+            Added<DirectionalLight>,
+            Without<crate::camera_light::CameraLight>,
+        ),
+    >,
 ) {
     for mut msaa in &mut cameras {
         *msaa = settings.anti_aliasing();

@@ -95,6 +95,22 @@ cargo clippy -p ra2-rs --all-targets --offline --locked -- -D warnings
 из-за малого остатка данных после последнего индекса. Новый тест также проверяет,
 что экспорт не помечает слот команды сохранённым, а импорт требует сохранения.
 
+## Workshop light
+
+The game's Direct3D calls were logged while it ran, and the addresses read in the executable.
+
+| What | The original |
+| --- | --- |
+| Light of each 3D view | One white point light at the view's camera, made with the view (`0x48cb10`). Its position equaled the camera's at every angle logged. It does not fade with distance (`0x5b9f40`) and casts no shadows. |
+| Ambient light | `0x262626`, about 15% (`0x58f3b0`), times each material's ambient color. |
+| Test Robot | The two lights of `practice_arena.gmf` and the same light at the camera. |
+| Match | Only the lights of the arena's own file. None at the camera. |
+
+`src/camera_light.rs` copies the camera's light. It is directional, because Bevy's point lights fade
+with distance. Bevy also adds up light in linear color, so half-lit surfaces look a little brighter
+than in the original. Test Robot and matches still have a fixed light of our own in place of the
+arena's.
+
 ## Явные отличия
 
 Пиксельная идентичность всех экранов не заявляется: освещение 3D, отдельные
