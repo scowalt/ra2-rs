@@ -506,7 +506,7 @@ pub(crate) fn contacts(
                 }
             }
         }
-        for hit in hits.into_values() {
+        for mut hit in hits.into_values() {
             let Hit {
                 component,
                 amount,
@@ -518,10 +518,15 @@ pub(crate) fn contacts(
             let received = garage.damage.health.received;
             // Native 45f2b0 changes the hit component's HP. A mount transmits
             // physical impulse, not an invented 50% damage tax to the chassis.
-            let source = source_ids.get(&credited).copied();
-            let event = garage
-                .damage
-                .hurt(component, amount, point, source, to_chassis);
+            let event = if amount >= 10. {
+                let source = source_ids.get(&credited).copied();
+                garage
+                    .damage
+                    .hurt(component, amount, point, source, to_chassis)
+            } else {
+                hit.mark = None;
+                None
+            };
             let destroyed = event.is_some_and(|e| e.destroyed);
             if destroyed && component > 0 {
                 broken.push(component);
@@ -737,4 +742,78 @@ pub(crate) fn detach(
             .insert(RigidBody::Fixed);
     }
     garage.damage.fragments.push(fragment);
+}
+
+#[test]
+fn contacts_spark_but_damage_and_marks_start_at_ten_hp() {
+    use crate::garage::Garage;
+    use arena_core::health::PartHealth;
+
+    let results = [5.555882, 12.799998, 12.8, 12.800001].map(|speed| {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            RapierPhysicsPlugin::<NoUserData>::default(),
+        ))
+        .insert_resource(TimestepMode::Fixed {
+            dt: crate::STEP as f32,
+            substeps: 1,
+        })
+        .init_resource::<Assets<Mesh>>()
+        .add_systems(PostUpdate, capture.before(PhysicsSet::SyncBackend))
+        .add_systems(PostUpdate, contacts.after(PhysicsSet::Writeback));
+        let world = app.world_mut();
+        let context = world.spawn(arena_runtime::physics::simulation()).id();
+        let link = RapierContextEntityLink(context);
+        let collider = Collider::ball(0.5);
+        world.spawn((collider.clone(), Transform::from_xyz(1., 0., 0.), link));
+        let mut robot = RobotInstance::new(0, context, default());
+        robot.active = true;
+        robot.running = true;
+        robot.damage.age = 1.;
+        let body = world.spawn((
+            RobotBody,
+            RigidBody::Dynamic,
+            collider.clone(),
+            Transform::IDENTITY,
+            Velocity::linear(Vec3::X * speed),
+            ReadWorldMassProperties::default(),
+            link,
+        ));
+        robot.bodies.push(body.id());
+        robot.damage.health.parts.push(PartHealth::new(20., true));
+        robot.damage.bodies.push(BodyParts {
+            solids: vec![Solid {
+                component: 0,
+                tool: false,
+                profile: default(),
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                collider,
+            }],
+            ..default()
+        });
+        app.insert_resource(Garage::simulation(robot));
+        app.update();
+
+        let damage = &app.world().resource::<Garage>().damage;
+        let strike = damage.strikes[0];
+        assert!(strike.burst().sparks > 0);
+        (
+            strike.hp,
+            damage.health.parts[0].current,
+            damage.impacts.len(),
+            strike.mark,
+        )
+    });
+    assert_eq!(
+        results,
+        [
+            (4.340533, 20., 0, None),
+            (9.999999, 20., 0, None),
+            (10., 10., 1, Some(Mark::Batter)),
+            (10.000001, 9.999999, 1, Some(Mark::Batter)),
+        ]
+    );
 }

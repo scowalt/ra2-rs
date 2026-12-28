@@ -9,9 +9,10 @@ read. Write "plugin" if this goes beyond the original and lives in src/plugins, 
 
 ## Evidence
 
-<!-- What did you test? When the original game offers a comparison, show before, after and the
-original together. Use the same robot, setup and inputs. Sync recordings when timing matters.
-A labeled screenshot is fine for a static result. Note any differences in setup or missing reference. -->
+<!-- Attach the video from tools/ci/demo.py make here. Show Before, After and Original game
+side by side in the game itself. Match robots, setup and inputs. Align the action and note any
+differences. Charts can supplement the recordings, not replace them. See AGENTS.md for a static
+comparison image or a plain “No comparison:” paragraph explaining why comparison is impossible. -->
 
 ## Merge Danger
 

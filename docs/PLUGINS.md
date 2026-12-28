@@ -10,6 +10,8 @@ correct in the core, not plugins.
 ## Switching them on
 
 - **Options > Plugins** lists every plugin. **OK** applies the switches at once, without a restart.
+- **Options > Video > FPS Counter** controls the same switch as **FPS Counter** on the Plugins tab.
+  It works even when **Status Messages** is off.
 - On desktop, `--plugins commentary,enhanced-menus` switches plugins on for one run and saves nothing.
   The off-screen `--*-check` runs start from default settings, so they need it.
 
@@ -34,6 +36,7 @@ when switching categories.
 | `commentary` | The announcer remarks on hits, traps, flips, stalls and knockouts. | The announcer is silent between "Begin" and "End". |
 | `round-calls` | The announcer opens each round when the bracket appears. | The bracket is silent. |
 | `cut-fades` | Introductions dip to black at camera cuts and where the match camera takes over. | Hard cuts. Only the opening fades from black. |
+| `fps-counter` | Shows frames per second just left of the upper-right robot panel during a match. | The Video tab has no frame rate switch. |
 | `auto-gamepad` | The left stick drives. Free pad inputs press the robot's other keys. If a saved pad is missing, any connected pad can take its place. | Wiring assigns each input to a key or to a particular control on a particular joystick. A missing joystick gives no input. |
 | `enhanced-menus` | Quick Import fills the first empty slot when none is selected. Repair All repairs as many parts as time permits. | Import Bot waits for a slot selection. The repair bench has Repair Item and Finished. |
 | `twelve-control-wiring` | Always show twelve Wiring slots, even when the fourth column is empty. | Nine slots unless a saved control needs a fourth column. |
@@ -79,6 +82,7 @@ default:
 | `editor::WorkshopLayout`, set before each frame's input | fit the controls and select the first available part when changing categories | `twelve-control-wiring`, `keep-selected-part` |
 | `battle::Session::trap_strikes`, the traps that struck in the last step | nobody reads it | `commentary` |
 | `battle::Darkness`, how black the scene is in this frame | the fade at the opening | `cut-fades` |
+| `frontend::options::PluginList::video_switch`, a switch to show on the Video tab too | no extra row | `fps-counter` |
 | `touch::HardwareKeys`, the physical keys held this frame | combine them with touch buttons as pressed | `keyboard-arrows` |
 | `gamepad::Pads`, extra key and missing-device levels for this frame | no extra input | `auto-gamepad` |
 | `multiplayer::rules::Wanted`, what the host adds to online play in this frame | nothing | `computer-takeover`, `shared-textures` |
