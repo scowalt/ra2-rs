@@ -1689,11 +1689,9 @@ fn forward_heading_rotates_whole_garage_robot_and_preserves_wiring() {
     }
 }
 
-#[test]
-#[ignore = "requires community Widow's Revenge and its parts in RA2_GAME_DIR"]
-fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
+fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) {
     for direction in [-1., 1.] {
-        let (mut app, robot) = native_garage("Robot Designs/Widow's Revenge.bot");
+        let (mut app, robot) = native_garage(path);
         for _ in 0..240 {
             app.update();
         }
@@ -1701,10 +1699,7 @@ fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
         let body = garage.bodies[0];
         let rotation = |app: &App| app.world().get::<Transform>(body).unwrap().rotation;
         let start = rotation(&app);
-        assert!(
-            (start * Vec3::Y).angle_between(Vec3::Y).to_degrees() > 5.,
-            "expected the tilted start"
-        );
+        let tilt = (start * Vec3::Y).angle_between(Vec3::Y).to_degrees();
         let mut stick = crate::touch::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
         let levels = stick.levels(0., direction);
         apply_key_levels(&mut app, &robot, |code| {
@@ -1715,18 +1710,32 @@ fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
         });
         let mut last = (start * Vec3::NEG_Z).xz();
         let mut turn = 0.;
-        for _ in 0..150 {
+        for _ in 0..ticks {
             app.update();
             let nose = (rotation(&app) * Vec3::NEG_Z).xz();
             turn -= last.angle_to(nose).to_degrees();
             last = nose;
         }
-        println!("Widow turn {direction}: {turn:.2} degrees");
-        assert!(
-            direction * turn > 5.,
-            "stuck or turned the wrong way: {turn:.2} degrees"
-        );
+        println!("{path} turn {direction}: {turn:.2} degrees");
+        check(tilt, direction * turn);
     }
+}
+
+#[test]
+#[ignore = "requires community Widow's Revenge and its parts in RA2_GAME_DIR"]
+fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
+    check_stick_turns("Robot Designs/Widow's Revenge.bot", 150, |tilt, turn| {
+        assert!(tilt > 5., "expected the tilted start");
+        assert!(turn > 5., "stuck or turned the wrong way: {turn:.2} degrees");
+    });
+}
+
+#[test]
+#[ignore = "requires community Elvis and its parts in RA2_GAME_DIR"]
+fn elvis_turns_slowly_instead_of_sticking_or_spinning_on_its_hull() {
+    check_stick_turns("Robot Designs/Elvis.bot", 150, |_, turn| {
+        assert!((5.0..45.0).contains(&turn), "turned {turn:.2} degrees");
+    });
 }
 
 #[test]
