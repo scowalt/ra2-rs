@@ -165,9 +165,11 @@ impl Reader<'_> {
             return Err(self.error("Submaterial count mismatch"));
         }
         let mut materials = BTreeMap::new();
-        for _ in 0..count {
+        // Meshes name a material by its place in the list. The original ignores the stored ID
+        // (5c07f0, 5c0320), which some fan exports get wrong.
+        for index in 0..count {
             let c = self.chunk(8)?;
-            let id = self.u32()? as usize;
+            self.u32()?;
             let name = self.string()?;
             let _class = self.string()?;
             self.take(4)?; // ambient
@@ -210,25 +212,18 @@ impl Reader<'_> {
                 .iter()
                 .find(|(kind, _)| *kind == 6)
                 .map(|(_, t)| t.clone());
-            if materials.contains_key(&id) {
-                self.report.warnings.push(format!(
-                    "Material {id} is defined again at 0x{:x}; keeping the first definition",
-                    c.offset
-                ));
-            } else {
-                materials.insert(
-                    id,
-                    Material {
-                        name,
-                        color,
-                        alpha,
-                        two_sided,
-                        texture,
-                        opacity_texture,
-                        submaterials,
-                    },
-                );
-            }
+            materials.insert(
+                index,
+                Material {
+                    name,
+                    color,
+                    alpha,
+                    two_sided,
+                    texture,
+                    opacity_texture,
+                    submaterials,
+                },
+            );
             self.finish(&c);
         }
         self.finish(&chunk);

@@ -292,29 +292,26 @@ fn community_simulation_record_with_nan_settings_decodes() {
 }
 
 #[test]
-fn community_duplicate_material_identifier_keeps_the_first_definition() {
+fn community_materials_are_numbered_by_position_whatever_their_identifiers_say() {
     let bytes = fixture();
     let marker = [7u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
     let list = bytes.windows(8).position(|w| w == marker).unwrap();
     let length = u32::from_le_bytes(bytes[list + 8..list + 12].try_into().unwrap()) as usize;
     let material = bytes[list + 16..list + 12 + length].to_vec();
+    let mut unnamed = material.clone();
+    let id = 12; // after the record header
+    assert_eq!(unnamed[id..id + 4], 0u32.to_le_bytes());
+    unnamed[id..id + 4].copy_from_slice(&7u32.to_le_bytes());
     let mut payload = vec![];
     int(&mut payload, 2);
+    payload.extend(&unnamed);
     payload.extend(&material);
-    payload.extend(&material);
-    let mut duplicated = bytes[..list].to_vec();
-    duplicated.extend(chunk(7, 2, payload));
-    duplicated.extend(&bytes[list + 12 + length..]);
-    let imported = GmfDecoder.decode(&duplicated).unwrap();
-    assert_eq!(imported.model.materials.len(), 1);
-    assert!(imported.model.materials[&0].texture.is_some());
-    assert!(
-        imported
-            .report
-            .warnings
-            .iter()
-            .any(|w| w.contains("defined again"))
-    );
+    let mut edited = bytes[..list].to_vec();
+    edited.extend(chunk(7, 2, payload));
+    edited.extend(&bytes[list + 12 + length..]);
+    let materials = GmfDecoder.decode(&edited).unwrap().model.materials;
+    assert_eq!(materials.keys().copied().collect::<Vec<_>>(), [0, 1]);
+    assert!(materials.values().all(|m| m.texture.is_some()));
 }
 
 #[test]
