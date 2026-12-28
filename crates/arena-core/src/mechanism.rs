@@ -10,6 +10,8 @@ pub struct RigBody {
     pub name: String,
     pub frame: Mat4,
     pub mass: f32,
+    /// Parts attached to a body take on its friction. Their own is not used.
+    pub friction: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ActuatorKind {

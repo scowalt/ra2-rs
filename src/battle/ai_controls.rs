@@ -763,6 +763,7 @@ pub(super) mod tests {
                 name: String::new(),
                 frame: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
                 mass: 1.0,
+                friction: 0.3,
             })
             .collect();
         rig.component_bodies = vec![0, 0, 0, 0, 1, 2];
@@ -1224,6 +1225,7 @@ pub(super) mod tests {
                 name: String::new(),
                 frame: Mat4::from_translation(Vec3::new(0.0, 0.0, z)),
                 mass: 1.0,
+                friction: 0.3,
             });
         }
         rig.component_bodies.extend([2, 4]);

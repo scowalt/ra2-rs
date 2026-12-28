@@ -64,15 +64,18 @@ fn wheel_center(model: &Model) -> Option<Vec3> {
     (total > 0.).then(|| weighted / total)
 }
 
-// The original loads `contact` at its rigid pose, without the display scale.
-fn sensor_reach(sensor: &arena_core::Object, center: Vec3, rotation: Quat) -> Option<f32> {
-    let frame = sensor.transform;
-    let axes = Mat3::from_cols(
+// Both the ground sensor and the original box use the rigid pose, not the display scale.
+fn rigid_axes(frame: Mat4) -> Option<Mat3> {
+    Some(Mat3::from_cols(
         frame.x_axis.truncate().try_normalize()?,
         frame.y_axis.truncate().try_normalize()?,
         frame.z_axis.truncate().try_normalize()?,
-    );
-    let offset = frame.w_axis.truncate() - center;
+    ))
+}
+
+fn sensor_reach(sensor: &arena_core::Object, center: Vec3, rotation: Quat) -> Option<f32> {
+    let axes = rigid_axes(sensor.transform)?;
+    let offset = sensor.transform.w_axis.truncate() - center;
     sensor
         .vertices
         .iter()
@@ -107,14 +110,38 @@ fn rolling_radius(mut points: Vec<Vec2>) -> f32 {
     perimeter / std::f32::consts::TAU
 }
 
-fn proxy_radius(model: &Model, rotation: Quat) -> Option<f32> {
-    let body = model.all_bodies().into_iter().find(|b| {
-        !b.disabled && b.mass > 0. && b.geometry == CollisionGeometry::TriangleMeshProxy
-    })?;
-    let proxy = model.object(&body.proxy)?;
+fn support_radius(model: &Model, rotation: Quat) -> Option<f32> {
+    let body = model
+        .all_bodies()
+        .into_iter()
+        .find(|b| !b.disabled && b.mass > 0.)?;
+    let rim = match body.geometry {
+        CollisionGeometry::TriangleMeshProxy => model.object(&body.proxy)?,
+        CollisionGeometry::TriangleMesh | CollisionGeometry::Box => model.object(&body.name)?,
+        _ => return None,
+    };
     let inverse = rotation.inverse();
-    let radius = rolling_radius(proxy.positions().map(|p| (inverse * p).xz()).collect());
+    let points = if body.geometry == CollisionGeometry::Box {
+        let axes = rigid_axes(rim.transform)?;
+        rim.vertices
+            .iter()
+            .map(|&p| (inverse * (axes * p)).xz())
+            .collect()
+    } else {
+        rim.positions().map(|p| (inverse * p).xz()).collect()
+    };
+    let radius = rolling_radius(points);
     (radius > 0.).then_some(radius)
+}
+
+// A hanging wheel can rotate about its centre of mass while its pivot
+// drops. The same vertical impulse moves an off-centre pivot farther.
+fn pivot_inverse_mass(parts: &damage::BodyParts, frame: Mat4, pivot: Vec3) -> f32 {
+    let m = mass::properties(&parts.solids, &parts.masses);
+    let arm = pivot - m.local_center_of_mass;
+    let twist = arm.cross(frame.inverse().transform_vector3(Vec3::Y));
+    let local = m.principal_inertia_local_frame.inverse() * twist;
+    (local * local / m.principal_inertia.max(Vec3::splat(1e-6))).element_sum()
 }
 
 fn bottom(parts: &damage::BodyParts, frame: Mat4) -> f32 {
@@ -213,7 +240,6 @@ pub(crate) fn robot(
         let mut parts = damage::BodyParts::default();
         let inverse = body.frame.inverse();
         let mut visual_models = vec![];
-        let mut friction = 0.3_f32;
         let mut wheel_contact = false;
         let mut treads = tyres::Tyres::default();
         for (i, asset) in models.iter().enumerate().filter(|(_, a)| !a.hidden) {
@@ -232,8 +258,15 @@ pub(crate) fn robot(
                 {
                     let radius = cylinder.inner_shape.radius + cylinder.border_radius;
                     parts.wheels.push((i, radius));
-                    if let Some(proxy) = proxy_radius(&asset.model, rotation) {
-                        tread_offsets[body_index] = radius - proxy;
+                    if let Some(support) = support_radius(&asset.model, rotation) {
+                        // The centre of an eccentric tire revolves around the
+                        // shaft. Its initial height is not its mean height.
+                        let frame = rest[body_index] * inverse * assembly.parts[i].transform;
+                        let axle = frame.transform_vector3(rotation * Vec3::Y).normalize();
+                        let arm =
+                            rest[body_index].w_axis.truncate() - frame.transform_point3(center);
+                        tread_offsets[body_index] =
+                            radius - support + arm.reject_from_normalized(axle).y;
                     }
                     // Passive/caster wheels keep Rapier friction. In particular,
                     // a caster may share the chassis body: disabling its whole
@@ -270,6 +303,7 @@ pub(crate) fn robot(
                             axle: (inverse * assembly.parts[i].transform)
                                 .transform_vector3(rotation * Vec3::Y)
                                 .normalize(),
+                            friction: body.friction,
                             grip: definitions[i]
                                 .value("grip")
                                 .parse::<f32>()
@@ -283,11 +317,6 @@ pub(crate) fn robot(
                         });
                     }
                 }
-                friction = definitions[i]
-                    .value("grip")
-                    .parse::<f32>()
-                    .unwrap_or(1.0)
-                    .max(0.0);
             }
             let mass = if i == 0 {
                 if body_index == 0 {
@@ -453,17 +482,10 @@ pub(crate) fn robot(
                 &parts.masses,
             ))
         };
-        let grip = treads.0.first().map_or(
-            Friction {
-                coefficient: friction,
-                combine_rule: if wheel_contact {
-                    CoefficientCombineRule::Max
-                } else {
-                    CoefficientCombineRule::Average
-                },
-            },
-            tyres::Tread::material,
-        );
+        let grip = treads
+            .0
+            .first()
+            .map_or_else(|| tyres::material(body.friction), tyres::Tread::material);
         if !wheel_contact
             && rig
                 .joints
@@ -593,13 +615,14 @@ pub(crate) fn robot(
         };
         let parent_delta = rest[j.parent] * rig.bodies[j.parent].frame.inverse();
         let posed_axis = parent_delta.transform_vector3(axis).normalize();
-        let parts = &mut garage.damage.bodies[j.child];
+        let bodies = &mut garage.damage.bodies;
         if j.kind == ActuatorKind::Burst {
             // The blade and tires share the floor pass, but the hull is out of reach.
-            let blade = bottom(parts, rest[j.child]);
-            parts.ground_arm = hull_bottom - blade > CONTACT_RANGE
+            let blade = bottom(&bodies[j.child], rest[j.child]);
+            bodies[j.child].ground_arm = hull_bottom - blade > CONTACT_RANGE
                 && (0.0..CONTACT_RANGE).contains(&(tread_bottom - blade));
         }
+        let parts = &bodies[j.child];
         let rate = tyres::PASS_HZ as f32;
         let support = (j.kind == ActuatorKind::Spin && !parts.wheels.is_empty())
             .then(|| hull_bottom - bottom(parts, rest[j.child]))
@@ -607,11 +630,28 @@ pub(crate) fn robot(
             .and_then(|gap| {
                 let z = posed_axis.cross(Vec3::Y).try_normalize()?;
                 let inverse_mass = |i: usize| rig.bodies[i].mass.max(0.01).recip();
-                let mass = (inverse_mass(j.parent) + inverse_mass(j.child)).recip();
-                // A recessed tread can only share the load if its own weight
-                // can close the gap against the axle spring (sag = mg/k).
-                let sag = 9.81 / (rate * rate) * rig.bodies[j.child].mass / mass;
-                (gap >= -sag).then_some((gap, z, mass, sag))
+                let mut inverse = inverse_mass(j.parent) + inverse_mass(j.child);
+                let offset = if parts.wheels.len() == 1 {
+                    tread_offsets[j.child]
+                } else {
+                    0.
+                };
+                if gap < 0. {
+                    inverse += pivot_inverse_mass(&bodies[j.parent], rest[j.parent], parent)
+                        + pivot_inverse_mass(parts, rest[j.child], child);
+                    let sag = 9.81 / (rate * rate) * rig.bodies[j.child].mass * inverse;
+                    let rest = offset.min(-sag);
+                    return (gap >= rest).then_some((gap, z, inverse.recip(), rest));
+                }
+                // At full compression the wheel cannot carry more of the
+                // robot's weight than in the original's 12 m/s² gravity.
+                let weight_ratio = 9.81 / 12.;
+                let mass = inverse.recip();
+                if offset < gap && gap - offset < gap * weight_ratio {
+                    Some((gap, z, mass, offset))
+                } else {
+                    Some((gap, z, mass * weight_ratio, 0.))
+                }
             });
         let world_basis = if let Some((_, z, ..)) = support {
             Quat::from_mat3(&Mat3::from_cols(posed_axis, z.cross(posed_axis), z))
@@ -640,25 +680,15 @@ pub(crate) fn robot(
         .contacts_enabled(false)
         .softness(JOINT_SOFTNESS)
         .build();
-        if let Some((gap, _, mass, sag)) = support {
+        if let Some((gap, _, mass, rest)) = support {
             // The original floor pass moves the wheel before the hinge sets
             // its return velocity to -gap/dt (535a50). Rapier solves both at
             // once. Both bodies move, so use their reduced mass to turn the
             // requested change in relative speed into a force along the load axis.
-            // Keep the smooth tire on the floor, but load the axle only by
-            // how far the original collision proxy projects below the hull.
-            let offset = tread_offsets[j.child];
-            let rest = if gap < 0. {
-                -sag
-            } else if parts.wheels.len() == 1 && offset > 0. && offset < gap {
-                offset
-            } else {
-                0.
-            };
             joint.raw.locked_axes.remove(JointAxesMask::LIN_Y);
             joint.set_motor_model(JointAxis::LinY, MotorModel::ForceBased);
             joint.set_motor_position(JointAxis::LinY, rest, mass * rate * rate, mass * rate);
-            joint.set_limits(JointAxis::LinY, [gap.min(0.), gap.max(0.)]);
+            joint.set_limits(JointAxis::LinY, [rest.min(0.), gap.max(0.)]);
         }
         let motor_axis = if linear {
             JointAxis::LinX

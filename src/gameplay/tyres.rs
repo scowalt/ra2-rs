@@ -23,6 +23,14 @@ impl RollingGrace {
     }
 }
 
+// 540846 combines the two bodies' material coefficients, not drive grip.
+pub(super) fn material(coefficient: f32) -> Friction {
+    Friction {
+        coefficient,
+        combine_rule: CoefficientCombineRule::GeometricMean,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Tread {
     pub component: usize,
@@ -34,16 +42,16 @@ pub(crate) struct Tread {
     pub steered: bool,
     pub rolling: RollingGrace,
     pub listens: bool,
+    pub friction: f32,
     pub grip: f32,
     pub resistance: f32,
 }
 impl Tread {
     pub fn material(&self) -> Friction {
-        // The original driven wheel material is 0.3. On a steering knuckle
-        // Rapier's isotropic friction also fights the steering hinge, so
-        // keep the fork's separate lateral and rolling response there.
+        // Keep Rapier's average for the smooth rolling cylinder. On a
+        // knuckle isotropic friction would also fight the steering hinge.
         if self.grip > 0. && !self.steered {
-            Friction::coefficient(0.3)
+            Friction::coefficient(self.friction)
         } else {
             Friction {
                 coefficient: 0.,
@@ -102,6 +110,17 @@ impl Drive {
             }
         }
         true
+    }
+
+    // The original integrates the accumulated moment after moving the bodies
+    // (52ac98). Spreading it over solver iterations lets static friction
+    // cancel a slow turn before the chassis moves.
+    fn turn_impulse(&self) -> Vec3 {
+        if self.phase.is_multiple_of(STEPS) {
+            self.active.torque / PASS_HZ as f32
+        } else {
+            Vec3::ZERO
+        }
     }
 
     fn normal(&self, component: usize) -> Vec3 {
@@ -478,7 +497,8 @@ pub(crate) fn contacts(
                 drive.stored = default();
                 *force = action(velocity, properties, Vec3::Y, &[], records.len(), gravity).1;
             } else {
-                *force = drive.active;
+                force.force = drive.active.force;
+                push.torque_impulse += drive.turn_impulse();
             }
         }
         // Preserve the fork's separate Rapier pitch/roll damping.
@@ -587,6 +607,25 @@ mod tests {
         assert_eq!(drive.active.force, Vec3::X);
         assert!(drive.begin_step());
         assert_eq!(drive.active.force, Vec3::ZERO);
+    }
+
+    #[test]
+    fn steering_delivers_one_pass_of_torque_just_before_the_next_drive_read() {
+        let mut drive = Drive::default();
+        assert!(drive.begin_step());
+        drive.stored.torque = Vec3::Y * 2520.;
+        assert!(!drive.begin_step());
+        assert_eq!(drive.turn_impulse(), Vec3::ZERO);
+        for _ in 0..2 {
+            assert!(drive.begin_step());
+            assert_eq!(drive.turn_impulse(), Vec3::ZERO);
+            assert!(!drive.begin_step());
+            assert_eq!(drive.turn_impulse(), Vec3::Y * 42.);
+        }
+        drive.stored = default();
+        assert!(drive.begin_step());
+        assert!(!drive.begin_step());
+        assert_eq!(drive.turn_impulse(), Vec3::ZERO);
     }
 
     #[test]

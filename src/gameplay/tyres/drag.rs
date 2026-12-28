@@ -62,19 +62,11 @@ pub(super) fn coasting_friction<'a>(
             }
         }
     }
-    let Some(floor) = floor.filter(|_| normal > 0.) else {
+    let Some(floor) = floor.filter(|f| normal > 0. && *f > 0.) else {
         return full;
     };
     let weighted_stop_impulse = stop / normal;
     let limit = weighted_stop_impulse / normal;
-    if limit >= (full.coefficient + floor) * 0.5 {
-        full
-    } else if limit <= floor {
-        Friction {
-            coefficient: limit,
-            combine_rule: CoefficientCombineRule::Min,
-        }
-    } else {
-        Friction::coefficient(2. * limit - floor)
-    }
+    // Solve sqrt(coefficient * floor) = limit for the spinner.
+    material(full.coefficient.min(limit * limit / floor))
 }

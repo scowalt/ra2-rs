@@ -705,6 +705,7 @@ mod tests {
                     name: i.to_string(),
                     frame: Mat4::IDENTITY,
                     mass: 1.0,
+                    friction: 0.3,
                 })
                 .collect(),
             joints: vec![joint(1, 2, Vec3::X), joint(0, 1, Vec3::ZERO)],

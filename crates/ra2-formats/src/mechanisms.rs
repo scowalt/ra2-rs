@@ -119,6 +119,9 @@ fn contact_points_down(model: &Model, definition: &ComponentDefinition) -> bool 
     })
 }
 
+/// A chassis has no authored body, so it keeps the default of the original (51faae).
+const HULL_FRICTION: f32 = 0.5;
+
 pub fn build(
     robot: &RobotDefinition,
     assembly: &RobotAssembly,
@@ -133,6 +136,7 @@ pub fn build(
             name: "Chassis".into(),
             frame: Mat4::IDENTITY,
             mass: assembly.parts[0].mass,
+            friction: HULL_FRICTION,
         }],
         objects: vec![vec![]; models.len()],
         component_bodies: vec![0; models.len()],
@@ -246,10 +250,18 @@ pub fn build(
                 }
                 let child = rig.bodies.len();
                 let anchor = part.transform.transform_point3(j.pivot);
+                let output = model
+                    .all_bodies()
+                    .into_iter()
+                    .find(|b| b.name.eq_ignore_ascii_case(&j.bodies[1]));
+                // 4b059d copies the friction from the model. Attaching a wheel or
+                // a weapon to this body later does not change it.
+                let friction = output.map_or(HULL_FRICTION, |b| b.friction);
                 rig.bodies.push(RigBody {
                     name: format!("{} / {}", i, j.bodies[1]),
                     frame: Mat4::from_translation(anchor),
                     mass: 0.0,
+                    friction,
                 });
                 map.insert(key(&j.bodies[1]), child);
                 let limits = match j.kind {
@@ -291,11 +303,7 @@ pub fn build(
                     anchor,
                     axis: part.transform.transform_vector3(axis).normalize_or_zero(),
                     child_rotation: (part.transform
-                        * model
-                            .all_bodies()
-                            .into_iter()
-                            .find(|b| b.name.eq_ignore_ascii_case(&j.bodies[1]))
-                            .map_or(Mat4::IDENTITY, |b| b.transform))
+                        * output.map_or(Mat4::IDENTITY, |b| b.transform))
                     .to_scale_rotation_translation()
                     .1
                     .normalize(),
@@ -328,6 +336,7 @@ pub fn build(
                         name: format!("{} / {} steering knuckle", i, j.bodies[1]),
                         frame: Mat4::from_translation(anchor),
                         mass: 0.0,
+                        friction,
                     });
                     let local_axis = if let JointKind::Ragdoll { parameters } = &j.kind {
                         Vec3::new(parameters[0], parameters[1], parameters[2]).normalize_or(Vec3::Y)
