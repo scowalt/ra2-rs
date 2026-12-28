@@ -1865,6 +1865,61 @@ fn native_stationary_and_driving_turns() {
 }
 
 #[test]
+#[ignore = "requires community wheel models and their original designs"]
+fn registered_drive_points_match_the_original_wheel_spans() {
+    // Wheel records at 4dc052, before the ground contact pass. Spans do not
+    // depend on the chassis mass centre or which direction the robot faces.
+    for (name, span) in [
+        ("Iron-Awe 6", 1.345547),
+        ("Eric", 1.269799),
+        ("Infernal Contraption", 1.005589),
+    ] {
+        let (mut app, _) = native_garage(&format!("Robot Designs/{name}.bot"));
+        app.update();
+        let world = app.world();
+        let mounts = world
+            .resource::<Garage>()
+            .bodies
+            .iter()
+            .flat_map(|&body| &world.get::<tyres::Tyres>(body).unwrap().0)
+            .map(|t| t.mount.x)
+            .collect::<Vec<_>>();
+        assert_eq!(mounts.len(), 2, "{name}");
+        let actual = (mounts[0] - mounts[1]).abs();
+        assert!((actual - span).abs() < 0.001, "{name}: {actual} m");
+    }
+}
+
+#[test]
+#[ignore = "requires native Scout; grounded thrust comes from power, not free-spin RPM"]
+fn grounded_turn_does_not_depend_on_motor_rpm() {
+    let turn = |speed_scale: f32| {
+        let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+        for _ in 0..240 {
+            app.update();
+        }
+        let mut garage = app.world_mut().resource_mut::<Garage>();
+        let body = garage.bodies[0];
+        for joint in &mut garage.rig.as_mut().unwrap().joints {
+            if joint.kind == ActuatorKind::Spin {
+                joint.speed *= speed_scale;
+            }
+        }
+        press_native_keys(&mut app, &robot, &[30]);
+        for _ in 0..30 {
+            app.update();
+        }
+        app.world().get::<Velocity>(body).unwrap().angular.y
+    };
+    let normal = turn(1.);
+    let slow = turn(0.01);
+    assert!(
+        normal > 0. && (normal - slow).abs() < 0.01,
+        "{normal} vs {slow}"
+    );
+}
+
+#[test]
 #[ignore = "requires native Scout; ground sensor and wheel material regression"]
 fn powered_wheels_need_ground_and_grip_to_accelerate_the_assembly() {
     for airborne in [false, true] {
@@ -3013,7 +3068,7 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
         .dot(want);
     assert!(driven > 1.5, "robot did not drive forward: {driven:.3} m");
     assert!(tilt < 5., "robot tipped while driving: {tilt:.1} deg");
-    let (speed, turn) = key_handling(&robot, stick.codes());
+    let (speed, turn) = key_handling(&robot, stick.codes(), 1.);
     assert!(speed > 4., "robot is slow under held keys: {speed:.2} m/s");
     assert!(
         turn > 60.,
@@ -3120,7 +3175,11 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
 
 /// The top speed and the largest turn, in degrees, that holding one key for 1.5 s
 /// gives. No steering assistance, so a robot that can't be steered by hand shows.
-fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) -> (f32, f32) {
+fn key_handling(
+    robot: &RobotDefinition,
+    keys: impl IntoIterator<Item = i32>,
+    level: f32,
+) -> (f32, f32) {
     let (mut speed, mut turn) = (0_f32, 0_f32);
     for key in keys {
         let mut app = garage_with(robot.clone());
@@ -3128,7 +3187,7 @@ fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) ->
             app.update();
         }
         let body = app.world().resource::<Garage>().bodies[0];
-        press_native_keys(&mut app, robot, &[key]);
+        apply_key_levels(&mut app, robot, |code| if code == key { level } else { 0. });
         let nose =
             |app: &App| (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
         let (mut last, mut yaw) = (nose(&app), 0_f32);
@@ -3190,7 +3249,7 @@ fn a_robot_that_stands_on_its_hull_still_turns() {
         app.update();
         turn += app.world().get::<Velocity>(body).unwrap().angular.y / 120.;
     }
-    assert!(friction(&app).coefficient < own.coefficient);
+    assert_eq!(friction(&app), own, "turning keeps the hull's grip too");
     assert!(
         turn.to_degrees() > 60.,
         "turned {:.0} deg",
@@ -3258,13 +3317,14 @@ fn unwired_drive_motors_roll_freely() {
     let mut idling = wired.clone();
     // Its A and D keys use motors 3 and 4 only.
     idling.bindings.retain(|b| ![1, 2].contains(&b.component));
-    let (full, _) = key_handling(&wired, [17]);
-    let (half, _) = key_handling(&idling, [17]);
-    let (_, turn) = key_handling(&idling, [30]);
-    println!("IDLERS speed {half:.2} of {full:.2} m/s, turn {turn:.0} deg");
+    // Compare equal total thrust: four motors at half power versus two at full.
+    let (four, _) = key_handling(&wired, [17], 0.5);
+    let (two, _) = key_handling(&idling, [17], 1.);
+    let (_, turn) = key_handling(&idling, [30], 1.);
+    println!("IDLERS speed {two:.2} of {four:.2} m/s, turn {turn:.0} deg");
     assert!(
-        half > 0.8 * full,
-        "idle wheels brake: {half:.2} of {full:.2} m/s"
+        two > 0.8 * four,
+        "idle wheels brake: {two:.2} of {four:.2} m/s"
     );
     assert!(turn > 100., "idle wheels stall the turn: {turn:.0} deg");
 }

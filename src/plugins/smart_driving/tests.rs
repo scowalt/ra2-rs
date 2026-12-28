@@ -57,7 +57,9 @@ fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: 
         let at = Transform::from_translation(at);
         let wheels = [-0.35, 0.35].map(|z| Tread {
             component: 0,
-            car: false,
+            mount: Vec3::new(wheel_x, 0., z),
+            steered: false,
+            rolling: default(),
             axle: Vec3::Z,
             center: Vec3::new(wheel_x, 0., z),
             ground_reach: 0.3,

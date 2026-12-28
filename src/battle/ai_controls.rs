@@ -65,6 +65,7 @@ pub struct WiringAnalysis {
 impl WiringAnalysis {
     /// Analyze actual component bindings and rigid bodies. Invalid bindings and
     /// degenerate joint axes are ignored, as in the native control evaluator.
+    #[cfg(test)]
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Self {
         Self::facing(robot, rig, Self::front(robot, rig))
     }
@@ -80,8 +81,8 @@ impl WiringAnalysis {
         }
     }
 
-    /// As [`Self::new`], for a robot that drives and fights with another side of
-    /// its chassis in front: `nose` is that side's yaw from the chassis's -Z side.
+    /// Analyze bindings for a robot that drives and fights with `nose` in
+    /// front, measured as yaw from the chassis's -Z side.
     pub fn facing(robot: &RobotDefinition, rig: &Rig, nose: f32) -> Self {
         let forward = arena_core::Quat::from_rotation_y(nose) * Vec3::NEG_Z;
         let left = Vec3::Y.cross(forward);

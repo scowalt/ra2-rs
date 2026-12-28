@@ -351,6 +351,9 @@ pub fn build(
                     rig.joints.push(pivot);
                     spec.parent = knuckle;
                     spec.kind = ActuatorKind::Spin;
+                    // Steering has a single power value for the rolling hub.
+                    // Its knuckle keeps the separate steering torque above.
+                    spec.force = power.first().copied().unwrap_or(spec.force);
                     spec.limits = None;
                     spec.motion = JointKind::Hinge {
                         limited: false,

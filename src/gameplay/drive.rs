@@ -30,15 +30,18 @@ pub(crate) fn motors_for(
         bodies,
         rig,
         states,
+        wheel_thrust,
         devices,
         commands,
         damage,
         document,
         ..
     } = garage;
+    wheel_thrust.clear();
     let Some(rig) = rig else {
         return;
     };
+    wheel_thrust.resize(rig.joints.len(), 0.);
     let dt = crate::STEP as f32;
     // Rapier clamps each body to π/4 of rotation per step. A motor aimed above
     // that never settles and pushes its full torque into the chassis.
@@ -219,6 +222,11 @@ pub(crate) fn motors_for(
         } else {
             (if spec.electricity > 0.0 { e } else { 1.0 }) * (if spec.air > 0.0 { a } else { 1.0 })
         };
+        let effectiveness = health.map_or(0., |p| p.effectiveness());
+        if wheel_radii[*i].is_some() {
+            let drive = requested.get(spec.component).map_or(0., |c| c.drive);
+            wheel_thrust[*i] = motor_push(spec.force, drive, supply, effectiveness);
+        }
         let data = joint.data.as_mut();
         if spec.kind == ActuatorKind::Servo && spec.limits.is_none() {
             if activity > 0. || supply <= 0. {
@@ -301,13 +309,18 @@ pub(crate) fn motors_for(
             if spec.kind == ActuatorKind::Passive {
                 0.
             } else {
-                torque
-                    * supply
-                    * health.map_or(0., |p| p.effectiveness())
-                    * if position.is_some() { 1. } else { activity }
+                torque * supply * effectiveness * if position.is_some() { 1. } else { activity }
             },
         );
     }
+}
+
+// The motor keeps whole percentages (4f57b0, 4f5800). It truncates the force
+// before the wheel doubles it (4f5780, 485580).
+fn motor_push(force: f32, drive: f32, supply: f32, effectiveness: f32) -> f32 {
+    let percent = ((drive * 100.).round() * supply).trunc();
+    let percent = (percent * effectiveness).trunc();
+    2. * (force * percent * 0.7).trunc()
 }
 
 /// Feedback uses the same local frames as the solver, so a nonidentity rest
@@ -332,6 +345,25 @@ pub(crate) fn joint_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wheel_push_matches_stock_motors_in_both_directions() {
+        for (force, push) in [(18., 2520.), (14., 1960.), (24., 3360.)] {
+            assert_eq!(motor_push(force, 1., 1., 1.), push);
+            assert_eq!(motor_push(force, -1., 1., 1.), -push);
+        }
+        assert_eq!(motor_push(18., 0., 1., 1.), 0.);
+        assert_eq!(motor_push(18., 1., 0., 1.), 0.);
+    }
+
+    #[test]
+    fn wheel_push_truncates_supply_and_damage_separately() {
+        let mut motor = arena_core::health::PartHealth::new(100., true);
+        motor.current = 99.;
+        assert_eq!(motor_push(14., 1., 1., motor.effectiveness()), 1940.);
+        motor.current = 80.;
+        assert_eq!(motor_push(14., -0.536, 0.81, motor.effectiveness()), -744.);
+    }
+
     #[test]
     fn feedback_is_relative_to_the_joint_rest_frames() {
         let parent = Transform::from_rotation(Quat::from_rotation_y(0.7));

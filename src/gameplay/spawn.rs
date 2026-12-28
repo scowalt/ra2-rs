@@ -1,7 +1,7 @@
 //! Shared rendering and Rapier adapters for a native articulated robot.
 use super::*;
 use crate::editor::catalog::Catalog;
-use arena_core::{Model, robot::RobotDefinition};
+use arena_core::{CollisionGeometry, Model, robot::RobotDefinition};
 use arena_runtime::{
     content::{ComponentTextures, FileTextures, TextureBytes, TextureSource},
     render::{self, RenderSettings, TextureCache},
@@ -40,6 +40,28 @@ impl TextureSource for Paint<'_> {
         })
     }
 }
+
+// 4dc052 registers the individual wheel before it shares a body with the
+// shaft. Its authored sensor contributes here, not to the assembly mass.
+fn wheel_center(model: &Model) -> Option<Vec3> {
+    let mut weighted = Vec3::ZERO;
+    let mut total = 0.;
+    for body in model.all_bodies().into_iter().filter(|b| b.mass > 0.) {
+        let name = match body.geometry {
+            CollisionGeometry::TriangleMeshProxy
+            | CollisionGeometry::ConvexProxy
+            | CollisionGeometry::Other(6) => &body.proxy,
+            _ => &body.name,
+        };
+        let mut points = model.object(name)?.positions();
+        let first = points.next()?;
+        let (low, high) = points.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        weighted += (low + high) * (0.5 * body.mass);
+        total += body.mass;
+    }
+    (total > 0.).then(|| weighted / total)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn robot(
     commands: &mut Commands,
@@ -114,8 +136,7 @@ pub(crate) fn robot(
             }
         })
         .collect();
-    let car = rig.joints.iter().any(|j| j.kind == ActuatorKind::Steering)
-        && crate::battle::ai_controls::WiringAnalysis::new(robot, &rig).has_steering();
+    let chassis_inverse = rest[0].inverse();
     let mut cache = TextureCache::default();
     for (body_index, body) in rig.bodies.iter().enumerate() {
         let mut parts = damage::BodyParts::default();
@@ -165,7 +186,13 @@ pub(crate) fn robot(
                             );
                         treads.0.push(tyres::Tread {
                             component: i,
-                            car,
+                            steered: robot.components[parent].class == "Steering",
+                            rolling: default(),
+                            mount: (chassis_inverse
+                                * rest[body_index]
+                                * inverse
+                                * assembly.parts[i].transform)
+                                .transform_point3(wheel_center(&asset.model).unwrap_or(center)),
                             ground_reach,
                             center: (inverse * assembly.parts[i].transform)
                                 .transform_point3(center),
@@ -355,19 +382,17 @@ pub(crate) fn robot(
                 &parts.masses,
             ))
         };
-        let grip = Friction {
-            coefficient: if treads.0.is_empty() { friction } else { 0. },
-            combine_rule: if !treads.0.is_empty() {
-                CoefficientCombineRule::Min
-            } else if wheel_contact {
-                CoefficientCombineRule::Max
-            } else {
-                CoefficientCombineRule::Average
+        let grip = treads.0.first().map_or(
+            Friction {
+                coefficient: friction,
+                combine_rule: if wheel_contact {
+                    CoefficientCombineRule::Max
+                } else {
+                    CoefficientCombineRule::Average
+                },
             },
-        };
-        if treads.0.is_empty() && !wheel_contact {
-            parts.hull = Some(grip);
-        }
+            tyres::Tread::material,
+        );
         let entity = commands
             .spawn((
                 Name::new(body.name.clone()),
