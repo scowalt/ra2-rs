@@ -102,10 +102,11 @@ These rules are ours:
 * The robot cannot be edited in the workshop during its event, also not from a multiplayer room,
   because that would repair it for free. It could already not be replaced or scrapped.
 
-`Wear` in `arena_core::repair` holds the damage: the share of HP each damaged component has left
-after direct hits, the share it lost to [chassis hits](NATIVE_INTERNAL_DAMAGE_AUDIT.md), and the
-chassis vertices that were dented. Both shares count toward the repair time. A part breaks off
-exactly when direct hits take all its HP, so what is missing follows from the HP. `gameplay::spawn` applies it when a match starts.
+`Wear` in `arena_core::repair` holds the damage: the share of HP each damaged component has left, the
+share a part fixed to the chassis [lost without coming off](NATIVE_INTERNAL_DAMAGE_AUDIT.md), and the
+chassis vertices that were dented. Both shares count toward the repair time. A part that another part
+carries breaks off exactly when direct hits take all its HP, so what is missing follows from the HP.
+`gameplay::spawn` applies it when a match starts.
 
 ## Results window
 
@@ -204,7 +205,8 @@ Damage is stored in optional lines before the bracket, so files from earlier ver
 | Line | Meaning |
 | --- | --- |
 | `bench 600` | the bench is open with 600 seconds left |
-| `part 3 0.25 0.1` | direct hits left component 3 with 25% of its HP (0 means knocked off), and chassis hits took another 10% |
+| `part 3 0.25 0` | direct hits left component 3, which another part carries, with 25% of its HP (0 means knocked off) |
+| `part 1 1 0.6` | component 1 is fixed to the chassis and lost 60% of its HP, to direct hits or chassis hits |
 | `dent 41 0.1 0.2 0.3` | where chassis vertex 41 was pushed to |
 
 The file is written when the player enters the event, when the bench closes and when the page is left.

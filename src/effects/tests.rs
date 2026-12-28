@@ -1,9 +1,17 @@
 use super::*;
 use crate::{
-    gameplay::{damage::BodyParts, surface::Shell},
+    gameplay::{
+        damage::{BodyParts, Solid},
+        surface::Shell,
+    },
     multiplayer::world,
 };
-use arena_core::{effects::Mark, health::PartHealth};
+use arena_core::{
+    JointKind,
+    effects::Mark,
+    health::PartHealth,
+    mechanism::{ActuatorKind, RigJoint},
+};
 use arena_net::session::{Control, decode, encode};
 use bevy::time::TimeUpdateStrategy;
 use decals::tests::{plate, strike};
@@ -222,21 +230,67 @@ fn particles_freeze_when_the_host_pauses_and_leave_with_the_scene() {
 }
 
 #[test]
-fn only_a_badly_damaged_robot_smokes() {
-    let mut app = scene();
-    for _ in 0..60 {
-        app.update();
+fn only_motors_below_half_health_smoke() {
+    use ActuatorKind::*;
+    let smoke = |kind, left: f32| {
+        let mut app = scene();
+        let robot = &mut app.world_mut().resource_mut::<battle::Session>().robots[0];
+        robot.rig = Some(arena_core::mechanism::Rig {
+            joints: vec![joint(1, kind)],
+            ..default()
+        });
+        robot.damage.bodies[0].solids = vec![solid(1)];
+        robot.damage.health.parts.push(PartHealth::new(400., true));
+        // The chassis is worn out every time and must stay clean.
+        robot.damage.health.parts[0].current = -400.;
+        robot.damage.health.parts[1].internal = 400. * (1. - left);
+        for _ in 0..120 {
+            app.update();
+        }
+        report(&app).smoke
+    };
+    for motor in [Spin, Servo, Burst, Steering] {
+        assert!(smoke(motor, 0.) > 3, "{motor:?}");
+        assert_eq!(smoke(motor, 0.51), 0, "{motor:?}");
     }
-    assert_eq!(report(&app).smoke, 0);
-    app.world_mut().resource_mut::<battle::Session>().robots[0]
-        .damage
-        .health
-        .parts[0]
-        .current = 0.;
-    for _ in 0..60 {
-        app.update();
+    for other in [Piston, BurstPiston, Passive] {
+        assert_eq!(smoke(other, 0.), 0, "{other:?}");
     }
-    assert!(report(&app).smoke > 5);
+}
+fn joint(component: usize, kind: ActuatorKind) -> RigJoint {
+    RigJoint {
+        component,
+        parent: 0,
+        child: 0,
+        anchor: Vec3::ZERO,
+        axis: Vec3::X,
+        child_rotation: Quat::IDENTITY,
+        kind,
+        motion: JointKind::Hinge {
+            limited: false,
+            friction: 0.,
+            limits: [0.; 2],
+        },
+        limits: None,
+        speed: 0.,
+        return_speed: 0.,
+        force: 0.,
+        burst_force: 0.,
+        electricity: 0.,
+        air: 0.,
+        start: 0.,
+        stop: 0.,
+    }
+}
+fn solid(component: usize) -> Solid {
+    Solid {
+        component,
+        tool: false,
+        profile: default(),
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        collider: Collider::ball(0.1),
+    }
 }
 
 #[test]

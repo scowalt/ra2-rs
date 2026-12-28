@@ -229,18 +229,13 @@ fn floor_below(contexts: &ReadRapierContext<()>, context: Entity, point: Vec3) -
         .map(|(_, distance)| origin.y - distance)
 }
 
-/// Where a damaged component smokes from, in the world.
+/// Where a damaged motor smokes from, in the world.
 fn smoke_source(
     robot: &RobotInstance,
     component: usize,
     poses: &Query<&Transform, With<RobotBody>>,
 ) -> Option<Vec3> {
     let pose = |body: usize| robot.bodies.get(body).and_then(|e| poses.get(*e).ok());
-    if component == 0 {
-        let (min, max) = robot.damage.shell.as_ref()?.geometry.bounds;
-        let top = Vec3::new((min.x + max.x) * 0.5, max.y, (min.z + max.z) * 0.5);
-        return Some(pose(0)?.transform_point(top));
-    }
     robot
         .damage
         .bodies
@@ -400,8 +395,18 @@ fn play(
     }
 
     for robot in robots.iter().filter(|_| dt > 0.) {
-        for (component, part) in robot.damage.health.parts.iter().enumerate() {
-            let rate = smoke_rate(part.fraction(), component == 0);
+        let motors: BTreeSet<_> = robot
+            .rig
+            .iter()
+            .flat_map(|rig| &rig.joints)
+            .filter(|joint| joint.kind.is_motor())
+            .map(|joint| joint.component)
+            .collect();
+        for component in motors {
+            let Some(part) = robot.damage.health.parts.get(component) else {
+                continue;
+            };
+            let rate = smoke_rate(part.fraction());
             if part.attached
                 && rate > 0.
                 && effects.pool.random() < rate * dt

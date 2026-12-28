@@ -21,6 +21,16 @@ pub enum ActuatorKind {
     Steering,
     Passive,
 }
+impl ActuatorKind {
+    /// The classes whose native damage handlers (0x48e0d0, 0x4f6dd0) start smoke at
+    /// half HP. Pistons have none.
+    pub fn is_motor(self) -> bool {
+        matches!(
+            self,
+            Self::Spin | Self::Servo | Self::Burst | Self::Steering
+        )
+    }
+}
 #[derive(Clone, Debug)]
 pub struct RigJoint {
     pub component: usize,

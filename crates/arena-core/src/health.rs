@@ -9,10 +9,12 @@ pub struct PartHealth {
     pub maximum: f32,
     /// HP left after direct hits. Only the chassis can go below zero.
     pub current: f32,
-    /// HP lost to damage passed on by the chassis. It costs output, never the part:
-    /// the original keeps a part mounted on the chassis working at zero HP, while
-    /// here zero `current` tears it off.
+    /// HP lost without loosening the part. It costs output, never the part: damage
+    /// passed on by the chassis, and direct hits on a `fixed` part.
     pub internal: f32,
+    /// Mounted straight on the chassis (native mount level 1). Native 0x45f2b3 breaks
+    /// off only deeper parts, so this one keeps working at zero HP.
+    pub fixed: bool,
     pub damageable: bool,
     pub attached: bool,
 }
@@ -27,6 +29,7 @@ impl PartHealth {
             maximum,
             current: maximum,
             internal: 0.,
+            fixed: false,
             damageable,
             attached: true,
         }
@@ -103,9 +106,17 @@ impl Health {
             }
             amount
         } else {
-            amount.min(part.current)
+            amount.min(part.current - if part.fixed { part.internal } else { 0. })
         };
-        self.parts[component].current -= amount;
+        if amount <= 0. {
+            return None;
+        }
+        let part = &mut self.parts[component];
+        if part.fixed {
+            part.internal += amount;
+        } else {
+            part.current -= amount;
+        }
         let event = DamageEvent {
             component,
             amount,
@@ -464,19 +475,23 @@ mod tests {
         }
     }
     #[test]
-    fn chassis_hits_weaken_an_internal_part_without_making_it_easier_to_destroy() {
-        let mut h = robot_with(1000., &[400.]);
-        for _ in 0..99 {
-            h.apply_to_chassis(10., Vec3::ZERO, None, Vec3::ZERO, &[part_at(1, 0.)]);
-        }
-        assert_eq!(h.parts[1].fraction(), 0.);
-        assert_eq!(h.parts[1].effectiveness(), 0.5);
+    fn a_part_fixed_to_the_chassis_never_breaks_off_and_keeps_half_its_output() {
+        let mut h = robot_with(500., &[400., 400.]);
+        h.parts[1].fixed = true;
+        h.apply_to_chassis(100., Vec3::ZERO, None, Vec3::ZERO, &[part_at(1, 0.)]);
+        // Direct hits and chassis hits take the same HP, and no more than is left.
+        let event = h.apply(1, 1000., Vec3::ZERO).unwrap();
+        assert_eq!((event.amount, event.destroyed), (350., false));
+        assert_eq!(
+            (h.parts[1].fraction(), h.parts[1].effectiveness()),
+            (0., 0.5)
+        );
         assert!(h.operational(1));
-        // A tap must not tear it off: that still takes all 400 HP in direct hits.
-        assert!(!h.apply(1, 5., Vec3::ZERO).unwrap().destroyed);
-        assert!(!h.apply(1, 394., Vec3::ZERO).unwrap().destroyed);
-        assert!(h.apply(1, 5., Vec3::ZERO).unwrap().destroyed);
-        assert!(!h.operational(1));
+        assert!(h.apply(1, 1000., Vec3::ZERO).is_none());
+        assert_eq!(h.received, 450.);
+        // A part carried by another part still breaks off.
+        assert!(h.apply(2, 1000., Vec3::ZERO).unwrap().destroyed);
+        assert!(!h.operational(2));
     }
     #[test]
     fn internal_damage_is_silent_and_skips_protected_or_lost_parts() {

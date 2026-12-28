@@ -79,11 +79,14 @@ pub fn build(
                     .filter(|v| v.is_finite() && *v > 0.)
                     .unwrap_or(category)
             };
-            PartHealth::new(
-                maximum,
-                !d.value("damageable").eq_ignore_ascii_case("false")
-                    && d.value("damageable") != "0",
-            )
+            PartHealth {
+                fixed: robot.components[i].parent == Some(0),
+                ..PartHealth::new(
+                    maximum,
+                    !d.value("damageable").eq_ignore_ascii_case("false")
+                        && d.value("damageable") != "0",
+                )
+            }
         })
         .collect();
     Ok(Health {
