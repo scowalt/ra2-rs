@@ -3121,29 +3121,62 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
     );
 }
 
-#[test]
-#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
-fn community_robot_drives_and_actuates_weapons_in_garage() {
-    let path =
-        std::env::var("RA2_COMMUNITY_BOT").unwrap_or_else(|_| "Robot Designs/Razer.bot".into());
-    let (mut app, robot) = native_garage(&path);
-    for _ in 0..240 {
-        app.update();
+fn hitting_garage_wall(app: &App) -> bool {
+    let world = app.world();
+    let garage = world.resource::<Garage>();
+    let context = world.entity(garage.context);
+    let sim = context.get::<RapierContextSimulation>().unwrap();
+    let colliders = context.get::<RapierContextColliders>().unwrap();
+    let bodies = context.get::<RapierRigidBodySet>().unwrap();
+    // The garage floor and walls share a collider. Only a wall pushes sideways.
+    sim.contact_pairs(colliders, bodies).any(|pair| {
+        [pair.collider1(), pair.collider2()]
+            .into_iter()
+            .flatten()
+            .any(|e| garage.environment.contains(&e))
+            && pair
+                .solver_manifolds()
+                .any(|m| m.normal().y.abs() < 0.5 && m.points().any(|c| c.impulse() > 0.))
+    })
+}
+
+struct StraightDrive<'a> {
+    robot: &'a RobotDefinition,
+    stick: crate::touch::DriveMap,
+    steer: arena_input::Steer,
+    body: Entity,
+    start: Vec3,
+    rest_up: Vec3,
+    want: Vec2,
+}
+
+impl<'a> StraightDrive<'a> {
+    fn new(app: &App, robot: &'a RobotDefinition) -> Self {
+        let garage = app.world().resource::<Garage>();
+        let body = garage.bodies[0];
+        let start = app.world().get::<Transform>(body).unwrap();
+        let stick = crate::touch::DriveMap::new(robot, garage.rig.as_ref().unwrap())
+            .expect("no drive stick");
+        Self {
+            robot,
+            want: stick.nose(start.rotation).xz().normalize(),
+            stick,
+            steer: default(),
+            body,
+            start: start.translation,
+            rest_up: start.rotation.inverse() * Vec3::Y,
+        }
     }
-    let body = app.world().resource::<Garage>().bodies[0];
-    let start = *app.world().get::<Transform>(body).unwrap();
-    let rest_up = start.rotation.inverse() * Vec3::Y;
-    let rig = app.world().resource::<Garage>().rig.clone().unwrap();
-    let mut stick = crate::touch::DriveMap::new(&robot, &rig).expect("no drive stick");
-    let mut steer = arena_input::Steer::default();
-    let want = stick.nose(start.rotation).xz().normalize();
-    let mut tilt = 0_f32;
-    for _ in 0..240 {
-        let nose = stick
-            .nose(app.world().get::<Transform>(body).unwrap().rotation)
+
+    fn step(&mut self, app: &mut App) -> f32 {
+        let nose = self
+            .stick
+            .nose(app.world().get::<Transform>(self.body).unwrap().rotation)
             .xz();
-        let levels = stick.drive_levels(nose.to_array(), want.to_array(), &mut steer);
-        apply_key_levels(&mut app, &robot, |code| {
+        let levels =
+            self.stick
+                .drive_levels(nose.to_array(), self.want.to_array(), &mut self.steer);
+        apply_key_levels(app, self.robot, |code| {
             levels
                 .iter()
                 .filter(|(k, _)| *k == code)
@@ -3151,19 +3184,101 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
                 .fold(0., f32::max)
         });
         app.update();
-        let t = app.world().get::<Transform>(body).unwrap();
-        tilt = tilt.max(
-            (t.rotation.inverse() * Vec3::Y)
-                .angle_between(rest_up)
-                .to_degrees(),
-        );
+        self.tilt(app)
     }
-    let driven = (app.world().get::<Transform>(body).unwrap().translation - start.translation)
-        .xz()
-        .dot(want);
+
+    fn tilt(&self, app: &App) -> f32 {
+        let t = app.world().get::<Transform>(self.body).unwrap();
+        (t.rotation.inverse() * Vec3::Y)
+            .angle_between(self.rest_up)
+            .to_degrees()
+    }
+
+    fn forward(&self, app: &App) -> f32 {
+        let t = app.world().get::<Transform>(self.body).unwrap();
+        (t.translation - self.start).xz().dot(self.want)
+    }
+}
+
+fn community_crusher() -> String {
+    std::env::var("RA2_COMMUNITY_BOT").unwrap_or_else(|_| "Robot Designs/Razer.bot".into())
+}
+
+#[test]
+#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
+fn community_robot_stays_upright_when_it_drives_into_the_garage_wall() {
+    let (mut app, robot) = native_garage(&community_crusher());
+    for _ in 0..240 {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(&app, &robot);
+    let mut level = 0_f32;
+    let mut steps = 0;
+    let mut tilt = loop {
+        let tilt = drive.step(&mut app);
+        steps += 1;
+        if hitting_garage_wall(&app) {
+            break tilt;
+        }
+        level = level.max(tilt);
+        assert!(level < 5., "robot tipped while driving: {level:.1} deg");
+        assert!(steps < 480, "robot did not reach the wall");
+    };
+    let reached = drive.forward(&app);
+    // Keep pushing against the wall, then let go.
+    for _ in 0..120 {
+        tilt = tilt.max(drive.step(&mut app));
+    }
+    press_native_keys(&mut app, &robot, &[]);
+    for _ in 0..240 {
+        app.update();
+        tilt = tilt.max(drive.tilt(&app));
+    }
+    let end = drive.tilt(&app);
+    println!(
+        "WALL {} step {steps} at {reached:.2} m: {level:.2} deg before, {tilt:.2} after, {end:.2} at rest, {:.1} HP",
+        robot.name,
+        app.world().resource::<Garage>().damage.health.received
+    );
+    assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+    assert!(tilt < 90., "robot overturned on impact: {tilt:.1} deg");
+    assert!(end < 5., "robot did not settle level: {end:.1} deg");
+}
+
+#[test]
+#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
+fn community_robot_drives_and_actuates_weapons_in_garage() {
+    let (mut app, robot) = native_garage(&community_crusher());
+    app.update();
+    // Razer travels farther in two seconds than the distance to the garage wall.
+    let shell = *app
+        .world()
+        .resource::<Garage>()
+        .environment
+        .iter()
+        .find(|e| app.world().get::<Collider>(**e).is_some())
+        .unwrap();
+    app.world_mut().get_mut::<Transform>(shell).unwrap().scale.z *= 2.;
+    for _ in 1..240 {
+        app.update();
+    }
+    let rig = app.world().resource::<Garage>().rig.clone().unwrap();
+    let mut drive = StraightDrive::new(&app, &robot);
+    let mut tilt = 0_f32;
+    for _ in 0..240 {
+        tilt = tilt.max(drive.step(&mut app));
+        assert!(!hitting_garage_wall(&app), "not enough room to drive");
+    }
+    let driven = drive.forward(&app);
+    println!("DRIVE {} {driven:.2} m, {tilt:.2} deg", robot.name);
+    assert_eq!(
+        app.world().resource::<Garage>().damage.health.received,
+        0.,
+        "robot hit something while driving"
+    );
     assert!(driven > 1.5, "robot did not drive forward: {driven:.3} m");
     assert!(tilt < 5., "robot tipped while driving: {tilt:.1} deg");
-    let (speed, turn) = key_handling(&robot, stick.codes(), 1.);
+    let (speed, turn) = key_handling(&robot, drive.stick.codes(), 1.);
     assert!(speed > 4., "robot is slow under held keys: {speed:.2} m/s");
     assert!(
         turn > 60.,
