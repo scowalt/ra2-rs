@@ -302,14 +302,16 @@ impl Particles {
         for p in self.smoke.live() {
             let age = 1. - p.life / p.duration;
             let size = p.size * (1. + 2.2 * age);
-            let alpha = (age * 8.).min(1.) * (1. - age) * 0.9;
+            // The original fades linearly, but blends in display space. In linear light the
+            // same dark smoke needs this curve to look as dense.
+            let alpha = 1. - age.powf(2.2);
             let (x, y) = turned(p.angle);
             blended.push(
                 p.position,
                 x * size,
                 y * size,
                 p.sprite,
-                [1.3, 1.3, 1.3, alpha],
+                [1., 1., 1., alpha],
             );
         }
         for p in self.shrapnel.live() {
