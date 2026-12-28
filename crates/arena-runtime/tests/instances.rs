@@ -82,6 +82,62 @@ fn model_instances_share_gpu_assets_and_have_visible_transform_roots() {
     assert_eq!(meshes.len(), 1);
 }
 
+#[test]
+fn light_passes_through_the_clear_lid_of_a_robot() {
+    let shadows = |alpha, glass| {
+        let model = Model {
+            materials: BTreeMap::from([(
+                0,
+                Material {
+                    alpha,
+                    ..plain_material()
+                },
+            )]),
+            objects: vec![arena_core::Object {
+                name: "lid".into(),
+                visible: true,
+                double_sided: false,
+                parent: None,
+                transform: Mat4::IDENTITY,
+                vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+                faces: vec![arena_core::Face {
+                    vertices: [0, 1, 2],
+                    material: 0,
+                    uv: [[0.0; 2]; 3],
+                    normals: [Vec3::Y; 3],
+                }],
+                material: 0,
+                uv_channels: BTreeMap::new(),
+            }],
+            ..Default::default()
+        };
+        let settings = RenderSettings {
+            glass,
+            ..Default::default()
+        };
+        let prepared = prepare_model(
+            &model,
+            &NoTextures,
+            &settings,
+            &mut TextureCache::default(),
+            &mut Assets::default(),
+            &mut Assets::default(),
+            &mut Assets::default(),
+        )
+        .unwrap();
+        let mut world = World::new();
+        prepared.spawn(&mut world.commands(), "lid", Transform::default());
+        world.flush();
+        world
+            .query_filtered::<&Mesh3d, Without<bevy::light::NotShadowCaster>>()
+            .iter(&world)
+            .count()
+    };
+    assert_eq!(shadows(1., true), 1);
+    assert_eq!(shadows(0.25, true), 0);
+    assert_eq!(shadows(0.25, false), 1, "arenas keep their shadows");
+}
+
 /// Fan-made parts store a panel twice, back to back, under a two-sided material. Drawing both
 /// sides of each copy would leave a lit and a dark one in the same place.
 #[test]

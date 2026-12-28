@@ -7,6 +7,7 @@ use bevy::{
         CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
         ImageSamplerDescriptor, ImageType,
     },
+    light::NotShadowCaster,
     mesh::PrimitiveTopology,
     prelude::*,
     render::render_resource::TextureFormat,
@@ -19,8 +20,8 @@ pub struct RenderSettings {
     /// Fallback for separate opacity maps. Shared diffuse/opacity RGBA textures
     /// use their real alpha mask, without this global transparency approximation.
     pub opacity_map_alpha: f32,
-    /// Blend half-clear textures. Off for arenas: blended glass casts a solid shadow here,
-    /// which would darken half the Box arena's floor.
+    /// Blend half-clear textures, and let light through everything that is blended. Off for
+    /// arenas, whose glass has not been compared with the original yet.
     pub glass: bool,
 }
 impl Default for RenderSettings {
@@ -130,6 +131,9 @@ struct Part {
     transform: Mat4,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
+    /// Casts no shadow. Bevy gives blended surfaces a solid one, which leaves the inside of a
+    /// robot black, so that a clear lid looks grey.
+    glass: bool,
 }
 
 #[derive(Clone)]
@@ -177,17 +181,18 @@ impl PreparedModel {
             .id();
         let mut objects = Vec::with_capacity(self.parts.len());
         for part in &self.parts {
-            let entity = commands
-                .spawn((
-                    Name::new(part.name.clone()),
-                    Mesh3d(part.mesh.clone()),
-                    MeshMaterial3d(part.material.clone()),
-                    Transform::from_matrix(part.transform),
-                    bevy::camera::visibility::RenderLayers::layer(layer),
-                    ChildOf(root),
-                ))
-                .id();
-            objects.push((part.object, entity));
+            let mut entity = commands.spawn((
+                Name::new(part.name.clone()),
+                Mesh3d(part.mesh.clone()),
+                MeshMaterial3d(part.material.clone()),
+                Transform::from_matrix(part.transform),
+                bevy::camera::visibility::RenderLayers::layer(layer),
+                ChildOf(root),
+            ));
+            if part.glass {
+                entity.insert(NotShadowCaster);
+            }
+            objects.push((part.object, entity.id()));
         }
         (root, objects)
     }
@@ -354,12 +359,14 @@ pub fn prepare_model(
                     materials.add(material)
                 });
             }
+            let blended = materials.get(handle).unwrap().alpha_mode == AlphaMode::Blend;
             parts.push(Part {
                 object: object_index,
                 name: format!("{} / {}", object.name, mat.name),
                 transform: object.transform,
                 mesh: meshes.add(mesh),
                 material: handle.clone(),
+                glass: settings.glass && blended,
             });
             stats.meshes += 1;
             stats.triangles += faces.len();
