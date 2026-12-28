@@ -369,7 +369,8 @@ impl Reader<'_> {
         }
         // Some fan exporters leave face and vertex normals in 3ds Max Z-up (Y/Z
         // swapped), and often negated relative to the face winding. Fix the
-        // basis before comparing against geometric winding and shading.
+        // basis before shading. The triangle order stays as stored: the original draws
+        // it as is, even where it disagrees with the normals.
         let swap_yz = valid_faces > 0
             && fn_xzy > 0.9 * valid_faces as f32
             && fn_xzy > fn_id.abs() + 0.05 * valid_faces as f32
@@ -382,10 +383,9 @@ impl Reader<'_> {
             ));
         }
         let mut faces = vec![];
-        for (i, ((mut triangle, material), corners)) in
-            indices.into_iter().zip(raw_normals).enumerate()
+        for (i, ((triangle, material), corners)) in indices.into_iter().zip(raw_normals).enumerate()
         {
-            let mut normals = corners.map(|n| {
+            let normals = corners.map(|n| {
                 let n = if swap_yz {
                     let s = Vec3::new(n.x, n.z, n.y);
                     if negate_swapped { -s } else { s }
@@ -394,22 +394,6 @@ impl Reader<'_> {
                 };
                 reflect(n).normalize_or_zero()
             });
-            // Exporters differ even within one mesh. Compare in reflected space
-            // and keep every per-corner attribute paired with its vertex.
-            let [a, b, c] = triangle.map(|j| vertices[j]);
-            let geometric = (b - a).cross(c - a);
-            if normals.iter().all(|n| geometric.dot(*n) < 0.) {
-                triangle.swap(1, 2);
-                normals.swap(1, 2);
-                if let Some(face) = uv_faces.get_mut(i) {
-                    face.swap(1, 2);
-                }
-                for channel in uv_channels.values_mut() {
-                    if let Some(face) = channel.faces.get_mut(i) {
-                        face.swap(1, 2);
-                    }
-                }
-            }
             let uv = uv_faces
                 .get(i)
                 .map_or([[0.0; 2]; 3], |f| f.map(|j| uv_vertices[j].to_array()));
