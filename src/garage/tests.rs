@@ -1713,7 +1713,8 @@ fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) {
         for _ in 0..ticks {
             app.update();
             let nose = (rotation(&app) * Vec3::NEG_Z).xz();
-            turn -= last.angle_to(nose).to_degrees();
+            // acos rounds small changes to zero before they can accumulate.
+            turn -= last.perp_dot(nose).atan2(last.dot(nose)).to_degrees();
             last = nose;
         }
         println!("{path} turn {direction}: {turn:.2} degrees");
@@ -1749,6 +1750,25 @@ fn wide_drive_wheels_do_not_brake_a_pivot_turn() {
     });
     check_stick_turns("Robot Designs/Rick.bot", 240, |_, turn| {
         assert!(turn > 90., "Rick turned {turn:.2} degrees");
+    });
+}
+
+#[test]
+#[ignore = "requires community Trickster, Sterilizer and The Predator in RA2_GAME_DIR"]
+fn low_chassis_turns_do_not_run_away_on_their_wheels() {
+    for name in ["Trickster", "Sterilizer"] {
+        check_stick_turns(&format!("Robot Designs/{name}.bot"), 150, |_, turn| {
+            assert!(
+                (1.0..40.0).contains(&turn),
+                "{name} turned {turn:.2} degrees"
+            );
+        });
+    }
+    check_stick_turns("Robot Designs/The Predator.bot", 150, |_, turn| {
+        assert!(
+            (5.0..80.0).contains(&turn),
+            "The Predator turned {turn:.2} degrees"
+        );
     });
 }
 
