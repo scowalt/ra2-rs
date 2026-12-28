@@ -422,6 +422,14 @@ pub(crate) fn robot(
             },
             tyres::Tread::material,
         );
+        if !wheel_contact
+            && rig
+                .joints
+                .iter()
+                .any(|j| j.child == body_index && j.kind == ActuatorKind::Spin)
+        {
+            parts.spinner_friction = Some(grip);
+        }
         let entity = commands
             .spawn((
                 Name::new(body.name.clone()),

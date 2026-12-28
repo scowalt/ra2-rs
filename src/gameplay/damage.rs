@@ -23,6 +23,7 @@ pub(crate) struct BodyParts {
     pub visuals: Vec<(usize, Entity)>,
     pub masses: Vec<(usize, f32)>,
     pub wheels: Vec<(usize, f32)>,
+    pub spinner_friction: Option<Friction>,
 }
 impl BodyParts {
     /// Drops the components a robot starts the match without.

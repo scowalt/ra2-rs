@@ -1,18 +1,23 @@
 //! The motor turns the physical wheel in air. On the ground, a separate
 //! pass pushes the chassis and the wheel rolls with the surface.
+mod drag;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A short loss of support must not switch a rolling wheel back to motor RPM.
-/// 508080 clears the contact flag after 0.2 s. This never grants propulsion.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Rolling(Option<(Vec3, f32)>);
+#[derive(Component)]
+pub(crate) struct FixedSceneryProxy;
 
-impl Rolling {
+/// A short loss of support must not switch a rolling wheel back to motor RPM.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RollingGrace(Option<(Vec3, f32)>);
+
+impl RollingGrace {
+    const SECONDS: f32 = 0.2;
+
     fn update(&mut self, normal: Option<Vec3>) -> Option<Vec3> {
         self.0 = match (normal, self.0) {
             (Some(n), _) => Some((n, 0.)),
-            (None, Some((n, age))) if age + crate::STEP as f32 <= 0.2 => {
+            (None, Some((n, age))) if age + crate::STEP as f32 <= Self::SECONDS => {
                 Some((n, age + crate::STEP as f32))
             }
             _ => None,
@@ -30,7 +35,7 @@ pub(crate) struct Tread {
     pub center: Vec3,
     pub ground_reach: f32,
     pub steered: bool,
-    pub rolling: Rolling,
+    pub rolling: RollingGrace,
     pub listens: bool,
     pub grip: f32,
     pub resistance: f32,
@@ -198,6 +203,7 @@ pub(crate) fn contacts(
     )>,
     mut impulses: Query<&mut ExternalImpulse>,
     mut joints: Query<(&drive::Motor, &mut ImpulseJoint, &mut Friction)>,
+    scenery: drag::Scenery,
 ) {
     for mut force in &mut forces {
         *force = default();
@@ -225,6 +231,30 @@ pub(crate) fn contacts(
             let Ok(treads) = tyres.get(entity) else {
                 continue;
             };
+            if let Some(full) = parts.spinner_friction
+                && let Ok((_, joint, mut friction)) = joints.get_mut(entity)
+                && let Ok((pose, Some(speed), Some(mass))) = bodies.get(entity)
+            {
+                let powered = joint
+                    .data
+                    .as_ref()
+                    .motor(JointAxis::AngX)
+                    .is_some_and(|m| m.max_force > 0.);
+                let material = if powered {
+                    full
+                } else {
+                    drag::coasting_friction(
+                        entity,
+                        full,
+                        pose,
+                        speed,
+                        mass,
+                        sim.contact_pairs_with(colliders, rigids, entity),
+                        &scenery,
+                    )
+                };
+                friction.set_if_neq(material);
+            }
             for (index, &tread) in treads.0.iter().enumerate() {
                 if garage.damage.health.operational(tread.component)
                     && parts.solids.iter().any(|s| s.component == tread.component)
@@ -496,7 +526,7 @@ mod tests {
 
     #[test]
     fn brief_support_loss_keeps_rolling_but_airborne_wheels_spin_freely() {
-        let mut rolling = Rolling::default();
+        let mut rolling = RollingGrace::default();
         assert_eq!(rolling.update(None), None);
         assert_eq!(rolling.update(Some(Vec3::Y)), Some(Vec3::Y));
         for _ in 0..23 {
