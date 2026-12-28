@@ -1690,6 +1690,42 @@ fn forward_heading_rotates_whole_garage_robot_and_preserves_wiring() {
 }
 
 #[test]
+#[ignore = "requires community Wheelosaurus and its parts in RA2_GAME_DIR"]
+fn wheelosaurus_drives_on_its_discs_without_somersaulting() {
+    let (mut app, robot) = native_garage("Robot Designs/Wheelosaur-azer-us.bot");
+    for _ in 0..240 {
+        app.update();
+    }
+    let garage = app.world().resource::<Garage>();
+    let body = garage.bodies[0];
+    let mut stick = crate::touch::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+    let pose = |app: &App| *app.world().get::<Transform>(body).unwrap();
+    let start = pose(&app);
+    let ahead = stick.nose(start.rotation).xz().normalize();
+    let mut steer = arena_input::Steer::default();
+    for tick in 0..360 {
+        let nose = stick.nose(pose(&app).rotation).xz();
+        let target = if tick < 240 { ahead } else { Vec2::ZERO };
+        let levels = stick.drive_levels(nose.to_array(), target.to_array(), &mut steer);
+        apply_key_levels(&mut app, &robot, |code| {
+            levels
+                .iter()
+                .find(|(k, _)| *k == code)
+                .map_or(0., |&(_, v)| v)
+        });
+        app.update();
+        let current = pose(&app);
+        assert!(
+            (current.rotation * Vec3::Y).y > 0.,
+            "flipped at tick {tick}"
+        );
+        if tick == 239 {
+            assert!((current.translation - start.translation).xz().dot(ahead) > 1.);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires community robots and their parts in RA2_GAME_DIR"]
 fn only_direct_wheel_mounts_register_for_traction() {
     for (path, driven, stacked, passive) in [
