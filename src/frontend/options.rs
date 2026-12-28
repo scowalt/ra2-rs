@@ -25,7 +25,10 @@ pub(super) enum Tab {
 /// Optional additions to the game, listed on a tab of their own. The original has none, and then
 /// there is no such tab.
 #[derive(Resource, Default)]
-pub(crate) struct PluginList(pub Vec<PluginItem>);
+pub(crate) struct PluginList {
+    pub items: Vec<PluginItem>,
+    pub video_switch: Option<&'static str>,
+}
 #[derive(Clone, Copy)]
 pub(crate) struct PluginItem {
     /// Saved in `EngineSettings::plugins` while the plugin is on.
@@ -62,6 +65,8 @@ pub(super) fn input(
     mut nav: ResMut<Navigation>,
     mut draft: ResMut<Draft>,
     mut applied: ResMut<EngineSettings>,
+    plugins: Res<PluginList>,
+    options: Res<crate::Options>,
     mut tab: ResMut<Tab>,
     mut overlay: ResMut<OptionsUi>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
@@ -124,8 +129,22 @@ pub(super) fn input(
                     "settings/damage_messages/on" => draft.0.damage_messages = true,
                     "settings/event_size/2" => draft.0.event_size = 2,
                     "settings/event_size/4" => draft.0.event_size = 4,
+                    "settings/video_plugin/off" | "settings/video_plugin/on" => {
+                        if let Some(id) = plugins.video_switch
+                            && !options.plugins.contains(id)
+                        {
+                            if name.ends_with("/on") {
+                                draft.0.plugins.insert(id.into());
+                            } else {
+                                draft.0.plugins.remove(id);
+                            }
+                        }
+                    }
                     _ if name.starts_with("plugin:") => {
                         let id = &name["plugin:".len()..];
+                        if options.plugins.contains(id) {
+                            continue;
+                        }
                         if !draft.0.plugins.remove(id) {
                             draft.0.plugins.insert(id.into());
                         }
@@ -236,7 +255,7 @@ pub(super) fn sync(
         return;
     }
     let plugins = Plugins {
-        list: &plugins.0,
+        list: &plugins,
         this_run: &options.plugins,
     };
     if let Err(e) = build(&assets, &draft.0, *tab, plugins, &mut overlay.0) {
@@ -245,7 +264,7 @@ pub(super) fn sync(
 }
 #[derive(Clone, Copy)]
 pub(super) struct Plugins<'a> {
-    list: &'a [PluginItem],
+    list: &'a PluginList,
     /// Switched on by `--plugins` until the game closes, whatever the settings say.
     this_run: &'a BTreeSet<String>,
 }
@@ -266,13 +285,25 @@ pub(super) fn build(
     ui.rebuild();
     ui.checked.insert("video tab".into(), tab == Tab::Video);
     ui.checked.insert("audio tab".into(), tab == Tab::Audio);
-    if !plugins.list.is_empty() {
+    if !plugins.list.items.is_empty() {
         plugins_tab(&mut frame, assets, tab == Tab::Plugins, ui);
     }
     let mut children = vec![];
     if tab == Tab::Plugins {
         children.push(plugin_list(&controls, settings, plugins, ui)?);
     } else if tab == Tab::Video {
+        let video = plugins
+            .list
+            .items
+            .iter()
+            .find(|item| Some(item.id) == plugins.list.video_switch);
+        let appearances = assets.appearance_ids();
+        let pitch = if video.is_some() && appearances.len() > 1 {
+            20.
+        } else {
+            22.
+        };
+        let row = |index: u8| 4. + f32::from(index) * pitch;
         children.push(controls.label("", "Screen Resolution", 4., 17.));
         children.push(controls.dropdown("settings/resolution", [157., 4., 147., 18.])?);
         ui.values.insert(
@@ -289,31 +320,43 @@ pub(super) fn build(
         if settings.fullscreen {
             ui.disabled.insert("settings/resolution".into());
         }
-        children.push(controls.checkbox("settings/fullscreen", [158., 26., 16., 16.])?);
-        children.push(controls.label("", "Fullscreen", 182., 39.));
+        children.push(controls.checkbox("settings/fullscreen", [158., row(1), 16., 16.])?);
+        children.push(controls.label("", "Fullscreen", 182., row(1) + 13.));
         ui.checked
             .insert("settings/fullscreen".into(), settings.fullscreen);
         let switch = |on: bool| [("off", "Off", !on), ("on", "On", on)];
-        for (key, caption, y, choices) in [
-            ("vsync", "VSync", 48., switch(settings.vsync)),
-            ("shadows", "Shadows", 92., switch(settings.shadows)),
-            ("effects", "Effects", 114., switch(settings.effects)),
+        let mut radios = vec![
+            ("vsync", "VSync", row(2), switch(settings.vsync)),
+            ("shadows", "Shadows", row(4), switch(settings.shadows)),
+            ("effects", "Effects", row(5), switch(settings.effects)),
             (
                 "damage_messages",
                 "Status Messages",
-                136.,
+                row(6),
                 switch(settings.damage_messages),
             ),
-            (
-                "event_size",
-                "Event Size",
-                158.,
-                [
-                    ("2", "2 Player", settings.event_size == 2),
-                    ("4", "4 Player", settings.event_size == 4),
-                ],
-            ),
-        ] {
+        ];
+        let mut event_y = row(7);
+        if let Some(item) = video {
+            let fixed = plugins.this_run.contains(item.id);
+            let on = fixed || settings.plugins.contains(item.id);
+            radios.push(("video_plugin", item.name, event_y, switch(on)));
+            if fixed {
+                ui.read_only.insert("settings/video_plugin/off".into());
+                ui.read_only.insert("settings/video_plugin/on".into());
+            }
+            event_y += pitch;
+        }
+        radios.push((
+            "event_size",
+            "Event Size",
+            event_y,
+            [
+                ("2", "2 Player", settings.event_size == 2),
+                ("4", "4 Player", settings.event_size == 4),
+            ],
+        ));
+        for (key, caption, y, choices) in radios {
             children.push(controls.label("", caption, 4., y + 13.));
             for ((suffix, label, checked), x) in choices.into_iter().zip([157., 246.]) {
                 let name = format!("settings/{key}/{suffix}");
@@ -322,8 +365,8 @@ pub(super) fn build(
                 ui.checked.insert(name, checked);
             }
         }
-        children.push(controls.label("", "Anti-aliasing", 4., 83.));
-        children.push(controls.dropdown("settings/msaa", [157., 70., 147., 18.])?);
+        children.push(controls.label("", "Anti-aliasing", 4., row(3) + 13.));
+        children.push(controls.dropdown("settings/msaa", [157., row(3), 147., 18.])?);
         ui.values.insert(
             "settings/msaa".into(),
             if settings.msaa == 1 {
@@ -341,13 +384,13 @@ pub(super) fn build(
                 "MSAA 8x".into(),
             ],
         );
-        if assets.appearance_ids().len() > 1 {
-            children.push(controls.label("", "Interface", 4., 194.));
-            children.push(controls.dropdown("settings/appearance", [157., 181., 147., 18.])?);
+        if appearances.len() > 1 {
+            let y = if video.is_some() { row(9) } else { 181. };
+            children.push(controls.label("", "Interface", 4., y + 13.));
+            children.push(controls.dropdown("settings/appearance", [157., y, 147., 18.])?);
             ui.values
                 .insert("settings/appearance".into(), settings.ui_appearance.clone());
-            ui.choices
-                .insert("settings/appearance".into(), assets.appearance_ids());
+            ui.choices.insert("settings/appearance".into(), appearances);
         }
     } else {
         for (key, label, gain, y) in [
@@ -450,12 +493,13 @@ fn plugin_list(
         layer = widget.wrapped.as_deref_mut();
     }
     let mut rows = vec![];
-    for item in plugins.list {
+    for item in &plugins.list.items {
         let fixed = plugins.this_run.contains(item.id);
         let switch = format!("{PLUGIN_LIST}/{}", item.id);
         ui.checked
             .insert(switch.clone(), fixed || settings.plugins.contains(item.id));
         let description = if fixed {
+            ui.read_only.insert(switch.clone());
             "On until the game closes (--plugins)"
         } else {
             item.description
@@ -495,6 +539,8 @@ mod tests {
         })
         .insert_resource(saved.clone())
         .insert_resource(Draft(saved.clone()))
+        .init_resource::<PluginList>()
+        .init_resource::<crate::Options>()
         .init_resource::<legacy_ui::Events>()
         .init_resource::<OptionsUi>()
         .init_resource::<Tab>()
@@ -560,6 +606,8 @@ mod tests {
         })
         .init_resource::<EngineSettings>()
         .insert_resource(Draft(EngineSettings::default()))
+        .init_resource::<PluginList>()
+        .init_resource::<crate::Options>()
         .init_resource::<legacy_ui::Events>()
         .init_resource::<OptionsUi>()
         .init_resource::<Tab>()
@@ -607,6 +655,17 @@ mod tests {
             ["settings/damage_messages/on", "ok button"]
         ));
     }
+    fn plugin_list(video_switch: &'static str) -> PluginList {
+        let items = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| PluginItem {
+            id,
+            name: "Extra Display",
+            description: "Show more information during a match",
+        });
+        PluginList {
+            items: items.to_vec(),
+            video_switch: Some(video_switch),
+        }
+    }
     #[test]
     fn plugins_switch_in_the_draft_and_apply_on_ok_only() {
         let mut app = App::new();
@@ -620,6 +679,8 @@ mod tests {
         })
         .insert_resource(saved.clone())
         .insert_resource(Draft(saved.clone()))
+        .insert_resource(plugin_list("a"))
+        .init_resource::<crate::Options>()
         .init_resource::<legacy_ui::Events>()
         .init_resource::<OptionsUi>()
         .init_resource::<Tab>()
@@ -640,17 +701,28 @@ mod tests {
             app.update();
         };
         let applied = |app: &App| app.world().resource::<EngineSettings>().plugins.clone();
+        let on = |app: &App| app.world().resource::<Draft>().0.plugins.contains("a");
+        click(&mut app, "settings/video_plugin/on", "");
+        click(&mut app, "settings/video_plugin/on", "");
+        assert!(on(&app));
         click(&mut app, "plugins tab", "");
         assert!(*app.world().resource::<Tab>() == Tab::Plugins);
         click(&mut app, "plugin:a", PLUGIN_LIST);
+        assert!(!on(&app));
         click(&mut app, "plugin:b", PLUGIN_LIST);
+        click(&mut app, "video tab", "");
+        click(&mut app, "settings/video_plugin/on", "");
         assert_eq!(applied(&app), saved.plugins);
         click(&mut app, "cancel button", "");
         assert_eq!(applied(&app), saved.plugins);
 
         app.world_mut().resource_mut::<Navigation>().page = Page::Settings;
         app.world_mut().resource_mut::<Draft>().0 = saved;
-        click(&mut app, "plugin:a", PLUGIN_LIST);
+        click(&mut app, "settings/video_plugin/on", "");
+        click(&mut app, "settings/video_plugin/off", "");
+        click(&mut app, "settings/video_plugin/off", "");
+        assert!(!on(&app));
+        click(&mut app, "settings/video_plugin/on", "");
         click(&mut app, "plugin:b", PLUGIN_LIST);
         click(&mut app, "ok button", "");
         assert!(applied(&app).iter().eq(["a", "from-another-build"]));
@@ -661,6 +733,19 @@ mod tests {
         assert_eq!(scroll(&app), 1);
         click(&mut app, "settings/plugins/Less", PLUGIN_LIST);
         assert_eq!(scroll(&app), 0);
+
+        app.world_mut()
+            .resource_mut::<crate::Options>()
+            .plugins
+            .insert("a".into());
+        click(&mut app, "settings/video_plugin/off", "");
+        assert!(on(&app));
+        app.world_mut().resource_mut::<Draft>().0.plugins.clear();
+        click(&mut app, "settings/video_plugin/on", "");
+        assert!(!on(&app));
+        click(&mut app, "plugin:a", PLUGIN_LIST);
+        click(&mut app, "ok button", "");
+        assert!(applied(&app).is_empty());
     }
     #[test]
     fn the_plugins_tab_lists_what_is_installed_beside_the_original_tabs() {
@@ -668,13 +753,8 @@ mod tests {
             return;
         };
         let assets = LegacyAssets::load(std::path::Path::new(&root)).unwrap();
-        let list = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| PluginItem {
-            id,
-            name: "Battle Commentary",
-            description: "The announcer remarks on hits, flips and knockouts",
-        });
         let plugins = Plugins {
-            list: &list,
+            list: &plugin_list("c"),
             this_run: &["c".to_string()].into(),
         };
         let settings = EngineSettings {
@@ -695,7 +775,14 @@ mod tests {
             save_bmp(&frame.pixels, file);
             frame
         };
-        show(&mut ui, Tab::Video, "options-video-with-plugins.bmp");
+        let video = show(&mut ui, Tab::Video, "options-video-with-plugins.bmp");
+        assert!(ui.checked["settings/video_plugin/on"]);
+        assert!(
+            !video
+                .hits
+                .iter()
+                .any(|h| h.name.starts_with("settings/video_plugin/"))
+        );
         let frame = show(&mut ui, Tab::Plugins, "options-plugins.bmp");
         let rows = |frame: &legacy_ui::layout::Frame| -> Vec<String> {
             let rows = frame.hits.iter().filter(|h| h.kind == "Cell");
@@ -715,6 +802,41 @@ mod tests {
     }
     #[test]
     #[ignore = "requires the original Options layout (RA2_GAME_DIR)"]
+    fn video_switch_fits_between_status_and_event_size_with_or_without_interface() {
+        let mut assets = LegacyAssets::load(&crate::test_assets::game_dir()).unwrap();
+        let root = std::env::temp_dir().join(format!("ra2-video-{}", arena_net_io::ip::nonce()));
+        let theme = root.join(".ra2-rs/ui-themes/test");
+        std::fs::create_dir_all(&theme).unwrap();
+        std::fs::write(theme.join("theme.ron"), r#"(version:1,id:"test")"#).unwrap();
+        let themed = legacy_ui::appearance::Appearances::load(&root, &assets.fonts).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let plugins = Plugins {
+            list: &plugin_list("a"),
+            this_run: &BTreeSet::new(),
+        };
+        for (appearance, pitch) in [(default(), 22.), (themed, 20.)] {
+            assets.appearance = appearance;
+            let mut ui = State::default();
+            build(&assets, &default(), Tab::Video, plugins, &mut ui).unwrap();
+            let frame = legacy_ui::layout::compose(&assets, &ui, 800, 600);
+            let y = |name: &str| {
+                let h = frame.hits.iter().find(|h| h.name == name).unwrap();
+                assert_eq!(h.rect.intersect(h.clip), h.rect, "{name}");
+                h.rect.min.y
+            };
+            let top = frame.regions["settings/resolution"].min.y;
+            assert_eq!(y("settings/damage_messages/on"), top + 6. * pitch);
+            assert_eq!(y("settings/video_plugin/on"), top + 7. * pitch);
+            assert_eq!(y("settings/video_plugin/off"), top + 7. * pitch);
+            assert!(ui.checked["settings/video_plugin/off"]);
+            assert_eq!(y("settings/event_size/2"), top + 8. * pitch);
+            if pitch == 20. {
+                assert_eq!(y("settings/appearance"), top + 9. * pitch);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires the original Options layout (RA2_GAME_DIR)"]
     fn settings_of_the_original_have_its_captions() {
         let assets = LegacyAssets::load(&crate::test_assets::game_dir()).unwrap();
         let captions = |widget: &Widget| {
@@ -726,7 +848,7 @@ mod tests {
         };
         let mut ui = State::default();
         let no_plugins = Plugins {
-            list: &[],
+            list: &PluginList::default(),
             this_run: &BTreeSet::new(),
         };
         let settings = EngineSettings::default();
@@ -754,7 +876,7 @@ mod tests {
         let mut ui = State::default();
         let settings = EngineSettings::default();
         let no_plugins = Plugins {
-            list: &[],
+            list: &PluginList::default(),
             this_run: &BTreeSet::new(),
         };
         let main = assets.widget("mainmenu/mainmenu.gib").unwrap();

@@ -9,6 +9,7 @@ mod commentary;
 mod computer_takeover;
 mod cut_fades;
 mod enhanced_menus;
+mod fps_counter;
 #[cfg(any(target_os = "ios", test))]
 mod keyboard_arrows;
 mod league_promotion;
@@ -58,6 +59,14 @@ const REGISTRY: &[Registered] = &[
             description: "Arena introductions dip to black at camera cuts",
         },
         add: cut_fades::add,
+    },
+    Registered {
+        item: PluginItem {
+            id: fps_counter::ID,
+            name: "FPS Counter",
+            description: "Show frames per second during a match",
+        },
+        add: fps_counter::add,
     },
     Registered {
         item: PluginItem {
@@ -156,9 +165,10 @@ impl Plugin for PluginLayer {
         if options.event_check {
             app.add_plugins(check::CheckPlugin);
         }
-        app.insert_resource(PluginList(
-            REGISTRY.iter().map(|plugin| plugin.item).collect(),
-        ));
+        app.insert_resource(PluginList {
+            items: REGISTRY.iter().map(|plugin| plugin.item).collect(),
+            video_switch: Some(fps_counter::ID),
+        });
         for plugin in REGISTRY {
             (plugin.add)(app);
         }
