@@ -2411,6 +2411,41 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
 }
 
 #[test]
+#[ignore = "requires Iron-Awe 6 and its community parts in RA2_GAME_DIR"]
+fn community_iron_awe_flipper_mass_stays_near_the_chassis() {
+    let (mut app, robot) = native_garage("Robot Designs/Iron-Awe 6.bot");
+    for _ in 0..360 {
+        app.update();
+    }
+    let world = app.world();
+    let garage = world.resource::<Garage>();
+    let flipper = robot
+        .components
+        .iter()
+        .position(|c| {
+            c.definition
+                .eq_ignore_ascii_case(r"Components\shockmantainvisibleflipper.txt")
+        })
+        .unwrap();
+    let arm = garage.bodies[garage.rig.as_ref().unwrap().component_bodies[flipper]];
+    let chassis = garage.bodies[0];
+    let centre = |body| {
+        world
+            .get::<ReadWorldMassProperties>(body)
+            .unwrap()
+            .center_of_mass
+    };
+    let distance = centre(arm).distance(centre(chassis));
+    let mass = world.get::<ReadMassProperties>(arm).unwrap().mass;
+    // In the original, the 45 kg flipper and 2 kg motor output settle 0.513 m from the chassis centre.
+    assert!((mass - 47.).abs() < 0.001, "arm mass {mass} kg");
+    assert!((distance - 0.513).abs() < 0.1, "arm offset {distance} m");
+    let up = world.get::<Transform>(chassis).unwrap().rotation * Vec3::Y;
+    let tilt = up.angle_between(Vec3::Y).to_degrees();
+    assert!(tilt < 5., "chassis tilted {tilt} degrees at rest");
+}
+
+#[test]
 #[ignore = "requires a community robot and its parts; RA2_COMMUNITY_BOT selects it"]
 fn community_robot_drives_and_spins_in_garage() {
     let path = std::env::var("RA2_COMMUNITY_BOT")

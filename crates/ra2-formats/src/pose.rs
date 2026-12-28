@@ -18,7 +18,10 @@ pub struct FrozenRobot {
     pub models: Vec<ResolvedComponent>,
 }
 
-fn raw_meshes_overlap(a: &Object, b: &Object) -> bool {
+/// Minimum improvement in mesh alignment or socket distance, in metres.
+const BAKED_MARGIN: f32 = 0.05;
+
+fn baked_pair(model: &Model, a: &Object, b: &Object) -> bool {
     let bounds = |o: &Object| {
         o.vertices
             .iter()
@@ -28,11 +31,35 @@ fn raw_meshes_overlap(a: &Object, b: &Object) -> bool {
     };
     let (a_min, a_max) = bounds(a);
     let (b_min, b_max) = bounds(b);
-    a_min.max(b_min).cmplt(a_max.min(b_max)).all()
-}
+    let min = a_min.max(b_min);
+    let max = a_max.min(b_max);
+    if !min.cmplt(max).all() {
+        return false;
+    }
+    if !a.transform.abs_diff_eq(b.transform, 0.00001) {
+        return true;
+    }
 
-/// Metres by which two meshes must lie closer without their transforms to count as baked.
-const BAKED_MARGIN: f32 = 0.05;
+    // A shared translation keeps the pair aligned. At least one socket must favor
+    // the overlap of the raw bounds, and none may favor the transformed pair.
+    if a.transform.w_axis.truncate().length() <= BAKED_MARGIN {
+        return false;
+    }
+    let Some((placed_min, placed_max)) = model.bounds() else {
+        return false;
+    };
+    let mut closer = false;
+    for socket in &model.attachments {
+        let p = socket.transform.w_axis.truncate();
+        let raw = p.distance(p.clamp(min, max));
+        let placed = p.distance(p.clamp(placed_min, placed_max));
+        if placed + BAKED_MARGIN < raw {
+            return false;
+        }
+        closer |= raw + BAKED_MARGIN < placed;
+    }
+    closer
+}
 
 /// Some fan exporters write the display mesh and the collision mesh in the body's own coordinates
 /// but keep the transforms of the editor's nodes. Applying those pulls the two apart, and the
@@ -184,18 +211,17 @@ fn bind_to_master(model: &Model, definition: &ComponentDefinition) -> Option<Mod
     let (_, rotation, translation) = master.transform.to_scale_rotation_translation();
     let frame = Mat4::from_rotation_translation(rotation.normalize(), translation);
     if frame.abs_diff_eq(Mat4::IDENTITY, 0.00001) {
-        // The same export with nodes that differ too little for `seat_baked_meshes` to
-        // tell from the meshes alone (e.g. Hypno-Disc's teeth).
+        // A single pair can retain nearly or exactly the same editor transform.
         if bodies.len() == 1
             && model.objects.len() == 2
             && master.transform.abs_diff_eq(Mat4::IDENTITY, 0.00001)
             && !master.proxy.is_empty()
+            && master.name != master.proxy
             && let (Some(display), Some(proxy)) =
                 (model.object(&master.name), model.object(&master.proxy))
             && !display.transform.abs_diff_eq(Mat4::IDENTITY, 0.00001)
             && !proxy.transform.abs_diff_eq(Mat4::IDENTITY, 0.00001)
-            && !display.transform.abs_diff_eq(proxy.transform, 0.00001)
-            && raw_meshes_overlap(display, proxy)
+            && baked_pair(model, display, proxy)
         {
             let mut result = model.clone();
             for object in &mut result.objects {
@@ -631,6 +657,52 @@ mod tests {
         stretched.objects[1].transform =
             stretched.bodies[0].transform * Mat4::from_translation(Vec3::X);
         assert!(bind_model(&stretched, &ComponentDefinition::parse("master=master")).is_none());
+    }
+
+    #[test]
+    fn shared_export_transform_needs_attachment_evidence() {
+        let mut model = model_with_master(Mat4::IDENTITY);
+        let def = ComponentDefinition::parse("");
+        let shift = Vec3::X * 8.;
+        let scale = Vec3::new(1., 0.95, 1.05);
+        let mount = -Vec3::Z * 0.6;
+        let min = -Vec3::splat(0.5);
+        let max = Vec3::splat(0.5);
+        for (name, visible) in [("master", true), ("proxy", false)] {
+            model.objects.push(Object {
+                name: name.into(),
+                visible,
+                double_sided: false,
+                parent: None,
+                transform: Mat4::from_translation(shift) * Mat4::from_scale(scale),
+                vertices: vec![min, max],
+                faces: vec![],
+                material: 0,
+                uv_channels: Default::default(),
+            });
+        }
+        let socket = |point| Attachment {
+            name: "mount".into(),
+            transform: Mat4::from_translation(point),
+            properties: Default::default(),
+        };
+        assert!(bind_model(&model, &def).is_none());
+        // A socket just 2 cm closer to the raw pair is inconclusive.
+        model.attachments.push(socket(Vec3::X * 3.99));
+        assert!(bind_model(&model, &def).is_none());
+        model.attachments[0] = socket(shift + mount);
+        assert!(bind_model(&model, &def).is_none());
+        model.attachments.push(socket(mount));
+        assert!(bind_model(&model, &def).is_none());
+
+        model.attachments.remove(0);
+        let bound = bind_model(&model, &def).unwrap();
+        assert_eq!(bound.bounds(), Some((min, max)));
+        assert_eq!(
+            bound.attachments[0].transform,
+            Mat4::from_translation(mount)
+        );
+        assert!(bind_model(&bound, &def).is_none());
     }
 
     #[test]
