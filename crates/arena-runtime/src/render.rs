@@ -1,6 +1,6 @@
 //! Neutral model -> reusable GPU assets -> any number of scene instances.
-use crate::content::TextureSource;
-use arena_core::{Material, Model};
+use crate::content::{TextureSource, texture_name};
+use arena_core::{Material, Model, Texture};
 use bevy::{
     asset::RenderAssetUsages,
     image::{
@@ -9,6 +9,7 @@ use bevy::{
     },
     light::NotShadowCaster,
     mesh::PrimitiveTopology,
+    pbr::Lightmap,
     prelude::*,
     render::render_resource::TextureFormat,
 };
@@ -20,16 +21,39 @@ pub struct RenderSettings {
     /// Fallback for separate opacity maps. Shared diffuse/opacity RGBA textures
     /// use their real alpha mask, without this global transparency approximation.
     pub opacity_map_alpha: f32,
-    /// Blend half-clear textures, and let light through everything that is blended. Off for
-    /// arenas, whose glass has not been compared with the original yet.
-    pub glass: bool,
+    pub glass: Glass,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Glass {
+    Automatic,
+    Arena(&'static [(&'static str, Pane)]),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Pane {
+    Single,
+    Inside,
+    Outside,
+}
+
+impl Pane {
+    fn depth_bias(self) -> f32 {
+        // Both Box shells have the same center. Keep the entire arena and the
+        // effects batch (+100) between them, even from the corner cameras.
+        match self {
+            Self::Inside => -200.,
+            Self::Outside => 200.,
+            Self::Single => 0.,
+        }
+    }
 }
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             roughness: 0.85,
             opacity_map_alpha: 0.18,
-            glass: true,
+            glass: Glass::Automatic,
         }
     }
 }
@@ -134,9 +158,8 @@ struct Part {
     transform: Mat4,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
-    /// Casts no shadow. Bevy gives blended surfaces a solid one, which leaves the inside of a
-    /// robot black, so that a clear lid looks grey.
     glass: bool,
+    lightmap: Option<Handle<Image>>,
 }
 
 #[derive(Clone)]
@@ -195,6 +218,12 @@ impl PreparedModel {
             if part.glass {
                 entity.insert(NotShadowCaster);
             }
+            if let Some(image) = &part.lightmap {
+                entity.insert(Lightmap {
+                    image: image.clone(),
+                    ..default()
+                });
+            }
             objects.push((part.object, entity.id()));
         }
         (root, objects)
@@ -216,6 +245,13 @@ fn alpha_mask(material: &Material) -> bool {
                 && color.offset.abs_diff_eq(opacity.offset, 0.00001)
                 && (color.rotation - opacity.rotation).abs() < 0.00001
         })
+}
+
+fn mapped_uv(point: Vec2, texture: &Texture) -> [f32; 2] {
+    let uv = Vec2::new(point.x, 1.0 - point.y) * texture.scale;
+    let (sin, cos) = texture.rotation.sin_cos();
+    let mapped = Vec2::new(cos * uv.x - sin * uv.y, sin * uv.x + cos * uv.y) + texture.offset;
+    [mapped.x, 1.0 - mapped.y]
 }
 
 pub fn prepare_model(
@@ -242,7 +278,7 @@ pub fn prepare_model(
                 .collect()
         };
         for (sub, material) in submaterials {
-            let texture = material.texture.as_ref().and_then(|t| {
+            let mut load = |t: &Texture| {
                 loaded
                     .entry(t.file.clone())
                     .or_insert_with(|| match cache.load(source, &t.file, images) {
@@ -257,15 +293,33 @@ pub fn prepare_model(
                         }
                     })
                     .clone()
-            });
+            };
+            let texture = material.texture.as_ref().and_then(&mut load);
             // The original blends every material that has an opacity map by the alpha of its color
             // texture, and never reads the map (5aed4c, 5b24e0). It sorts single triangles for
             // that. Here only glass is blended, and textures with plain holes are cut out.
-            let glass = settings.glass
-                && material.opacity_texture.is_some()
-                && texture
-                    .as_ref()
-                    .is_some_and(|handle| glazed(&alpha_levels(images.get(handle))));
+            let pane = match (settings.glass, &material.texture) {
+                (Glass::Arena(panes), Some(t))
+                    if texture.is_some() && material.opacity_texture.is_some() =>
+                {
+                    let name = texture_name(&t.file);
+                    panes
+                        .iter()
+                        .find(|(file, _)| *file == name)
+                        .map(|&(_, pane)| pane)
+                }
+                _ => None,
+            };
+            let lightmap = pane
+                .and(material.self_illumination_texture.as_ref())
+                .and_then(|map| load(map).map(|image| (map, image)));
+            let automatic = matches!(settings.glass, Glass::Automatic);
+            let glass = pane.is_some()
+                || (automatic
+                    && material.opacity_texture.is_some()
+                    && texture
+                        .as_ref()
+                        .is_some_and(|handle| glazed(&alpha_levels(images.get(handle)))));
             let alpha_mask = texture.is_some() && alpha_mask(material);
             let alpha = if material.opacity_texture.is_some() && !alpha_mask && !glass {
                 material.alpha.min(settings.opacity_map_alpha)
@@ -277,24 +331,29 @@ pub fn prepare_model(
             } else {
                 material.color
             };
-            handles.insert(
-                (id, sub),
-                materials.add(StandardMaterial {
-                    base_color: Color::srgba(color[0], color[1], color[2], alpha),
-                    base_color_texture: texture,
-                    perceptual_roughness: settings.roughness,
-                    alpha_mode: if alpha < 0.99 || glass {
-                        AlphaMode::Blend
-                    } else if alpha_mask {
-                        // Perforated metal: solid pixels write depth and holes are
-                        // discarded. Blending the whole part makes it look like glass.
-                        AlphaMode::Mask(0.5)
-                    } else {
-                        AlphaMode::Opaque
-                    },
-                    ..default()
-                }),
-            );
+            let mut surface = StandardMaterial {
+                base_color: Color::srgba(color[0], color[1], color[2], alpha),
+                base_color_texture: texture,
+                perceptual_roughness: settings.roughness,
+                alpha_mode: if alpha < 0.99 || glass {
+                    AlphaMode::Blend
+                } else if alpha_mask {
+                    // Perforated metal: solid pixels write depth and holes are
+                    // discarded. Blending the whole part makes it look like glass.
+                    AlphaMode::Mask(0.5)
+                } else {
+                    AlphaMode::Opaque
+                },
+                depth_bias: pane.map_or(0., Pane::depth_bias),
+                ..default()
+            };
+            if lightmap.is_some() {
+                // The map stores display colors, not physical light intensities.
+                surface.lightmap_exposure = bevy::camera::Exposure::default().exposure().recip();
+                surface.reflectance = 0.;
+            }
+            let clear = pane.is_some() || (automatic && surface.alpha_mode == AlphaMode::Blend);
+            handles.insert((id, sub), (materials.add(surface), clear, lightmap));
         }
     }
     let mut parts = vec![];
@@ -317,9 +376,17 @@ pub fn prepare_model(
         }
         for (sub, faces) in groups {
             let mat = material.submaterials.get(&sub).unwrap_or(material);
+            let key = (object.material, sub);
+            let (surface, glass, map) = &handles[&key];
+            let mut handle = surface;
+            let lightmap = map.as_ref().and_then(|(t, image)| {
+                let channel = object.uv_channels.get(&t.channel)?;
+                (channel.faces.len() == object.faces.len()).then_some((*t, channel, image))
+            });
             let mut positions = vec![];
             let mut normals = vec![];
             let mut uv = vec![];
+            let mut uv2 = vec![];
             for &(index, face) in &faces {
                 for i in 0..3 {
                     positions.push(object.vertices[face.vertices[i]].to_array());
@@ -332,26 +399,25 @@ pub fn prepare_model(
                         {
                             point = channel.vertices[face[i]];
                         }
-                        let source_uv = Vec2::new(point.x, 1.0 - point.y) * t.scale;
-                        let (sin, cos) = t.rotation.sin_cos();
-                        let mapped = Vec2::new(
-                            cos * source_uv.x - sin * source_uv.y,
-                            sin * source_uv.x + cos * source_uv.y,
-                        ) + t.offset;
-                        point = Vec2::new(mapped.x, 1.0 - mapped.y);
+                        uv.push(mapped_uv(point, t));
+                    } else {
+                        uv.push(point.to_array());
                     }
-                    uv.push(point.to_array());
+                    if let Some((t, channel, _)) = lightmap {
+                        uv2.push(mapped_uv(channel.vertices[channel.faces[index][i]], t));
+                    }
                 }
             }
-            let mesh = Mesh::new(
+            let mut mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
             )
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-            let key = (object.material, sub);
-            let mut handle = &handles[&key];
+            if lightmap.is_some() {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv2);
+            }
             // Only the mesh's own flag counts: the original ignores the material's. Bevy's
             // `double_sided` stays off, because it turns normals round by winding and the
             // original lights both sides by the normals in the file.
@@ -362,14 +428,14 @@ pub fn prepare_model(
                     materials.add(material)
                 });
             }
-            let blended = materials.get(handle).unwrap().alpha_mode == AlphaMode::Blend;
             parts.push(Part {
                 object: object_index,
                 name: format!("{} / {}", object.name, mat.name),
                 transform: object.transform,
                 mesh: meshes.add(mesh),
                 material: handle.clone(),
-                glass: settings.glass && blended,
+                glass: *glass,
+                lightmap: lightmap.map(|(_, _, image)| image.clone()),
             });
             stats.meshes += 1;
             stats.triangles += faces.len();

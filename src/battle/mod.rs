@@ -349,6 +349,10 @@ pub(crate) fn setup(
                 ..default()
             },
             RenderLayers::layer(LAYER),
+            AmbientLight {
+                affects_lightmapped_meshes: false,
+                ..default()
+            },
             Tonemapping::None,
             bevy::core_pipeline::tonemapping::DebandDither::Disabled,
             Msaa::Sample4,
@@ -359,6 +363,7 @@ pub(crate) fn setup(
         DirectionalLight {
             illuminance: 7000.,
             shadow_maps_enabled: true,
+            affects_lightmapped_mesh_diffuse: false,
             ..default()
         },
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, -0.4, 0.)),
