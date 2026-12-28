@@ -85,5 +85,6 @@ carry signed chassis HP, the critical-hit count and `internal` so the client pre
 from the host's state. Between event matches, a depleted chassis needs a full repair, but the next
 match starts with no critical hits.
 
-Only motors smoke (`ActuatorKind::is_motor`), from half HP down. The port adds more puffs the lower the
-HP is.
+Only motors smoke (`ActuatorKind::is_motor`), from half HP down and always equally much. Rate, speed,
+size and life of the puffs are the ones `0x48dc50` sets: 5 per second, 2 units per second upward,
+0.2 to 0.6 units wide and about 0.7 seconds.

@@ -250,7 +250,8 @@ fn only_motors_below_half_health_smoke() {
         report(&app).smoke
     };
     for motor in [Spin, Servo, Burst, Steering] {
-        assert!(smoke(motor, 0.) > 3, "{motor:?}");
+        assert!(smoke(motor, 0.) > 0, "{motor:?}");
+        assert!(smoke(motor, 0.5) > 0, "{motor:?}");
         assert_eq!(smoke(motor, 0.51), 0, "{motor:?}");
     }
     for other in [Piston, BurstPiston, Passive] {
