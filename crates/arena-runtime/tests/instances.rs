@@ -124,6 +124,52 @@ fn a_double_sided_object_is_not_culled_and_leaves_its_material_alone() {
     assert_eq!(materials.len(), 2);
 }
 
+#[test]
+fn a_two_sided_material_is_lit_by_the_normals_in_the_file() {
+    let model = Model {
+        materials: BTreeMap::from([(
+            0,
+            Material {
+                two_sided: true,
+                ..plain_material()
+            },
+        )]),
+        objects: vec![arena_core::Object {
+            name: "wheel".into(),
+            visible: true,
+            double_sided: false,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+            faces: vec![arena_core::Face {
+                vertices: [0, 1, 2],
+                material: 0,
+                uv: [[0.0; 2]; 3],
+                normals: [Vec3::Y; 3],
+            }],
+            material: 0,
+            uv_channels: BTreeMap::new(),
+        }],
+        ..Default::default()
+    };
+    let mut materials = Assets::default();
+    let prepared = prepare_model(
+        &model,
+        &NoTextures,
+        &RenderSettings::default(),
+        &mut TextureCache::default(),
+        &mut Assets::default(),
+        &mut materials,
+        &mut Assets::default(),
+    )
+    .unwrap();
+    let material = materials
+        .get(prepared.material_handles().next().unwrap())
+        .unwrap();
+    assert!(material.cull_mode.is_none());
+    assert!(!material.double_sided);
+}
+
 /// One row of dark metal with these alpha values.
 struct PerforatedTexture(&'static [u8]);
 impl TextureSource for PerforatedTexture {
