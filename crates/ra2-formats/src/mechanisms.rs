@@ -91,29 +91,32 @@ pub fn weighs(class: &str, body: &Body) -> bool {
     !(body.disabled && matches!(class, "Wheel" | "SmartZone"))
 }
 
-/// Whether the original gets a downward contact vector for a wheel, which reverses its
-/// drive. The vector starts as up (0x507a77) and follows the collision shape that `passthru`
-/// names (0x507e45). GMF types 3 and 6 name their shape after the proxy, the others after
-/// the body (0x4afda4). On a floor only types 5 and 6 report down.
-fn contact_points_down(model: &Model, definition: &ComponentDefinition) -> bool {
+/// The drive normal starts as up (507a77) and follows the shape named by
+/// `passthru` (507e45). Only types 3 and 6 register the proxy name (4afda4).
+pub fn wheel_contact<'a>(model: &'a Model, definition: &ComponentDefinition) -> Option<&'a Body> {
     let name = definition.value("passthru");
-    !name.is_empty()
-        && model
-            .all_bodies()
-            .into_iter()
-            .filter(|b| !b.disabled)
-            .find(|b| {
-                name == match b.geometry {
-                    CollisionGeometry::TriangleMeshProxy | CollisionGeometry::Other(6) => &b.proxy,
-                    _ => &b.name,
-                }
-            })
-            .is_some_and(|b| {
-                matches!(
-                    b.geometry,
-                    CollisionGeometry::Box | CollisionGeometry::Other(6)
-                )
-            })
+    if name.is_empty() {
+        return None;
+    }
+    model
+        .all_bodies()
+        .into_iter()
+        .filter(|b| !b.disabled)
+        .find(|b| {
+            name == match b.geometry {
+                CollisionGeometry::TriangleMeshProxy | CollisionGeometry::Other(6) => &b.proxy,
+                _ => &b.name,
+            }
+        })
+}
+
+fn contact_points_down(model: &Model, definition: &ComponentDefinition) -> bool {
+    wheel_contact(model, definition).is_some_and(|b| {
+        matches!(
+            b.geometry,
+            CollisionGeometry::Box | CollisionGeometry::Other(6)
+        )
+    })
 }
 
 pub fn build(

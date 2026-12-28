@@ -196,18 +196,33 @@ impl Blueprint {
         })
     }
 }
+struct LocalState {
+    sequence: u64,
+    devices: Vec<DeviceState>,
+    drive: gameplay::tyres::Drive,
+}
+
 pub(super) struct Scene {
     pub app: App,
     context: Entity,
     ids: BTreeMap<u32, Entity>,
     pub edges: Vec<u32>,
     proxies: Vec<(Entity, Pose)>,
-    /// Device state after each predicted command. The checkpoint does not carry it,
-    /// and a replay must not fire a cannon that is already empty, or skip a shot.
-    devices: VecDeque<(u64, Vec<DeviceState>)>,
+    /// State not carried on the wire, including forces queued for the next pass.
+    local: VecDeque<LocalState>,
     steps: u64,
     pub source: Blueprint,
 }
+impl LocalState {
+    fn capture(sequence: u64, robot: &RobotInstance) -> Self {
+        Self {
+            sequence,
+            devices: robot.devices.iter().map(|d| d.state.clone()).collect(),
+            drive: robot.drive.clone(),
+        }
+    }
+}
+
 impl Scene {
     pub(super) fn new(source: Blueprint) -> Result<Self, String> {
         let mut app = App::new();
@@ -287,7 +302,11 @@ impl Scene {
                 e.insert(ColliderDisabled);
             }
             if b.id >> 16 == source.slot as u32 && b.id & 0xffff < 0x8000 {
-                e.insert((RobotBody, ExternalImpulse::default()));
+                e.insert((
+                    RobotBody,
+                    ExternalImpulse::default(),
+                    ExternalForce::default(),
+                ));
             }
             if let Some(m) = b.motor {
                 e.insert(gameplay::drive::Motor(m));
@@ -340,7 +359,7 @@ impl Scene {
             ids,
             edges: vec![],
             proxies: vec![],
-            devices: VecDeque::new(),
+            local: VecDeque::new(),
             steps: 0,
             source,
         })
@@ -424,14 +443,15 @@ impl Scene {
                     returning: m[3] > 0.,
                 };
             }
-            // Without a record, keep the current chamber: it is the best guess.
-            if let Some((_, states)) = self.devices.iter().find(|(s, _)| *s == r.acknowledged) {
-                for (device, state) in garage.devices.iter_mut().zip(states) {
+            if let Some(saved) = self.local.iter().find(|s| s.sequence == r.acknowledged) {
+                garage.drive.clone_from(&saved.drive);
+                for (device, state) in garage.devices.iter_mut().zip(&saved.devices) {
                     device.state = state.clone();
                 }
             } else {
-                let states = garage.devices.iter().map(|d| d.state.clone()).collect();
-                self.devices = [(r.acknowledged, states)].into();
+                // Keep the chamber, but never replay a later input's queued push.
+                garage.drive = default();
+                self.local = [LocalState::capture(r.acknowledged, &garage)].into();
             }
             garage.controls.restore(&r.controls)?;
             garage.commands = r
@@ -508,16 +528,11 @@ impl Scene {
                 .evaluate_wire(&doc, &c.levels, &c.edges, &mut self.edges);
         }
         self.app.update();
-        let states = self
-            .robot()
-            .devices
-            .iter()
-            .map(|d| d.state.clone())
-            .collect();
-        self.devices.retain(|(s, _)| *s < c.sequence);
-        self.devices.push_back((c.sequence, states));
-        if self.devices.len() > 2 * arena_net::HISTORY {
-            self.devices.pop_front();
+        self.local.retain(|s| s.sequence < c.sequence);
+        self.local
+            .push_back(LocalState::capture(c.sequence, self.robot()));
+        if self.local.len() > 2 * arena_net::HISTORY {
+            self.local.pop_front();
         }
     }
     pub(super) fn poses(&self) -> Vec<Pose> {

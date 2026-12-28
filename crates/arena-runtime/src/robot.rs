@@ -42,9 +42,13 @@ pub fn compound(
 pub fn collision_parts(model: &Model) -> Vec<(String, Collider)> {
     let mut shapes = Vec::new();
     for body in model.all_bodies().into_iter().filter(|b| !b.disabled) {
-        let object = model
-            .object(&body.proxy)
-            .or_else(|| model.object(&body.name));
+        // Geometry 0 uses the named solid even when the file also contains
+        // a proxy (4afda4). The two can have different ground clearances.
+        let (first, fallback) = match body.geometry {
+            arena_core::CollisionGeometry::Other(0) => (&body.name, &body.proxy),
+            _ => (&body.proxy, &body.name),
+        };
+        let object = model.object(first).or_else(|| model.object(fallback));
         if let Some(object) = object {
             let vertices = object.positions().collect::<Vec<_>>();
             if let Some(shape) = Collider::convex_hull(&vertices) {
@@ -114,6 +118,43 @@ pub fn wheel_collider(model: &Model) -> Option<(String, Vec3, Quat, Collider)> {
 mod tests {
     use super::*;
     use arena_core::{Attachment, Face, Mat4, Object};
+
+    #[test]
+    fn a_proxy_name_alone_does_not_select_the_proxy() {
+        use arena_core::{Body, CollisionGeometry};
+        let shape = |name: &str| Object {
+            name: name.into(),
+            visible: false,
+            double_sided: false,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            faces: vec![],
+            material: 0,
+            uv_channels: BTreeMap::new(),
+        };
+        let mut model = Model {
+            objects: vec![shape("part"), shape("proxy")],
+            bodies: vec![Body {
+                name: "part".into(),
+                proxy: "proxy".into(),
+                geometry: CollisionGeometry::Other(0),
+                transform: Mat4::IDENTITY,
+                mass: 1.,
+                display_proxy: String::new(),
+                use_display_proxy: false,
+                disabled: false,
+                initially_sleeping: false,
+                friction: 0.3,
+                restitution: 0.,
+                children: vec![],
+            }],
+            ..Default::default()
+        };
+        assert_eq!(collision_parts(&model)[0].0, "part");
+        model.bodies[0].geometry = CollisionGeometry::TriangleMeshProxy;
+        assert_eq!(collision_parts(&model)[0].0, "proxy");
+    }
 
     #[test]
     fn wheel_fits_rotated_display_geometry_and_ignores_oversized_contact_sensor() {

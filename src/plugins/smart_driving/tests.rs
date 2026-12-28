@@ -60,6 +60,7 @@ fn beside_a_pit(at: Vec3, forward: Vec2, velocity: Vec2, wheel_x: f32, enabled: 
             mount: Vec3::new(wheel_x, 0., z),
             steered: false,
             rolling: default(),
+            listens: false,
             axle: Vec3::Z,
             center: Vec3::new(wheel_x, 0., z),
             ground_reach: 0.3,

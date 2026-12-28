@@ -1865,6 +1865,50 @@ fn native_stationary_and_driving_turns() {
 }
 
 #[test]
+#[ignore = "requires Bamm Bamm and the original garage assets"]
+fn bamm_bamm_rests_on_its_hull_and_wheels_not_its_arm() {
+    let (mut app, _) = native_garage("Robot Designs/Bamm Bamm.bot");
+    for _ in 0..300 {
+        app.update();
+    }
+    let mut load = [0.; 3];
+    for _ in 0..60 {
+        app.update();
+        let world = app.world();
+        let g = world.resource::<Garage>();
+        let context = world.entity(g.context);
+        let sim = context.get::<RapierContextSimulation>().unwrap();
+        let colliders = context.get::<RapierContextColliders>().unwrap();
+        let bodies = context.get::<RapierRigidBodySet>().unwrap();
+        for pair in sim.contact_pairs(colliders, bodies) {
+            for (entity, sign) in [(pair.collider1(), -1.), (pair.collider2(), 1.)] {
+                let Some(i) = g.bodies.iter().position(|&e| Some(e) == entity) else {
+                    continue;
+                };
+                let group = if i == 0 {
+                    0
+                } else if g.damage.bodies[i].wheels.is_empty() {
+                    2
+                } else {
+                    1
+                };
+                for m in pair.solver_manifolds() {
+                    let up = (sign * m.normal().y).max(0.);
+                    load[group] += up * m.points().map(|c| c.impulse()).sum::<f32>();
+                }
+            }
+        }
+    }
+    let [hull, wheels, arm] = load;
+    // In the original the hull supports more weight than either wheel and
+    // both wheels together support more than the two arm bodies.
+    assert!(
+        hull > wheels * 0.5 && wheels > arm,
+        "floor impulses: {load:?}"
+    );
+}
+
+#[test]
 #[ignore = "requires community wheel models and their original designs"]
 fn registered_drive_points_match_the_original_wheel_spans() {
     // Wheel records at 4dc052, before the ground contact pass. Spans do not

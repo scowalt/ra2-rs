@@ -62,6 +62,21 @@ fn wheel_center(model: &Model) -> Option<Vec3> {
     (total > 0.).then(|| weighted / total)
 }
 
+fn bottom(parts: &damage::BodyParts, frame: Mat4) -> f32 {
+    let down = frame.inverse().transform_vector3(Vec3::NEG_Y);
+    parts
+        .solids
+        .iter()
+        .filter_map(|part| {
+            let shape = part.collider.raw.as_support_map()?;
+            let axis = part.rotation.inverse() * down;
+            Some(
+                frame.transform_point3(part.position).y - axis.dot(shape.local_support_point(axis)),
+            )
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn robot(
     commands: &mut Commands,
@@ -188,6 +203,11 @@ pub(crate) fn robot(
                             component: i,
                             steered: robot.components[parent].class == "Steering",
                             rolling: default(),
+                            listens: ra2_formats::mechanisms::wheel_contact(
+                                &asset.model,
+                                &definitions[i],
+                            )
+                            .is_some(),
                             mount: (chassis_inverse
                                 * rest[body_index]
                                 * inverse
@@ -415,6 +435,9 @@ pub(crate) fn robot(
                 RapierContextEntityLink(garage.context),
             ))
             .id();
+        if body_index == 0 {
+            commands.entity(entity).insert(ExternalForce::default());
+        }
         // Track ownership immediately so a failed texture/model load is cleaned up.
         garage.bodies.push(entity);
         commands.entity(entity).insert((
@@ -483,6 +506,7 @@ pub(crate) fn robot(
         }
         garage.damage.bodies.push(parts);
     }
+    let hull_bottom = bottom(&garage.damage.bodies[0], rest[0]);
     for (i, j) in rig.joints.iter().enumerate() {
         if missing.contains(&j.component) || empty_bodies.contains(&j.child) {
             continue;
@@ -502,7 +526,18 @@ pub(crate) fn robot(
         };
         let parent_delta = rest[j.parent] * rig.bodies[j.parent].frame.inverse();
         let posed_axis = parent_delta.transform_vector3(axis).normalize();
-        let world_basis = Quat::from_rotation_arc(Vec3::X, posed_axis);
+        // Only wheels within the original 0.1 m floor contact range can
+        // share support with the hull. Stop travel when the hull bottoms.
+        let parts = &garage.damage.bodies[j.child];
+        let support = (j.kind == ActuatorKind::Spin && !parts.wheels.is_empty())
+            .then(|| hull_bottom - bottom(parts, rest[j.child]))
+            .filter(|gap| *gap > 0. && *gap < 0.1)
+            .and_then(|gap| posed_axis.cross(Vec3::Y).try_normalize().map(|z| (gap, z)));
+        let world_basis = if let Some((_, z)) = support {
+            Quat::from_mat3(&Mat3::from_cols(posed_axis, z.cross(posed_axis), z))
+        } else {
+            Quat::from_rotation_arc(Vec3::X, posed_axis)
+        };
         let parent_rotation = rest[j.parent].to_scale_rotation_translation().1;
         let child_rotation = rest[j.child].to_scale_rotation_translation().1;
         let linear = matches!(j.kind, ActuatorKind::Piston | ActuatorKind::BurstPiston);
@@ -525,6 +560,19 @@ pub(crate) fn robot(
         .contacts_enabled(false)
         .softness(JOINT_SOFTNESS)
         .build();
+        if let Some((gap, _)) = support {
+            // The original floor pass moves the wheel before the hinge sets
+            // its return velocity to -gap/dt (535a50). Rapier solves both at
+            // once. Both bodies move, so use their reduced mass to turn the
+            // requested change in relative speed into a force along the load axis.
+            let inverse_mass = |i: usize| rig.bodies[i].mass.max(0.01).recip();
+            let mass = (inverse_mass(j.parent) + inverse_mass(j.child)).recip();
+            let rate = tyres::PASS_HZ as f32;
+            joint.raw.locked_axes.remove(JointAxesMask::LIN_Y);
+            joint.set_motor_model(JointAxis::LinY, MotorModel::ForceBased);
+            joint.set_motor_position(JointAxis::LinY, 0., mass * rate * rate, mass * rate);
+            joint.set_limits(JointAxis::LinY, [0., gap]);
+        }
         let motor_axis = if linear {
             JointAxis::LinX
         } else {

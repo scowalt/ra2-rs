@@ -31,6 +31,7 @@ pub(crate) struct Tread {
     pub ground_reach: f32,
     pub steered: bool,
     pub rolling: Rolling,
+    pub listens: bool,
     pub grip: f32,
     pub resistance: f32,
 }
@@ -52,6 +53,63 @@ impl Tread {
 #[derive(Component, Default, Clone)]
 pub(crate) struct Tyres(pub Vec<Tread>);
 
+pub(super) const PASS_HZ: u8 = 60;
+const STEPS: u8 = (1. / (crate::STEP * PASS_HZ as f64)) as u8;
+
+/// The two registrations (414d66, 507ed6) have independent one-second
+/// timers. The last admitted row wins, even when it carries no impulse.
+#[derive(Clone, Default)]
+struct Listener {
+    cooldown: [u8; 2],
+    pending: Option<Vec3>,
+    normal: Option<Vec3>,
+}
+
+impl Listener {
+    fn contact(&mut self, normal: Vec3) {
+        if let Some(slot) = self.cooldown.iter_mut().find(|t| **t == 0) {
+            *slot = PASS_HZ;
+            self.pending = Some(normal);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Drive {
+    phase: u8,
+    listeners: BTreeMap<usize, Listener>,
+    stored: ExternalForce,
+    active: ExternalForce,
+}
+
+impl Drive {
+    fn begin_step(&mut self) -> bool {
+        let phase = self.phase;
+        self.phase = (phase + 1) % (2 * STEPS);
+        if !phase.is_multiple_of(STEPS) {
+            return false;
+        }
+        self.active = self.stored;
+        for listener in self.listeners.values_mut() {
+            for t in &mut listener.cooldown {
+                *t = t.saturating_sub(1);
+            }
+            // 4dc86b copies the wheel normal after both passes of a frame.
+            if phase == 0 {
+                listener.normal = listener.pending;
+            }
+        }
+        true
+    }
+
+    fn normal(&self, component: usize) -> Vec3 {
+        self.listeners
+            .get(&component)
+            .and_then(|s| s.normal)
+            .unwrap_or(Vec3::Y)
+    }
+}
+
 /// The non-spinning drive frame at a registered wheel, in world coordinates.
 #[derive(Clone, Copy)]
 struct Wheel {
@@ -62,8 +120,8 @@ struct Wheel {
     resistance: f32,
 }
 
-/// Native 4856f0. The wheel pass runs at 60 Hz. Only impulses scale with the
-/// fraction of a pass; stored forces and torques integrate over elapsed time.
+/// 4856f0 changes slip and braking velocities immediately. Thrust, torque
+/// and drag stay in the force accumulator until the next pass.
 fn action(
     velocity: Velocity,
     properties: &ReadWorldMassProperties,
@@ -71,9 +129,7 @@ fn action(
     wheels: &[Wheel],
     registered: usize,
     gravity: f32,
-) -> ExternalImpulse {
-    const DT: f32 = crate::STEP as f32;
-    const PASS: f32 = 60. * DT;
+) -> (ExternalImpulse, ExternalForce) {
     let mass = properties.effective_inv_mass.x.recip();
     let inverse = properties.effective_world_inv_inertia;
     let share = mass / registered as f32;
@@ -94,7 +150,7 @@ fn action(
         let side = slip.dot(wheel.axle);
         if side != 0. {
             let speed = velocity.linear.dot(wheel.axle).abs().copysign(side);
-            let lateral = wheel.axle * (-speed * wheel.resistance * share * PASS);
+            let lateral = wheel.axle * (-speed * wheel.resistance * share);
             let twist = wheel.arm.cross(lateral);
             impulse.impulse += lateral;
             impulse.torque_impulse += twist;
@@ -105,28 +161,29 @@ fn action(
     let grounded = !wheels.is_empty();
     force -= velocity.linear * mass * if grounded { 1. } else { 0.1 };
     force.y -= 2. * gravity * velocity.linear.length();
-    impulse.impulse += force * DT;
+    let mut stored = ExternalForce { force, ..default() };
     if moment.abs() > 145. {
         // The moment is measured around chassis up but applied around world Y.
-        impulse.torque_impulse += Vec3::Y * (moment * DT);
+        stored.torque = Vec3::Y * moment;
     } else if grounded {
-        let brake = -up * (live.angular.dot(up) * 0.05 * share * wheels.len() as f32 * PASS);
+        let brake = -up * (live.angular.dot(up) * 0.05 * share * wheels.len() as f32);
         impulse.torque_impulse += brake;
         live.angular += inverse * brake;
     }
     // 485df8 tests the entry speed, independently of the neutral brake.
     if grounded && velocity.angular.length_squared() > 100. {
         let excess = live.angular - live.angular.normalize_or_zero() * 10.;
-        impulse.torque_impulse -= excess * (0.1 * mass * PASS);
+        impulse.torque_impulse -= excess * (0.1 * mass);
     }
-    impulse
+    (impulse, stored)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn contacts(
     mut commands: Commands,
-    host: Res<crate::garage::Garage>,
-    battle: Option<Res<crate::battle::Session>>,
+    mut host: ResMut<crate::garage::Garage>,
+    mut battle: Option<ResMut<crate::battle::Session>>,
+    mut forces: Query<&mut ExternalForce, With<RobotBody>>,
     contexts: Query<(
         &RapierConfiguration,
         &RapierContextSimulation,
@@ -142,7 +199,10 @@ pub(crate) fn contacts(
     mut impulses: Query<&mut ExternalImpulse>,
     mut joints: Query<(&drive::Motor, &mut ImpulseJoint, &mut Friction)>,
 ) {
-    for garage in instances(&host, battle.as_deref()).filter(|r| r.running) {
+    for mut force in &mut forces {
+        *force = default();
+    }
+    for garage in instances_mut(&mut host, battle.as_deref_mut()).filter(|r| r.running) {
         let Ok((configuration, sim, colliders, rigids)) = contexts.get(garage.context) else {
             continue;
         };
@@ -177,6 +237,8 @@ pub(crate) fn contacts(
             continue;
         }
         records.sort_unstable_by_key(|(_, _, t)| t.component);
+        let drive = &mut garage.drive;
+        let scan = drive.begin_step();
         // Edge support when the centre ray misses a narrow ramp. Multiple
         // triangles or supporting bodies still give just one push per wheel.
         let mut patches = BTreeMap::new();
@@ -200,15 +262,21 @@ pub(crate) fn contacts(
                     else {
                         continue;
                     };
-                    if !records
+                    let Some((_, _, tread)) = records
                         .iter()
-                        .any(|&(e, _, t)| e == wheel && t.component == solid.component)
-                    {
+                        .find(|(e, _, t)| *e == wheel && t.component == solid.component)
+                    else {
                         continue;
-                    }
+                    };
                     touching.insert(wheel);
                     if up.y < 0.4 {
                         continue;
+                    }
+                    if scan && tread.listens {
+                        let listener = drive.listeners.entry(tread.component).or_default();
+                        for _ in manifold.points().filter(|c| c.dist() < 0.025) {
+                            listener.contact(up);
+                        }
                     }
                     let patch = patches
                         .entry((wheel, solid.component))
@@ -288,7 +356,7 @@ pub(crate) fn contacts(
                 wheels.push(Wheel {
                     arm,
                     axle,
-                    normal,
+                    normal: drive.normal(tread.component),
                     thrust: garage
                         .wheel_thrust
                         .get(motor.0)
@@ -346,14 +414,26 @@ pub(crate) fn contacts(
                 joint.data.as_mut().set_motor_max_force(JointAxis::AngX, 0.);
             }
         }
-        let mut push = action(
-            velocity,
-            properties,
-            chassis.rotation * Vec3::Y,
-            &wheels,
-            records.len(),
-            gravity,
-        );
+        let mut push = ExternalImpulse::default();
+        if scan {
+            (push, drive.stored) = action(
+                velocity,
+                properties,
+                chassis.rotation * Vec3::Y,
+                &wheels,
+                records.len(),
+                gravity,
+            );
+        }
+        if let Ok(mut force) = forces.get_mut(root) {
+            if wheels.is_empty() {
+                drive.active = default();
+                drive.stored = default();
+                *force = action(velocity, properties, Vec3::Y, &[], records.len(), gravity).1;
+            } else {
+                *force = drive.active;
+            }
+        }
         // Preserve the fork's separate Rapier pitch/roll damping.
         if !wheels.is_empty() {
             // A cached wheel normal can lean by a degree before Parry updates it.
@@ -393,7 +473,12 @@ mod tests {
         }
     }
 
-    fn step(linear: Vec3, angular: Vec3, up: Vec3, wheels: &[Wheel]) -> ExternalImpulse {
+    fn step(
+        linear: Vec3,
+        angular: Vec3,
+        up: Vec3,
+        wheels: &[Wheel],
+    ) -> (ExternalImpulse, ExternalForce) {
         let properties = ReadWorldMassProperties {
             center_of_mass: Vec3::ZERO,
             effective_inv_mass: Vec3::splat(1. / 200.),
@@ -421,41 +506,79 @@ mod tests {
     }
 
     #[test]
+    fn contacts_publish_after_both_passes_and_rearm_independently() {
+        let mut drive = Drive::default();
+        let pass = |d: &mut Drive, rows: &[Vec3]| {
+            assert!(d.begin_step());
+            for &normal in rows {
+                d.listeners.entry(1).or_default().contact(normal);
+            }
+            assert!(!d.begin_step());
+            d.normal(1)
+        };
+        assert_eq!(pass(&mut drive, &[Vec3::Z]), Vec3::Y);
+        assert_eq!(pass(&mut drive, &[Vec3::X, Vec3::Y]), Vec3::Y);
+        for _ in 2..PASS_HZ {
+            assert_eq!(pass(&mut drive, &[Vec3::Y]), Vec3::X);
+        }
+        assert_eq!(pass(&mut drive, &[Vec3::Y, Vec3::Z]), Vec3::X);
+        assert_eq!(pass(&mut drive, &[Vec3::NEG_X]), Vec3::X);
+        assert_eq!(pass(&mut drive, &[]), Vec3::NEG_X);
+    }
+
+    #[test]
+    fn stored_force_waits_one_pass_and_lasts_two_rapier_steps() {
+        let mut drive = Drive::default();
+        assert!(drive.begin_step());
+        drive.stored.force = Vec3::X;
+        assert!(!drive.begin_step());
+        assert_eq!(drive.active.force, Vec3::ZERO);
+        assert!(drive.begin_step());
+        drive.stored = default();
+        assert_eq!(drive.active.force, Vec3::X);
+        assert!(!drive.begin_step());
+        assert_eq!(drive.active.force, Vec3::X);
+        assert!(drive.begin_step());
+        assert_eq!(drive.active.force, Vec3::ZERO);
+    }
+
+    #[test]
     fn drive_applies_the_local_moment_once_about_world_up() {
         let tipped = Wheel {
             normal: Vec3::Z,
             ..wheel(2520.)
         };
-        let push = step(Vec3::ZERO, Vec3::ZERO, Vec3::Z, &[tipped]);
-        assert!(push.impulse.abs_diff_eq(21. * Vec3::Y, 1e-5));
-        assert!(push.torque_impulse.abs_diff_eq(21. * Vec3::Y, 1e-5));
+        let (kick, stored) = step(Vec3::ZERO, Vec3::ZERO, Vec3::Z, &[tipped]);
+        assert_eq!(kick, ExternalImpulse::default());
+        assert_eq!(stored.force, 2520. * Vec3::Y);
+        assert_eq!(stored.torque, 2520. * Vec3::Y);
     }
 
     #[test]
     fn neutral_depends_on_net_torque_and_supported_fraction() {
         let yaw = |wheels: &[Wheel]| {
-            step(Vec3::ZERO, 2. * Vec3::Y, Vec3::Y, wheels)
-                .torque_impulse
-                .y
+            let (kick, stored) = step(Vec3::ZERO, 2. * Vec3::Y, Vec3::Y, wheels);
+            (kick.torque_impulse.y, stored.torque.y)
         };
-        assert_eq!(yaw(&[wheel(145.)]), -5.);
-        assert_eq!(yaw(&[wheel(-145.)]), -5.);
-        assert_eq!(yaw(&[wheel(2520.), wheel(-2510.)]), -10.);
-        assert!((yaw(&[wheel(-146.)]) + 146. / 120.).abs() < 1e-6);
+        assert_eq!(yaw(&[wheel(145.)]), (-10., 0.));
+        assert_eq!(yaw(&[wheel(-145.)]), (-10., 0.));
+        assert_eq!(yaw(&[wheel(2520.), wheel(-2510.)]), (-20., 0.));
+        assert_eq!(yaw(&[wheel(-146.)]), (0., -146.));
     }
 
     #[test]
     fn excess_spin_brake_sees_live_rotation_but_not_stored_drive_torque() {
         let yaw = |speed: f32, wheels: &[Wheel]| {
             step(Vec3::ZERO, speed * Vec3::Y, Vec3::Y, wheels)
+                .0
                 .torque_impulse
                 .y
         };
         assert_eq!(yaw(12., &[]), 0.);
-        assert!((yaw(10., &[wheel(2520.)]) - 21.).abs() < 1e-5);
-        assert!((yaw(12., &[wheel(2520.)]) - 1.).abs() < 1e-5);
-        // Neutral removes 60 N m s, leaving 10.8 rad/s for the second brake.
-        assert!((yaw(12., &[wheel(0.); 2]) + 68.).abs() < 1e-4);
+        assert_eq!(yaw(10., &[wheel(2520.)]), 0.);
+        assert_eq!(yaw(12., &[wheel(2520.)]), -40.);
+        // Neutral removes 120 N m s, leaving 9.6 rad/s for the second brake.
+        assert!((yaw(12., &[wheel(0.); 2]) + 112.).abs() < 1e-4);
     }
 
     #[test]
@@ -464,10 +587,11 @@ mod tests {
             arm: Vec3::Z * z,
             ..wheel(0.)
         });
-        let push = step(Vec3::X, Vec3::ZERO, Vec3::Y, &pair);
+        let (push, stored) = step(Vec3::X, Vec3::ZERO, Vec3::Y, &pair);
         // The first impulse reverses slip at the second point. Equal and
         // opposite impulses leave just air drag and a couple, then braking.
-        assert!((push.impulse.x + 200. / 120.).abs() < 1e-5);
-        assert!((push.torque_impulse.y - 22.5).abs() < 1e-5);
+        assert_eq!(push.impulse.x, 0.);
+        assert_eq!(stored.force.x, -200.);
+        assert_eq!(push.torque_impulse.y, 40.);
     }
 }
