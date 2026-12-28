@@ -379,7 +379,7 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
         editor.selected_control_slot = None;
     }
     editor.catalog_selection = false;
-    editor.view_error = None;
+    editor.view_failed = false;
     editor.source = Some(path.into());
     editor.auto_position_focus = false;
     editor.selected = None;
@@ -3080,16 +3080,25 @@ pub(crate) mod slot_tests {
         rebuild(&mut editor).unwrap();
         let path = std::env::temp_dir().join(format!("ra2-broken-{}.bot", std::process::id()));
         save(&mut editor, &path).unwrap();
-        let error = "TWM3R4 cannot be read".to_string();
+        let error = "Implausible bounds for Valkiri".to_string();
+        let renamed = "Implausible bounds for Valkirie".to_string();
         // Two robots, or the same one twice, can fail for the same reason.
         for _ in 0..2 {
             load(&mut editor, &path).unwrap();
             editor.report_view(Some(&error));
             assert!(matches!(editor.dialog.take(), Some(Dialog::Message(m)) if m.contains(&error)));
-            // The view is built again after every edit.
-            editor.report_view(Some(&error));
-            assert!(editor.dialog.is_none());
+            // The view is built again after every edit, and an edit can reword the reason.
+            for error in [&error, &renamed] {
+                editor.report_view(Some(error));
+                assert!(editor.dialog.is_none());
+            }
         }
+        editor.report_view(None);
+        editor.report_view(Some(&error));
+        assert!(
+            editor.dialog.is_some(),
+            "a robot that could be shown before"
+        );
         std::fs::remove_file(path).unwrap();
     }
 

@@ -105,8 +105,8 @@ pub struct Editor {
     pub selected_control_slot: Option<[i32; 2]>,
     pub source: Option<std::path::PathBuf>,
     pub status: String,
-    /// Why the open robot cannot be shown, once the player has been told.
-    pub(crate) view_error: Option<String>,
+    /// The open robot cannot be shown, and the player has been told why.
+    pub(crate) view_failed: bool,
     pub ui_revision: u64,
     pub exit_after_save: bool,
     pub controller_kind: u32,
@@ -221,7 +221,7 @@ impl Default for Editor {
             selected_control_slot: None,
             source: None,
             status: String::new(),
-            view_error: None,
+            view_failed: false,
             ui_revision: 0,
             exit_after_save: false,
             controller_kind: 1,
@@ -256,13 +256,13 @@ impl Default for Editor {
     }
 }
 impl Editor {
-    /// Tell the player once per opened robot and reason why the view stays empty.
+    /// Tell the player why the view stays empty, once until it shows a robot again or another
+    /// file is opened. The text of a reason can change with every edit.
     fn report_view(&mut self, error: Option<&String>) {
-        if error == self.view_error.as_ref() {
+        let told = std::mem::replace(&mut self.view_failed, error.is_some());
+        let Some(error) = error.filter(|_| !told) else {
             return;
-        }
-        self.view_error = error.cloned();
-        let Some(error) = error else { return };
+        };
         warn!("Workshop cannot show {}: {error}", self.document.robot.name);
         if self.dialog.is_none() {
             self.dialog = Some(Dialog::Message(format!("Cannot show this robot. {error}")));
