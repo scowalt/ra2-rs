@@ -1753,6 +1753,22 @@ fn wide_drive_wheels_do_not_brake_a_pivot_turn() {
 }
 
 #[test]
+#[ignore = "requires community Leveller 2 and its parts in RA2_GAME_DIR"]
+fn a_smaller_wheel_proxy_keeps_the_hull_in_the_turn() {
+    check_stick_turns("Robot Designs/Leveller 2.bot", 240, |_, turn| {
+        assert!((5.0..65.0).contains(&turn), "turned {turn:.2} degrees");
+    });
+}
+
+#[test]
+#[ignore = "requires community Steg-O-Saw-Us and its parts in RA2_GAME_DIR"]
+fn a_grounded_burst_arm_does_not_prop_the_wheels_off_the_floor() {
+    check_stick_turns("Robot Designs/Steg-O-Saw-Us.bot", 150, |_, turn| {
+        assert!((5.0..50.0).contains(&turn), "turned {turn:.2} degrees");
+    });
+}
+
+#[test]
 #[ignore = "requires community Wheelosaurus and its parts in RA2_GAME_DIR"]
 fn wheelosaurus_drives_on_its_discs_without_somersaulting() {
     let (mut app, robot) = native_garage("Robot Designs/Wheelosaur-azer-us.bot");
