@@ -118,6 +118,7 @@ pub(crate) fn setup(
             Msaa::Sample4,
             Transform::default(),
         ))
+        .with_child(crate::camera_light::camera_light(9))
         .id();
     commands.spawn((
         DirectionalLight {

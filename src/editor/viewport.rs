@@ -1,6 +1,7 @@
 mod mounts;
 use super::{Editor, Mode, catalog::Catalog, placement};
 use crate::{
+    camera_light::camera_light,
     frontend::{Navigation, Page},
     legacy_ui,
 };
@@ -78,6 +79,9 @@ pub struct Pick {
 /// Attach points in the component preview. They outlive the workshop page, so this must not be
 /// the layer of any other scene.
 const PREVIEW_OVERLAY_LAYER: usize = 14;
+/// Shows an unlit surface at about 15% of its texture's color. The original's ambient light is
+/// 0x262626 (0x58f3b0).
+const AMBIENT: f32 = 20.;
 
 #[derive(Component)]
 pub(super) struct SelectableSurface {
@@ -219,25 +223,15 @@ pub fn setup(
             .ok()
         })
         .map(|image| images.add(image));
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 9000.0,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.9, -0.6, 0.0)),
-        RenderLayers::from_layers(&[7, 8, 9]),
-    ));
-    // Reveal the mounting plate and roller when orbiting underneath the editor floor.
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 2800.,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(0.7, -2., 1.3).looking_at(Vec3::ZERO, Vec3::Y),
-        RenderLayers::layer(7),
-    ));
+    for (camera, layer) in [(main, 7), (preview, 8)] {
+        commands
+            .entity(camera)
+            .insert(AmbientLight {
+                brightness: AMBIENT,
+                ..default()
+            })
+            .with_child(camera_light(layer));
+    }
     commands.insert_resource(View {
         pose: Transform::default(),
         yaw: 0.65,

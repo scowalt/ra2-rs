@@ -154,7 +154,7 @@ pub fn apply(
     // The window's overlay must share the scene's samples: otherwise a
     // non-clearing UI camera loads its own previous frame instead of the scene.
     mut cameras: Query<&mut Msaa, Or<(With<Camera3d>, With<crate::frontend::MenuCamera>)>>,
-    mut lights: Query<&mut DirectionalLight>,
+    mut lights: Query<&mut DirectionalLight, Without<crate::camera_light::CameraLight>>,
 ) {
     if previous.as_ref() == Some(&*settings) {
         return;
