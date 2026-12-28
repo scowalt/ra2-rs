@@ -433,7 +433,27 @@ pub(crate) fn contacts(
                 let load = gravity * crate::STEP as f32
                     / (connected.effective_inv_mass.x * rolling.len() as f32).max(0.00001);
                 let limit = tread.grip * load * radius;
-                let torque = axle * ((speed - spin.angular.dot(axle)) / inv).clamp(-limit, limit);
+                let error = speed - spin.angular.dot(axle);
+                // A rigid differential pair can roll through a turn without
+                // scrubbing a second axle. On a wide wheel, correcting to the
+                // inboard pivot can increase slip at the actual drive point.
+                let mut correction = error / inv;
+                if records.len() == 2
+                    && rolling.len() == 2
+                    && data.locked_axes().contains(JointAxesMask::LIN_Y)
+                    && touching.contains(&entity)
+                {
+                    let patch = chassis.transform_point(tread.mount) - normal * radius;
+                    let surface = ground.map_or(Vec3::ZERO, |(v, p)| {
+                        v.linear_velocity_at_point(patch, p.center_of_mass)
+                    });
+                    let slip =
+                        spin.linear_velocity_at_point(patch, wheel_mass.center_of_mass) - surface;
+                    if error * slip.dot(tangent) < 0. {
+                        correction = 0.;
+                    }
+                }
+                let torque = axle * correction.clamp(-limit, limit);
                 sums.entry(entity).or_default().torque_impulse += torque;
                 if let Some((other, _)) = other.zip(ground) {
                     sums.entry(other).or_default().torque_impulse -= torque;
