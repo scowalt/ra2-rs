@@ -82,10 +82,12 @@ fn model_instances_share_gpu_assets_and_have_visible_transform_roots() {
     assert_eq!(meshes.len(), 1);
 }
 
+/// Fan-made parts store a panel twice, back to back, under a two-sided material. Drawing both
+/// sides of each copy would leave a lit and a dark one in the same place.
 #[test]
-fn a_double_sided_object_is_not_culled_and_leaves_its_material_alone() {
-    let object = |double_sided| arena_core::Object {
-        name: "fence".into(),
+fn only_the_object_turns_culling_off_and_normals_stay_as_stored() {
+    let object = |material, double_sided| arena_core::Object {
+        name: "panel".into(),
         visible: true,
         double_sided,
         parent: None,
@@ -97,12 +99,22 @@ fn a_double_sided_object_is_not_culled_and_leaves_its_material_alone() {
             uv: [[0.0; 2]; 3],
             normals: [Vec3::Y; 3],
         }],
-        material: 0,
+        material,
         uv_channels: BTreeMap::new(),
     };
+    let two_sided = Material {
+        two_sided: true,
+        ..plain_material()
+    };
     let model = Model {
-        materials: BTreeMap::from([(0, plain_material())]),
-        objects: vec![object(false), object(true), object(true)],
+        materials: BTreeMap::from([(0, plain_material()), (1, two_sided)]),
+        objects: vec![
+            object(0, false),
+            object(0, true),
+            object(0, true),
+            object(1, false),
+            object(1, true),
+        ],
         ..Default::default()
     };
     let mut materials = Assets::default();
@@ -116,58 +128,14 @@ fn a_double_sided_object_is_not_culled_and_leaves_its_material_alone() {
         &mut Assets::default(),
     )
     .unwrap();
-    let culled: Vec<_> = prepared
+    let drawn: Vec<_> = prepared
         .material_handles()
-        .map(|handle| materials.get(handle).unwrap().cull_mode.is_some())
+        .map(|handle| materials.get(handle).unwrap())
         .collect();
-    assert_eq!(culled, [true, false, false]);
-    assert_eq!(materials.len(), 2);
-}
-
-#[test]
-fn a_two_sided_material_is_lit_by_the_normals_in_the_file() {
-    let model = Model {
-        materials: BTreeMap::from([(
-            0,
-            Material {
-                two_sided: true,
-                ..plain_material()
-            },
-        )]),
-        objects: vec![arena_core::Object {
-            name: "wheel".into(),
-            visible: true,
-            double_sided: false,
-            parent: None,
-            transform: Mat4::IDENTITY,
-            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
-            faces: vec![arena_core::Face {
-                vertices: [0, 1, 2],
-                material: 0,
-                uv: [[0.0; 2]; 3],
-                normals: [Vec3::Y; 3],
-            }],
-            material: 0,
-            uv_channels: BTreeMap::new(),
-        }],
-        ..Default::default()
-    };
-    let mut materials = Assets::default();
-    let prepared = prepare_model(
-        &model,
-        &NoTextures,
-        &RenderSettings::default(),
-        &mut TextureCache::default(),
-        &mut Assets::default(),
-        &mut materials,
-        &mut Assets::default(),
-    )
-    .unwrap();
-    let material = materials
-        .get(prepared.material_handles().next().unwrap())
-        .unwrap();
-    assert!(material.cull_mode.is_none());
-    assert!(!material.double_sided);
+    let culled: Vec<_> = drawn.iter().map(|m| m.cull_mode.is_some()).collect();
+    assert_eq!(culled, [true, false, false, true, false]);
+    assert!(drawn.iter().all(|m| !m.double_sided));
+    assert_eq!(materials.len(), 4);
 }
 
 /// One row of dark metal with these alpha values.
