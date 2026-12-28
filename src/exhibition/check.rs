@@ -446,10 +446,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 .release(KeyCode::KeyW);
             // The opponent is computer driven. Without power it can neither drive nor fire,
             // so it stands still until the player hits it.
-            let mut session = world.resource_mut::<Session>();
-            let rig = session.robots[1].rig.as_mut().unwrap();
-            rig.electrical.remaining = 0.;
-            rig.pneumatic.remaining = 0.;
+            cut_power(&mut world.resource_mut::<Session>().robots[1]);
             // Arrange a collision between native robots; do not inject HP or points.
             let assemblies = world
                 .resource::<Session>()
@@ -799,6 +796,12 @@ fn damage_messages(world: &mut World, check: &mut Check) -> bool {
     false
 }
 
+fn cut_power(robot: &mut crate::gameplay::RobotInstance) {
+    let rig = robot.rig.as_mut().unwrap();
+    rig.electrical.remaining = 0.;
+    rig.pneumatic.remaining = 0.;
+}
+
 pub(crate) fn queue_knockout(robot: &mut crate::gameplay::RobotInstance) {
     let armor = robot.damage.health.parts[0].maximum;
     for amount in [armor, 41., 41., 41.] {
@@ -993,6 +996,10 @@ fn modes(world: &mut World, check: &mut Check) {
             }
             let mut s = world.resource_mut::<Session>();
             assert_eq!(s.robots.len(), mode.slots(), "{:?}", s.error);
+            if mode == Mode::KingOfHill {
+                // Computer robots race to the hill, and a contested hill gives no points.
+                s.robots.iter_mut().skip(1).for_each(cut_power);
+            }
             s.phase = Phase::Playing;
             check.mode_wait = 0;
         }

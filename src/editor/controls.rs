@@ -379,6 +379,7 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
         editor.selected_control_slot = None;
     }
     editor.catalog_selection = false;
+    editor.view_failed = false;
     editor.source = Some(path.into());
     editor.auto_position_focus = false;
     editor.selected = None;
@@ -453,10 +454,11 @@ pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), S
         .into_iter()
         .nth(index)
         .ok_or("Missing installed model")?;
+    let own_mount = super::placement::installed_mount(&model.model, &part);
     let position = if parent == 0 {
         part.mounting.position
     } else {
-        super::placement::selected_socket(&model.model, part.own_mount)
+        super::placement::selected_socket(&model.model, own_mount)
             .map_or(pose.transform_point3(Vec3::ZERO), |socket| {
                 (pose * socket.transform).transform_point3(Vec3::ZERO)
             })
@@ -469,7 +471,7 @@ pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), S
     editor.pointer_hold = false;
     editor.pointer_last = None;
     editor.pointer_shift = Vec2::ZERO;
-    editor.selected_socket = part.own_mount;
+    editor.selected_socket = own_mount;
     editor.attach_angle = std::f32::consts::PI - part.mounting.twist;
     editor.attach_offset = part.mounting.offset;
     editor.attach_rotation_remainder = 0.;
@@ -3069,6 +3071,37 @@ pub(crate) mod slot_tests {
             ["sounds/announcers/misc_sinisterlaugh2.wav"]
         );
     }
+    #[test]
+    fn each_opened_robot_says_why_it_cannot_be_shown() {
+        let mut editor = Editor {
+            outline: chassis::rectangle(600., 600.),
+            ..Default::default()
+        };
+        rebuild(&mut editor).unwrap();
+        let path = std::env::temp_dir().join(format!("ra2-broken-{}.bot", std::process::id()));
+        save(&mut editor, &path).unwrap();
+        let error = "Implausible bounds for Valkiri".to_string();
+        let renamed = "Implausible bounds for Valkirie".to_string();
+        // Two robots, or the same one twice, can fail for the same reason.
+        for _ in 0..2 {
+            load(&mut editor, &path).unwrap();
+            editor.report_view(Some(&error));
+            assert!(matches!(editor.dialog.take(), Some(Dialog::Message(m)) if m.contains(&error)));
+            // The view is built again after every edit, and an edit can reword the reason.
+            for error in [&error, &renamed] {
+                editor.report_view(Some(error));
+                assert!(editor.dialog.is_none());
+            }
+        }
+        editor.report_view(None);
+        editor.report_view(Some(&error));
+        assert!(
+            editor.dialog.is_some(),
+            "a robot that could be shown before"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn exporting_and_importing_designs_keep_team_slot_save_state() {
         let root =

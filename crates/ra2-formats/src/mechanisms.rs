@@ -1,5 +1,8 @@
 //! RA2 body/constraint/CFZ conventions -> backend-independent articulated rig.
-use crate::{assembly::ResolvedComponent, components::ComponentDefinition};
+use crate::{
+    assembly::{ResolvedComponent, attachment},
+    components::ComponentDefinition,
+};
 use arena_core::{device::*, mechanism::*, robot::*, *};
 use std::collections::BTreeMap;
 fn numbers(s: &str) -> Vec<f32> {
@@ -12,9 +15,6 @@ fn scalar(d: &ComponentDefinition, key: &str) -> f32 {
 }
 fn key(s: &str) -> String {
     s.to_ascii_lowercase()
-}
-fn id(a: &Attachment) -> Option<u32> {
-    a.properties.get("id")?.parse().ok()
 }
 fn bounds(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     points.fold(None, |range, p| {
@@ -167,11 +167,7 @@ pub fn build(
         } else {
             let p = robot.components[i].parent.ok_or("Detached part")?;
             component(p, robot, assembly, models, defs, rig, owners, visiting)?;
-            let socket = models[p]
-                .model
-                .attachments
-                .iter()
-                .find(|a| id(a) == Some(robot.components[i].parent_mount));
+            let socket = attachment(&models[p].model, robot.components[i].parent_mount);
             let host = socket
                 .and_then(|a| a.properties.get("host"))
                 .cloned()

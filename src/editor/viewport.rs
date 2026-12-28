@@ -526,7 +526,9 @@ pub fn update(
                 part.settings
                     .insert("start_angle".into(), (start + stroke).to_string());
             }
-            if let Ok(frozen) = catalog.freeze(&display_robot) {
+            let frozen = catalog.freeze(&display_robot);
+            editor.report_view(frozen.as_ref().err());
+            if let Ok(frozen) = frozen {
                 let assembly = frozen.assembly;
                 view.models = frozen
                     .models

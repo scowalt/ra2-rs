@@ -8,20 +8,16 @@ pub struct ResolvedComponent {
     pub hidden: bool,
 }
 
+/// The attachment point with this ID, or the model's first one if none has it, as in the
+/// original (45e240).
+pub fn attachment(model: &Model, id: u32) -> Option<&Attachment> {
+    let has_id = |a: &&Attachment| a.properties.get("id").and_then(|v| v.parse().ok()) == Some(id);
+    let points = &model.attachments;
+    points.iter().find(has_id).or(points.first())
+}
+
 fn socket(model: &Model, id: u32) -> Result<Mat4, String> {
-    model
-        .attachments
-        .iter()
-        .find(|a| a.properties.get("id").and_then(|v| v.parse::<u32>().ok()) == Some(id))
-        // Some shipped templates have one socket tagged 2 while the BOT refers to 1.
-        // The sole-socket case is unambiguous; never guess between multiple sockets.
-        .or_else(|| {
-            if model.attachments.len() == 1 {
-                model.attachments.first()
-            } else {
-                None
-            }
-        })
+    attachment(model, id)
         .map(|a| a.transform)
         .ok_or_else(|| format!("Missing attachment point {id}"))
 }
