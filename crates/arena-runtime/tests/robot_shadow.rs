@@ -135,6 +135,18 @@ fn shadows_fall_away_from_the_point() {
             })
             .expect("no picture")
             .0;
+        if x == 0. {
+            let outer_edge = 76..=100;
+            for offset in outer_edge {
+                for column in [PIXELS / 2 - offset, PIXELS / 2 + offset] {
+                    let floor = image.get_color_at(column, PIXELS / 2).unwrap().to_srgba();
+                    assert!(
+                        (floor.green - 190. / 255.).abs() < 0.02 || floor.green > 0.98,
+                        "partial shadow at column {column}: {floor:?}"
+                    );
+                }
+            }
+        }
         for (place, shaded) in places.into_iter().zip(shaded) {
             let column = ((place / WIDTH + 0.5) * PIXELS as f32) as u32;
             let floor = image.get_color_at(column, PIXELS / 2).unwrap();

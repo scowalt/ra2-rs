@@ -406,6 +406,7 @@ pub fn prepare_model(
             let mut normals = vec![];
             let mut uv = vec![];
             let mut light_uv = vec![];
+            let mut corner_light = vec![];
             let baked_colors = object.colors.as_ref().filter(|_| settings.baked_light);
             // A highlight moves with the camera, so it cannot be computed once.
             let lamps = Some(&settings.lamps).filter(|l| {
@@ -419,11 +420,17 @@ pub fn prepare_model(
             } else {
                 mat.color
             });
+            let shader_lamps = light_map.is_none() && baked_colors.is_none() && lamps.is_none();
             let mut colors = vec![];
             for &(index, face) in &faces {
-                for i in 0..3 {
+                let corners = face.normals.map(lamp_normal);
+                if shader_lamps && corners.iter().any(|&(_, len)| len > 0. && len != 1.) {
+                    corner_light.resize(positions.len(), [1., 0.]);
+                    corner_light.extend(corners.map(|(_, len)| [len, 1.]));
+                }
+                for (i, (direction, length)) in corners.into_iter().enumerate() {
                     positions.push(object.vertices[face.vertices[i]].to_array());
-                    normals.push(face.normals[i].to_array());
+                    normals.push(direction.to_array());
                     uv.push(match &mat.texture {
                         Some(texture) => texture_uv(object, index, i, texture),
                         None => face.uv[i],
@@ -437,11 +444,11 @@ pub fn prepare_model(
                     }
                     if let Some(lamps) = lamps {
                         let point = object.vertices[face.vertices[i]];
-                        let normal = object.transform.transform_vector3(face.normals[i]);
+                        let normal = object.transform.transform_vector3(direction);
                         let shade = lamps::shade(
                             lamps,
                             object.transform.transform_point3(point),
-                            normal.normalize_or_zero(),
+                            normal.normalize_or_zero() * length,
                             tint,
                             mat.ambient.into(),
                         );
@@ -449,13 +456,17 @@ pub fn prepare_model(
                     }
                 }
             }
-            let mesh = Mesh::new(
+            let mut mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
             )
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            if !corner_light.is_empty() {
+                corner_light.resize(mesh.count_vertices(), [1., 0.]);
+                mesh.insert_attribute(lamps::CORNER_LIGHT, corner_light);
+            }
             // Only the mesh's own flag counts: the original ignores the material's. Bevy's
             // `double_sided` stays off, because it turns normals round by winding and the
             // original lights both sides by the normals in the file.
@@ -486,6 +497,17 @@ pub fn prepare_model(
         }
     }
     Ok(PreparedModel { parts, stats })
+}
+
+fn lamp_normal(normal: Vec3) -> (Vec3, f32) {
+    let (direction, length) = normal.normalize_and_length();
+    if length == 0. {
+        (Vec3::ZERO, 0.)
+    } else if normal.is_normalized() {
+        (direction, 1.)
+    } else {
+        (direction, length)
+    }
 }
 
 /// Where a texture lies on one corner of a face, for a V axis that points down.

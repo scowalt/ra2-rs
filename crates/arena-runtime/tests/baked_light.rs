@@ -1,4 +1,5 @@
 use arena_core::{Face, Highlight, Material, Model, Object, UvChannel, VertexColors};
+use arena_runtime::lamps::CORNER_LIGHT;
 use arena_runtime::{
     baked_light::BakedLight,
     content::{TextureBytes, TextureSource},
@@ -132,8 +133,11 @@ fn lighting_does_not_split_the_mesh_archetype_during_scene_setup() {
 
 #[test]
 fn a_light_map_uses_its_own_uv_channel() {
-    let (mesh, light) = spawn(&triangle(Some("light.bmp"), None), &RenderSettings::arena());
+    let mut model = triangle(Some("light.bmp"), None);
+    model.objects[0].faces[0].normals[0] = Vec3::Y * 2.;
+    let (mesh, light) = spawn(&model, &RenderSettings::arena());
     assert!(light.unwrap().light_map.is_some());
+    assert!(mesh.attribute(CORNER_LIGHT).is_none());
     let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else {
         panic!("no light map coordinates");
     };
@@ -146,8 +150,11 @@ fn vertex_colors_bake_a_mesh_without_a_light_map() {
         vertices: vec![[1.0; 3], [0.0, 1.0, 0.0]],
         faces: vec![[0, 1, 1]],
     };
-    let (mesh, light) = spawn(&triangle(None, Some(colors)), &RenderSettings::arena());
+    let mut model = triangle(None, Some(colors));
+    model.objects[0].faces[0].normals[0] = Vec3::Y * 2.;
+    let (mesh, light) = spawn(&model, &RenderSettings::arena());
     assert!(light.unwrap().light_map.is_none());
+    assert!(mesh.attribute(CORNER_LIGHT).is_none());
     let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
     else {
         panic!("no vertex colors");
@@ -185,6 +192,50 @@ fn the_lamps_of_an_arena_light_each_corner_of_a_plain_mesh_once() {
     assert!(spawn(&shiny, &settings).1.is_none());
     let (mesh, _) = spawn(&triangle(Some("light.bmp"), None), &settings);
     assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+}
+
+#[test]
+fn lamp_meshes_keep_corner_lengths_separate_from_unit_normals() {
+    let mut model = triangle(None, None);
+    let mut hub = model.objects[0].faces[0].clone();
+    hub.normals = [Vec3::Y, Vec3::Y * 2.72271, Vec3::NEG_Z * 0.5];
+    model.objects[0].faces.push(hub);
+    let (mesh, light) = spawn(&model, &RenderSettings::default());
+    assert!(light.is_none());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+    let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+    else {
+        panic!("no normals");
+    };
+    assert_eq!(normals[..5], [Vec3::Y.to_array(); 5]);
+    assert_eq!(normals[5], Vec3::NEG_Z.to_array());
+    let Some(VertexAttributeValues::Float32x2(lengths)) = mesh.attribute(CORNER_LIGHT) else {
+        panic!("no normal lengths for the lamps");
+    };
+    assert_eq!(lengths[..3], [[1., 0.]; 3]);
+    assert_eq!(lengths[3..], [[1., 1.], [2.72271, 1.], [0.5, 1.]]);
+}
+
+#[test]
+fn static_lamps_use_the_stored_normal_length_not_the_object_scale() {
+    let mut model = triangle(None, None);
+    model.materials.get_mut(&0).unwrap().ambient = [0.; 3];
+    model.objects[0].transform = Mat4::from_scale(Vec3::splat(3.));
+    model.objects[0].faces[0].normals = [Vec3::Y * 0.5, Vec3::Y * 2., Vec3::Y];
+    let settings = RenderSettings {
+        lamps: vec![Lamp::new(Vec3::Y * 4., Vec3::ONE, 0.5, None)],
+        ..RenderSettings::arena()
+    };
+    let (mesh, light) = spawn(&model, &settings);
+    assert!(light.is_some());
+    assert!(mesh.attribute(CORNER_LIGHT).is_none());
+    let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        panic!("no light");
+    };
+    assert_eq!(colors[0], [0., 0., 0.25, 1.]);
+    assert_eq!(colors[1], [0., 0., 0.5, 1.]);
+    assert_eq!(colors[2], [0., 0., 0.4, 1.]);
 }
 
 #[test]
