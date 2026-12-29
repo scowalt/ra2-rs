@@ -167,6 +167,12 @@ fn a_strong_robot_does_not_circle_on_its_way() {
 #[test]
 #[ignore = "requires community Magma and Bridge of Doom (RA2_GAME_DIR)"]
 fn magma_drives_up_the_bridge_without_turning_over() {
+    for wait in [360, 361, 368, 394] {
+        check_bridge_launch(wait);
+    }
+}
+
+fn check_bridge_launch(wait: usize) {
     let path = "Robot Designs/Magma.bot";
     let (mut app, loaded) = enter(path, "bridge", false);
     let start = loaded.starts[1];
@@ -199,7 +205,7 @@ fn magma_drives_up_the_bridge_without_turning_over() {
             },
         )
         .unwrap();
-    for _ in 1..360 {
+    for _ in 1..wait {
         app.update();
     }
     let pose = |app: &App| *app.world().get::<Transform>(chassis).unwrap();
@@ -215,12 +221,15 @@ fn magma_drives_up_the_bridge_without_turning_over() {
         if tick == 150 {
             assert!(
                 p.translation.x < 0.,
-                "Magma did not cross the bridge centre"
+                "Magma did not cross the bridge centre after waiting {wait} ticks"
             );
         }
         peak = peak.max((p.rotation * up).angle_between(Vec3::Y).to_degrees());
     }
-    assert!(peak < 80., "Magma tilted {peak:.2} degrees");
+    assert!(
+        peak < 80.,
+        "Magma tilted {peak:.2}° after waiting {wait} ticks"
+    );
 }
 
 fn enter(path: &str, arena: &str, hazards: bool) -> (App, super::arena::Loaded) {
