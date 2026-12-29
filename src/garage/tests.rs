@@ -3607,6 +3607,42 @@ fn snowjob_stops_on_its_blade_instead_of_rolling_onto_its_roof() {
 }
 
 #[test]
+#[ignore = "requires stock SnowJob and its parts in RA2_GAME_DIR"]
+fn stock_snowjob_avoids_a_roof_landing_after_an_oblique_wall_hit() {
+    for hold in [110, 240] {
+        let (mut app, robot) = native_garage("AI/Team7/Bot2.bot");
+        app.update();
+        for _ in 0..240 {
+            app.update();
+        }
+        let mut drive = StraightDrive::new(&app, &robot);
+        drive.want = Vec2::from_angle(-2_f32.to_radians()).rotate(drive.want);
+        let mut impact = None;
+        for tick in 1..=600 {
+            let approach = drive.approach(&app);
+            if tick <= hold {
+                drive.step(&mut app);
+            } else {
+                press_native_keys(&mut app, &robot, &[]);
+                app.update();
+            }
+            if impact.is_none() && hitting_garage_wall(&app) {
+                impact = Some((tick, approach));
+            }
+        }
+        let (hit, speed) = impact.expect("SnowJob missed the door");
+        assert_eq!(hit > hold, hold == 110);
+        assert!(speed >= 30., "SnowJob slowed to {speed:.2} m/s");
+        assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+        let tilt = drive.tilt(&app);
+        println!(
+            "SnowJob held {hold} ticks, hit at tick {hit} at {speed:.2} m/s, ended at {tilt:.1}°"
+        );
+        assert!(tilt < 135., "SnowJob ended on its roof at {tilt:.1}°");
+    }
+}
+
+#[test]
 #[ignore = "requires stock Lil' Dog"]
 fn lil_dog_stays_upright_at_the_garage_wall() {
     check_wall_impact("AI/Team11/Bot0.bot", 26., 240);
