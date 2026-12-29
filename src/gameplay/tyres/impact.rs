@@ -145,6 +145,54 @@ fn resolve(
 mod tests {
     use super::*;
 
+    fn trailing_impulse(gap: f32) -> f32 {
+        use bevy_rapier3d::rapier::{
+            geometry::{ColliderBuilder, SharedShape},
+            math::Pose,
+        };
+
+        let wall = ColliderBuilder::cuboid(1., 1., 0.5)
+            .translation(Vec3::NEG_Z)
+            .build();
+        let tooth = |y, distance| {
+            let center = Vec3::new(0., y, -0.45 + distance);
+            (Pose::from_translation(center), SharedShape::ball(0.05))
+        };
+        let body = ColliderBuilder::compound(vec![tooth(0.1, 0.005), tooth(-0.1, gap)]).build();
+        let mass = ReadWorldMassProperties {
+            center_of_mass: Vec3::ZERO,
+            effective_inv_mass: Vec3::splat(0.01),
+            effective_world_inv_inertia: Mat3::from_diagonal(Vec3::splat(0.25)),
+        };
+        let mut impact = Impact::default();
+        impact.check(
+            &RapierContextSimulation::default(),
+            Entity::PLACEHOLDER,
+            &body,
+            &wall,
+            Velocity::linear(Vec3::NEG_Z * 15.),
+            &mass,
+            0.,
+            true,
+        );
+        assert!(impact.blocked.contains(&Entity::PLACEHOLDER));
+        impact.impulses.values().map(|j| j.impulse.z).sum()
+    }
+
+    // Each tooth has effective mass 1 / (0.01 + 0.1² * 0.25) = 80 kg.
+    // Stopping the leading tooth leaves 3 m/s at the center and 30 rad/s
+    // of pitch, so the trailing tooth closes at 6 m/s (50 mm per tick).
+    #[test]
+    fn a_trailing_tooth_must_reach_the_wall_this_step() {
+        assert_eq!(trailing_impulse(0.095), 0.);
+    }
+
+    #[test]
+    fn a_trailing_tooth_hits_at_its_remaining_speed() {
+        let impulse = trailing_impulse(0.035);
+        assert!((impulse - 80. * 6.).abs() < 0.01, "{impulse} N·s");
+    }
+
     #[test]
     fn a_low_wall_contact_stops_the_point_not_the_whole_chassis() {
         let mass = ReadWorldMassProperties {
