@@ -346,9 +346,10 @@ pub(crate) fn setup(
         .spawn((
             MatchCamera,
             Camera3d::default(),
-            // The second cone adds its color to the first, not just to the arena behind it.
+            // Bevy groups the cones and robot covers by depth. Two groups put both cones
+            // in one pass with four King Bs, so neither sees the other's light.
             bevy::pbr::ScreenSpaceTransmission {
-                steps: 2,
+                steps: 8,
                 ..default()
             },
             Camera {
