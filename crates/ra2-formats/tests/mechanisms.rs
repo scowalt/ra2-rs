@@ -96,7 +96,6 @@ fn all_original_robots_build_articulated_rigs() {
         }
         let frozen = ra2_formats::pose::freeze(&robot, &models, &definitions).unwrap();
         assert!((frozen.assembly.mass - a.mass).abs() < 0.001);
-        let frames = ra2_formats::pose::body_frames(&rig).unwrap();
         let socket = |model: &Model, id: u32| {
             model
                 .attachments
@@ -138,20 +137,14 @@ fn all_original_robots_build_articulated_rigs() {
                 }
             }
             let parent = c.parent.unwrap();
-            let body = rig.component_bodies[i];
-            let pose = frames[body] * rig.bodies[body].frame.inverse();
-            let shift = pose.transform_vector3(c.mounting.position);
-            let mut local = c.mounting;
-            local.position = arena_core::Vec3::ZERO;
-            let expected = arena_core::Mat4::from_translation(shift)
-                * frozen.assembly.parts[parent].transform
+            let parent_socket = frozen.assembly.parts[parent].transform
                 * if parent == 0 {
                     arena_core::Mat4::IDENTITY
                 } else {
                     socket(&frozen.models[parent].model, c.parent_mount)
                         * arena_core::Mat4::from_rotation_x(std::f32::consts::PI)
-                }
-                * local.matrix();
+                };
+            let expected = c.mounting.on_socket(parent_socket);
             let actual =
                 frozen.assembly.parts[i].transform * socket(&frozen.models[i].model, c.own_mount);
             assert!(

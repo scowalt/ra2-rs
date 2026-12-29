@@ -22,9 +22,46 @@ fn socket(model: &Model, id: u32) -> Result<Mat4, String> {
         .ok_or_else(|| format!("Missing attachment point {id}"))
 }
 
+const MAX_ROBOT_SPAN: f32 = 30.0;
+
+/// Use drawn triangles only for oversized visible meshes. Valkiri's disc
+/// has an unused vertex at 1.12e36 m.
+pub fn component_bounds<'a>(
+    objects: impl Iterator<Item = &'a Object>,
+    transform: Mat4,
+) -> Option<(Vec3, Vec3)> {
+    let extend = |(lo, hi): (Vec3, Vec3), p: Vec3| {
+        let p = transform.transform_point3(p);
+        (lo.min(p), hi.max(p))
+    };
+    let empty = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    objects
+        .filter(|o| !o.vertices.is_empty())
+        .map(|o| {
+            let (lo, hi) = o.positions().fold(empty, extend);
+            if !o.visible || o.faces.is_empty() || (hi - lo).max_element() <= MAX_ROBOT_SPAN {
+                return (lo, hi);
+            }
+            o.faces
+                .iter()
+                .flat_map(|f| f.vertices)
+                .map(|i| o.transform.transform_point3(o.vertices[i]))
+                .fold(empty, extend)
+        })
+        .reduce(|(a, b), (lo, hi)| (a.min(lo), b.max(hi)))
+}
+
 pub fn assemble(
     robot: &RobotDefinition,
     models: &[ResolvedComponent],
+) -> Result<RobotAssembly, String> {
+    assemble_with_mounts(robot, models, |i| robot.components[i].mounting)
+}
+
+pub(crate) fn assemble_with_mounts(
+    robot: &RobotDefinition,
+    models: &[ResolvedComponent],
+    mount: impl Fn(usize) -> MountPlacement,
 ) -> Result<RobotAssembly, String> {
     if models.len() != robot.components.len() {
         return Err("Component/model count mismatch".into());
@@ -36,6 +73,7 @@ pub fn assemble(
         index: usize,
         robot: &RobotDefinition,
         models: &[ResolvedComponent],
+        mount: &impl Fn(usize) -> MountPlacement,
         states: &mut [u8],
         transforms: &mut [Mat4],
         depth: usize,
@@ -60,21 +98,14 @@ pub fn assemble(
             if parent >= models.len() {
                 return Err("Parent outside component list".into());
             }
-            let base = solve(parent, robot, models, states, transforms, depth + 1)?;
+            let base = solve(parent, robot, models, mount, states, transforms, depth + 1)?;
             let parent_mount = if parent == 0 {
                 Mat4::IDENTITY
             } else {
                 socket(&models[parent].model, c.parent_mount)?
                     * Mat4::from_rotation_x(std::f32::consts::PI)
             };
-            // BOT position shifts the mounted part along chassis axes. Only
-            // the separate height offset follows the rotated socket.
-            let mut local = c.mounting;
-            local.position = Vec3::ZERO;
-            Mat4::from_translation(c.mounting.position)
-                * base
-                * parent_mount
-                * local.matrix()
+            mount(index).on_socket(base * parent_mount)
                 * socket(&models[index].model, c.own_mount)?.inverse()
         };
         if !transform.is_finite() {
@@ -91,7 +122,7 @@ pub fn assemble(
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut total = 0.0;
     for (i, model) in models.iter().enumerate() {
-        let transform = solve(i, robot, models, &mut states, &mut transforms, 0)
+        let transform = solve(i, robot, models, &mount, &mut states, &mut transforms, 0)
             .map_err(|e| format!("{} component {i}: {e}", robot.name))?;
         let mass = if i == 0 {
             model
@@ -115,18 +146,12 @@ pub fn assemble(
             model.model.all_bodies().iter().map(|b| b.mass).sum::<f32>()
         };
         let visible = !model.hidden;
-        if visible {
-            for p in model
-                .model
-                .objects
-                .iter()
-                .filter(|o| o.visible)
-                .flat_map(|o| o.positions())
-            {
-                let p = transform.transform_point3(p);
-                min = min.min(p);
-                max = max.max(p);
-            }
+        if visible
+            && let Some((lo, hi)) =
+                component_bounds(model.model.objects.iter().filter(|o| o.visible), transform)
+        {
+            min = min.min(lo);
+            max = max.max(hi);
         }
         total += mass;
         parts.push(AssemblyPart {
@@ -137,7 +162,7 @@ pub fn assemble(
             visible,
         });
     }
-    if !min.is_finite() || !max.is_finite() || (max - min).max_element() > 30.0 {
+    if !min.is_finite() || !max.is_finite() || (max - min).max_element() > MAX_ROBOT_SPAN {
         return Err(format!(
             "Implausible assembled bounds for {}: {min:?}..{max:?}",
             robot.name
