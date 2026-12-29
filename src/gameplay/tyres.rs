@@ -478,15 +478,15 @@ pub(crate) fn contacts(
             let axle = parent.rotation * data.local_basis1() * Vec3::X;
             let normal = normal.normalize_or_zero();
             let arm = chassis.transform_point(tread.mount) - properties.center_of_mass;
-            let retained = lifted
-                && (!drive.rolling[&tread.component].unloaded
-                    || overlaps.contains(&tread.component));
-            if other.is_some() || pivoting || retained {
+            let driving = other.is_some() || pivoting || overlaps.contains(&tread.component);
+            // After a wall hit, a cached floor normal can still brake a rolling
+            // wheel. It cannot supply fresh thrust into the wall from midair.
+            if driving || (lifted && !drive.rolling[&tread.component].unloaded) {
                 wheels.push(Wheel {
                     arm,
                     axle,
                     normal: drive.normal(tread.component),
-                    thrust: thrust(motor.0, tread),
+                    thrust: if driving { thrust(motor.0, tread) } else { 0. },
                     resistance: tread.resistance,
                 });
             }
@@ -636,13 +636,27 @@ pub(crate) fn contacts(
                 push.torque_impulse += drive.turn_impulse();
             }
         }
-        // Preserve the fork's separate Rapier pitch/roll damping.
         if !wheels.is_empty() && (!patches.is_empty() || pivoting) {
             // A cached wheel normal can lean by a degree before Parry updates it.
             // Cancel that much creeping, never more than the current speed.
             let drift = 1_f32.to_radians().sin() * gravity * crate::STEP as f32;
             push.impulse -= velocity.linear.with_y(0.).clamp_length_max(drift)
                 / connected.effective_inv_mass.x.max(0.00001);
+        }
+        // Rapier transfers the motor's reaction to the chassis as the wheel
+        // switches from rolling speed to free spin. Keep pitch and roll drag
+        // through that handoff, but never give a lifted wheel floor friction.
+        let motor_reaction = lifted
+            && records.iter().any(|&(entity, _)| {
+                joints.get(entity).is_ok_and(|(_, joint, _)| {
+                    joint
+                        .data
+                        .as_ref()
+                        .motor(JointAxis::AngX)
+                        .is_some_and(|m| m.max_force > 0.)
+                })
+            });
+        if !wheels.is_empty() || motor_reaction {
             let damping = crate::STEP as f32 / connected.effective_inv_mass.x.max(0.00001);
             for axis in [Vec3::X, Vec3::Z] {
                 let inv = axis.dot(connected.effective_world_inv_inertia * axis);
