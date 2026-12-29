@@ -207,6 +207,15 @@ fn action(
     (impulse, stored)
 }
 
+fn supports(pair: &ContactPairView<'_>, body: Entity) -> bool {
+    let first = pair.collider1() == Some(body);
+    pair.solver_manifolds().any(|manifold| {
+        let normal = manifold.normal();
+        let up = if first { -normal.y } else { normal.y };
+        up >= 0.4 && manifold.points().any(|c| c.impulse() > 0.)
+    })
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn contacts(
     mut commands: Commands,
@@ -324,16 +333,7 @@ pub(crate) fn contacts(
                 {
                     // A pivot can lift every tyre while the floor still carries the hull.
                     // Keep pitch and roll drag, not drive or braking, on that contact.
-                    if entity == root {
-                        hull_supported |= pair.solver_manifolds().any(|m| {
-                            let up = if a == root {
-                                -m.normal().y
-                            } else {
-                                m.normal().y
-                            };
-                            up >= 0.4 && m.points().any(|c| c.impulse() > 0.)
-                        });
-                    }
+                    hull_supported |= entity == root && supports(&pair, root);
                     impact.check(
                         sim,
                         entity,
@@ -476,6 +476,14 @@ pub(crate) fn contacts(
             axes.clone()
                 .any(|axis| axes.clone().any(|other| axis.dot(other) < 0.))
         };
+        // During wall or hinge recovery, rays and sensors can still reach
+        // the floor after every tyre has lost its load. Keep passive braking.
+        let airborne = (drive.wall_lift || !drive.recovering.is_empty())
+            && !pivoting
+            && !records.iter().any(|&(entity, _)| {
+                sim.contact_pairs_with(colliders, rigids, entity)
+                    .any(|pair| supports(&pair, entity))
+            });
         let mut wheels = Vec::new();
         let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
         for &(entity, tread, other, normal) in &rolling {
@@ -499,7 +507,11 @@ pub(crate) fn contacts(
                     arm,
                     axle,
                     normal: drive.normal(tread.component),
-                    thrust: if driving { thrust(motor.0, tread) } else { 0. },
+                    thrust: if driving && !airborne {
+                        thrust(motor.0, tread)
+                    } else {
+                        0.
+                    },
                     resistance: tread.resistance,
                 });
             }
