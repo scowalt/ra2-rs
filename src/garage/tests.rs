@@ -2589,6 +2589,7 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
                     two_sided: false,
                     texture: None,
                     opacity_texture: None,
+                    self_illumination_texture: None,
                     submaterials: BTreeMap::new(),
                 },
             )]),

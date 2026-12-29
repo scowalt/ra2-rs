@@ -93,6 +93,7 @@ impl ModelDecoder for GmfDecoder {
                         two_sided: false,
                         texture: None,
                         opacity_texture: None,
+                        self_illumination_texture: None,
                         submaterials: Default::default(),
                     },
                 );

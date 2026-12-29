@@ -119,26 +119,23 @@ fn materials(node: Option<&Node>) -> BTreeMap<usize, Material> {
             let color =
                 u32::from_str_radix(n.value("*MATERIAL_DIFFUSE").trim_start_matches("0x"), 16)
                     .unwrap_or(0xcccccc);
-            let texture = n
-                .child("*TEXTURE_LIST")
-                .and_then(|list| {
-                    list.children
-                        .iter()
-                        .find(|n| n.child("*MAP_DIFFUSE").is_some())
-                })
-                .map(|t| Texture {
-                    file: t.value("*BITMAP").to_string(),
-                    scale: Vec2::new(
-                        t.number("*UVW_U_TILING", 1.0),
-                        t.number("*UVW_V_TILING", 1.0),
-                    ),
-                    rotation: t.number("*UVW_ANGLE", 0.0),
-                    channel: t.number("*BITMAP_MAP_CHANNEL", 1.0) as u32,
-                    offset: Vec2::new(
-                        t.number("*UVW_U_OFFSET", 0.0),
-                        t.number("*UVW_V_OFFSET", 0.0),
-                    ),
-                });
+            let texture = |kind: &str| {
+                n.child("*TEXTURE_LIST")
+                    .and_then(|list| list.children.iter().find(|n| n.child(kind).is_some()))
+                    .map(|t| Texture {
+                        file: t.value("*BITMAP").to_string(),
+                        scale: Vec2::new(
+                            t.number("*UVW_U_TILING", 1.0),
+                            t.number("*UVW_V_TILING", 1.0),
+                        ),
+                        rotation: t.number("*UVW_ANGLE", 0.0),
+                        channel: t.number("*BITMAP_MAP_CHANNEL", 1.0) as u32,
+                        offset: Vec2::new(
+                            t.number("*UVW_U_OFFSET", 0.0),
+                            t.number("*UVW_V_OFFSET", 0.0),
+                        ),
+                    })
+            };
             (
                 n.number("*MATERIAL_REF_NO", 0.0) as usize,
                 Material {
@@ -149,7 +146,8 @@ fn materials(node: Option<&Node>) -> BTreeMap<usize, Material> {
                         ((color >> 16) & 255) as f32 / 255.0,
                     ],
                     alpha: 1.0 - n.number("*MATERIAL_TRANSPARENCY", 0.0).clamp(0.0, 1.0),
-                    texture,
+                    texture: texture("*MAP_DIFFUSE"),
+                    self_illumination_texture: texture("*MAP_SELFILLUM"),
                     opacity_texture: n
                         .child("*TEXTURE_LIST")
                         .and_then(|l| {
@@ -429,6 +427,31 @@ mod tests {
         assert!(parse("GMI\u{3}").is_err());
         assert!(parse("GMA\n*GABRIEL_ASCIIEXPORT 3\n*OBJECT_LIST\n{\n").is_err());
         assert!(parse("}\n").is_err());
+    }
+
+    #[test]
+    fn a_self_illumination_map_is_kept_beside_the_diffuse_and_opacity_maps() {
+        let map = |file: &str, kind: &str, channel: u32| {
+            format!(
+                "*TEXTURE\n{{\n*BITMAP\t{file}\n{kind}\n*UVW_U_TILING\t2.0\n\
+                 *BITMAP_MAP_CHANNEL\t{channel}\n}}\n"
+            )
+        };
+        let text = format!(
+            "*MATERIAL\n{{\n*MATERIAL_REF_NO\t5\n*TEXTURE_LIST\n{{\n{}{}{}}}\n}}\n",
+            map("glassgrid_darker.tga", "*MAP_DIFFUSE", 1),
+            map("box_glassLM.bmp", "*MAP_SELFILLUM", 2),
+            map("glassgrid_darker.tga", "*MAP_OPACITY", 1),
+        );
+        let glass = &materials(Some(&tree(&text).unwrap()))[&5];
+        assert_eq!(glass.texture.as_ref().unwrap().file, "glassgrid_darker.tga");
+        assert_eq!(
+            glass.opacity_texture.as_ref().unwrap().file,
+            "glassgrid_darker.tga"
+        );
+        let light = glass.self_illumination_texture.as_ref().unwrap();
+        assert_eq!((light.file.as_str(), light.channel), ("box_glassLM.bmp", 2));
+        assert_eq!(light.scale, Vec2::new(2.0, 1.0));
     }
 
     #[test]

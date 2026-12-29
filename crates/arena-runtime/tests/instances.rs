@@ -21,6 +21,7 @@ fn plain_material() -> Material {
         two_sided: false,
         texture: None,
         opacity_texture: None,
+        self_illumination_texture: None,
         submaterials: BTreeMap::new(),
     }
 }
@@ -31,19 +32,8 @@ fn model_instances_share_gpu_assets_and_have_visible_transform_roots() {
         materials: BTreeMap::from([(0, plain_material())]),
         objects: vec![arena_core::Object {
             name: "part".into(),
-            visible: true,
-            double_sided: false,
-            parent: None,
             transform: Mat4::from_translation(Vec3::X),
-            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
-            faces: vec![arena_core::Face {
-                vertices: [0, 1, 2],
-                material: 0,
-                uv: [[0.0; 2]; 3],
-                normals: [Vec3::Y; 3],
-            }],
-            material: 0,
-            uv_channels: BTreeMap::new(),
+            ..object(0, false)
         }],
         ..Default::default()
     };
@@ -95,19 +85,7 @@ fn light_passes_through_the_clear_lid_of_a_robot() {
             )]),
             objects: vec![arena_core::Object {
                 name: "lid".into(),
-                visible: true,
-                double_sided: false,
-                parent: None,
-                transform: Mat4::IDENTITY,
-                vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
-                faces: vec![arena_core::Face {
-                    vertices: [0, 1, 2],
-                    material: 0,
-                    uv: [[0.0; 2]; 3],
-                    normals: [Vec3::Y; 3],
-                }],
-                material: 0,
-                uv_channels: BTreeMap::new(),
+                ..object(0, false)
             }],
             ..Default::default()
         };
@@ -133,16 +111,17 @@ fn light_passes_through_the_clear_lid_of_a_robot() {
             .iter(&world)
             .count()
     };
-    assert_eq!(shadows(1., true), 1);
-    assert_eq!(shadows(0.25, true), 0);
-    assert_eq!(shadows(0.25, false), 1, "arenas keep their shadows");
+    assert_eq!(shadows(1., Glass::Automatic), 1);
+    assert_eq!(shadows(0.25, Glass::Automatic), 0);
+    assert_eq!(
+        shadows(0.25, Glass::Arena(&[])),
+        1,
+        "arenas keep their shadows"
+    );
 }
 
-/// Fan-made parts store a panel twice, back to back, under a two-sided material. Drawing both
-/// sides of each copy would leave a lit and a dark one in the same place.
-#[test]
-fn only_the_object_turns_culling_off_and_normals_stay_as_stored() {
-    let object = |material, double_sided| arena_core::Object {
+fn object(material: usize, double_sided: bool) -> arena_core::Object {
+    arena_core::Object {
         name: "panel".into(),
         visible: true,
         double_sided,
@@ -157,7 +136,13 @@ fn only_the_object_turns_culling_off_and_normals_stay_as_stored() {
         }],
         material,
         uv_channels: BTreeMap::new(),
-    };
+    }
+}
+
+/// Fan-made parts store a panel twice, back to back, under a two-sided material. Drawing both
+/// sides of each copy would leave a lit and a dark one in the same place.
+#[test]
+fn only_the_object_turns_culling_off_and_normals_stay_as_stored() {
     let two_sided = Material {
         two_sided: true,
         ..plain_material()
@@ -197,7 +182,7 @@ fn only_the_object_turns_culling_off_and_normals_stay_as_stored() {
 /// One row of dark metal with these alpha values.
 struct PerforatedTexture(&'static [u8]);
 impl TextureSource for PerforatedTexture {
-    fn read(&self, _: &str) -> Result<TextureBytes, String> {
+    fn read(&self, file: &str) -> Result<TextureBytes, String> {
         let mut bytes = vec![0; 18];
         bytes[2] = 2;
         bytes[12] = self.0.len() as u8;
@@ -206,7 +191,7 @@ impl TextureSource for PerforatedTexture {
         bytes[17] = 8;
         bytes.extend(self.0.iter().flat_map(|&alpha| [64, 64, 64, alpha]));
         Ok(TextureBytes {
-            key: "perforated-metal".into(),
+            key: file.into(),
             extension: "tga".into(),
             bytes,
         })
@@ -226,6 +211,63 @@ fn perforated_material() -> Material {
         texture: Some(map.clone()),
         opacity_texture: Some(map),
         ..plain_material()
+    }
+}
+
+#[test]
+fn only_the_named_pane_blends_and_uses_the_lightmaps_own_face_indices() {
+    let mut pane = perforated_material();
+    pane.self_illumination_texture = Some(arena_core::Texture {
+        file: "light.bmp".into(),
+        channel: 2,
+        ..pane.texture.clone().unwrap()
+    });
+    let mut wall = object(0, false);
+    wall.uv_channels.insert(
+        2,
+        arena_core::UvChannel {
+            vertices: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            faces: vec![[2, 0, 1]],
+        },
+    );
+    let model = Model {
+        materials: BTreeMap::from([(0, pane)]),
+        objects: vec![wall],
+        ..default()
+    };
+    for (glass, expected) in [
+        (Glass::Arena(&[]), AlphaMode::Mask(0.5)),
+        (
+            Glass::Arena(&[("sq_extender.tga", Pane::Inside)]),
+            AlphaMode::Blend,
+        ),
+    ] {
+        let mut meshes = Assets::default();
+        let mut materials = Assets::default();
+        let prepared = prepare_model(
+            &model,
+            &PerforatedTexture(&[40, 255]),
+            &RenderSettings { glass, ..default() },
+            &mut TextureCache::default(),
+            &mut meshes,
+            &mut materials,
+            &mut Assets::default(),
+        )
+        .unwrap();
+        let mesh = meshes.get(prepared.mesh_handles().next().unwrap()).unwrap();
+        let material = materials
+            .get(prepared.material_handles().next().unwrap())
+            .unwrap();
+        assert_eq!(material.alpha_mode, expected);
+        let uv = mesh.attribute(Mesh::ATTRIBUTE_UV_1);
+        if expected == AlphaMode::Blend {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) = uv else {
+                panic!("missing lightmap UVs")
+            };
+            assert_eq!(uv, &[[0., 1.], [0., 0.], [1., 0.]]);
+        } else {
+            assert!(uv.is_none());
+        }
     }
 }
 

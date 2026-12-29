@@ -221,6 +221,10 @@ impl Reader<'_> {
                 .iter()
                 .find(|(kind, _)| *kind == 6)
                 .map(|(_, t)| t.clone());
+            let self_illumination_texture = textures
+                .iter()
+                .find(|(kind, _)| *kind == 5)
+                .map(|(_, t)| t.clone());
             materials.insert(
                 index,
                 Material {
@@ -230,6 +234,7 @@ impl Reader<'_> {
                     two_sided,
                     texture,
                     opacity_texture,
+                    self_illumination_texture,
                     submaterials,
                 },
             );

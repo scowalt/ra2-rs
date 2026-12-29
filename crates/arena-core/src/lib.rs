@@ -33,6 +33,8 @@ pub struct Material {
     pub two_sided: bool,
     pub texture: Option<Texture>,
     pub opacity_texture: Option<Texture>,
+    /// Baked light, usually on UV channel 2.
+    pub self_illumination_texture: Option<Texture>,
     pub submaterials: BTreeMap<usize, Material>,
 }
 
@@ -176,13 +178,17 @@ impl Model {
         fn material_valid(material: &Material) -> bool {
             material.color.iter().all(|v| v.is_finite())
                 && material.alpha.is_finite()
-                && [&material.texture, &material.opacity_texture]
-                    .iter()
-                    .all(|t| {
-                        t.as_ref().is_none_or(|t| {
-                            t.scale.is_finite() && t.offset.is_finite() && t.rotation.is_finite()
-                        })
+                && [
+                    &material.texture,
+                    &material.opacity_texture,
+                    &material.self_illumination_texture,
+                ]
+                .iter()
+                .all(|t| {
+                    t.as_ref().is_none_or(|t| {
+                        t.scale.is_finite() && t.offset.is_finite() && t.rotation.is_finite()
                     })
+                })
                 && material.submaterials.values().all(material_valid)
         }
         if !self.materials.values().all(material_valid) {
