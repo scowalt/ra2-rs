@@ -2947,6 +2947,7 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
                     color: [0.5; 3],
                     ambient: [1.0; 3],
                     alpha: 1.0,
+                    additive: false,
                     two_sided: false,
                     texture: None,
                     opacity_texture: None,

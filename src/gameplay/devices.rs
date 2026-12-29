@@ -116,6 +116,11 @@ pub(crate) fn spawn(
             })),
             bevy::camera::visibility::RenderLayers::layer(garage.layer),
         ));
+        if garage.layer == crate::battle::LAYER {
+            commands
+                .entity(entity)
+                .insert((bevy::light::NotShadowCaster, bevy::light::NotShadowReceiver));
+        }
         device.ball = Some(entity);
         garage.damage.fragments.push(entity);
     }

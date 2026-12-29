@@ -26,6 +26,8 @@ use bevy_rapier3d::prelude::*;
 const LAYER: usize = 9;
 /// The garage and its obstacles, which cast no shadow on surfaces with baked light.
 pub(crate) const ARENA_LAYER: usize = 16;
+/// `SetShadowSource` in the original's `Scripts/Practice.py`, with our z.
+const SHADOW_SOURCE: Vec3 = Vec3::new(0.653, 6.894, 0.418);
 
 #[derive(Component)]
 pub(crate) struct GarageContext;
@@ -135,7 +137,7 @@ pub(crate) fn setup(
         sun,
         RenderLayers::from_layers(&[LAYER, ARENA_LAYER]),
     ));
-    commands.spawn(robot_shadow(sun, LAYER));
+    commands.spawn(robot_shadow(SHADOW_SOURCE, LAYER));
     commands.insert_resource(Garage {
         instance: RobotInstance::new(0, context, config.garage.clone()),
         camera,

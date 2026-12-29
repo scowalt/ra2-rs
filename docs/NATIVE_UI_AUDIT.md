@@ -106,7 +106,10 @@ The game's Direct3D calls were logged while it ran, and the addresses read in th
 | Test Robot | The two lights of `practice_arena.gmf` and the same light at the camera. |
 | Match | Only the lights of the arena's own file. None at the camera. |
 | Fading | A light whose file sets the attenuation flag is divided by 0.4 + 3·d/R + 40·d²/R², where R is the attenuation end in the file. Others do not fade. Read from memory in Bridge of Doom and the Compressor. |
+| Robots' shadows | Each triangle is projected away from one point, `SetShadowSource` in the arena's script (`0x4eec50`), onto the script's `AddShadowTriangle` surfaces and nothing else (`0x4ee700`). A surface that the light meets flatter than a cosine of 0.3 gets none (`0x4ee906`). Without `GraphicDetail=2` in `ra2.cfg` there are none, and in a match only the chassis casts one (`0x415c3d`). A shaded pixel is about 0.7 times the unshaded color plus 11.4 on a scale of 0 to 255. Measured in Bridge of Doom, the Combat Arena, The Octagon and Test Robot, with the detail at 1 and at 2. |
 | Highlights | The material's specular color times its strength, with a power of 100 times its shine. The light's intensity dims its light but not its highlight. The camera's own direction counts at every point, because the local viewer is off (`0x58f39f`). A chassis uses the first three and the last of the five numbers in its `.bot` file. |
+| Which way a face is lit | By the normals in its file, read from the vertex buffers in a match. They are not corrected or brought to length 1 (state `0x8f` is never set). In many community parts Y and Z are swapped. King B's top is lit as if it faced sideways, in the Workshop too, and Razer is mostly black there. |
+| Cut-off | Direct3D adds the ambient light and all lamps times the material's color, and cuts the sum off at white. A pale pane in strong light is pure white. |
 
 `src/camera_light.rs` copies the camera's light. It is directional, because Bevy's point lights fade
 with distance. Bevy also adds up light in linear color, so half-lit surfaces look a little brighter
@@ -114,8 +117,17 @@ than in the original. Test Robot still has a fixed light of our own in place of 
 
 Matches use the arena's own lights. `arena-runtime::lamps` lights robots and moving parts in a
 shader. What never moves gets its light once, at each vertex, as Direct3D computes it. Both mix light
-and color as displayed. Glass can only come close to that, because the screen adds up linear light.
+and color as displayed. The screen adds up linear light, so glass that the lamps light reads what lies
+behind it and blends that as displayed. Baked glass, a pane in front of the arena and glass behind
+other glass only come close. We bring all normals to length 1. A third of the community meshes have
+longer ones, such as King B's hubs, which stay darker here.
 The Workshop and Test Robot do not use the ambient color or the highlights.
+
+`arena-runtime::baked_light` takes robots' shadows from the shadow map of a point light at the
+script's point. Only the chassis casts a shadow in a match. We blend in 30% ambient grey, a fit to
+the colors measured on the floor. The edges can differ: the original clips each projected triangle
+to the receivers, while we filter the shadow map and match whole objects to receivers. FlexTop's
+`SetShadowPrimitive("floor_collision")` attaches the receivers to the rocking floor.
 
 ## Явные отличия
 

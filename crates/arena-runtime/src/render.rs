@@ -55,7 +55,7 @@ pub enum Pane {
 }
 
 impl Pane {
-    fn depth_bias(self) -> f32 {
+    pub(crate) fn depth_bias(self) -> f32 {
         // Both Box shells have the same center. Keep the entire arena and the
         // effects batch (+100) between them, even from the corner cameras.
         match self {
@@ -360,7 +360,11 @@ pub fn prepare_model(
                 base_color_texture: texture,
                 perceptual_roughness: settings.roughness,
                 alpha_mode: if alpha < 0.99 || glass {
-                    AlphaMode::Blend
+                    if material.additive {
+                        AlphaMode::Add
+                    } else {
+                        AlphaMode::Blend
+                    }
                 } else if alpha_mask {
                     // Perforated metal: solid pixels write depth and holes are
                     // discarded. Blending the whole part makes it look like glass.

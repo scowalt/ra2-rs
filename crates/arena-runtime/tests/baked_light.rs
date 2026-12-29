@@ -49,6 +49,7 @@ fn triangle(light_map: Option<&str>, colors: Option<VertexColors>) -> Model {
                 color: [0.0, 0.0, 1.0],
                 ambient: [1.0; 3],
                 alpha: 1.0,
+                additive: false,
                 two_sided: false,
                 texture: None,
                 opacity_texture: None,

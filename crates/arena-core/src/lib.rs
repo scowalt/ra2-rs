@@ -46,6 +46,7 @@ pub struct Material {
     /// How much of the light that is everywhere it gives back.
     pub ambient: [f32; 3],
     pub alpha: f32,
+    pub additive: bool,
     /// Stored in the file, but the original ignores it. See [`Object::double_sided`].
     pub two_sided: bool,
     pub texture: Option<Texture>,

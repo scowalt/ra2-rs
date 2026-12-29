@@ -594,12 +594,21 @@ pub(crate) fn robot(
                     warn!("{}: {error}", robot.name);
                 }
             }
-            let visual = prepared.spawn_on_layer(
+            let (visual, meshes) = prepared.spawn_tracked(
                 commands,
                 &format!("Robot component {i}"),
                 Transform::default(),
                 garage.layer,
             );
+            if garage.layer == crate::battle::LAYER {
+                for (_, mesh) in meshes {
+                    let mut part = commands.entity(mesh);
+                    part.insert(bevy::light::NotShadowReceiver);
+                    if i != 0 {
+                        part.insert(bevy::light::NotShadowCaster);
+                    }
+                }
+            }
             commands.entity(visual).insert(ChildOf(entity));
             parts.visuals.push((i, visual));
         }

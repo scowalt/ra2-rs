@@ -193,7 +193,7 @@ impl Reader<'_> {
             self.f32()?;
             self.f32()?; // falloff, self illumination
             let two_sided = self.u32()? != 0;
-            self.u32()?; // transparency type
+            let additive = self.u32()? == 3;
             let texture_count = self.count(0)?;
             let textures = if texture_count > 0 {
                 self.textures(path.len())?
@@ -232,6 +232,7 @@ impl Reader<'_> {
                     color,
                     ambient,
                     alpha,
+                    additive,
                     two_sided,
                     texture,
                     opacity_texture,
@@ -382,54 +383,13 @@ impl Reader<'_> {
             colors = Some(VertexColors { vertices, faces });
         }
         self.context = format!("mesh {name}: normals");
-        let mut raw_normals = Vec::with_capacity(indices.len());
-        let (mut valid_faces, mut fn_id, mut fn_xzy, mut cn_id, mut cn_xzy) =
-            (0usize, 0., 0., 0., 0.);
-        for &(triangle, _) in &indices {
-            let face_normal = self.vector()?;
-            let corners = [self.vector()?, self.vector()?, self.vector()?];
-            let [a, b, c] = triangle.map(|j| reflect(vertices[j]));
-            let expected = -(b - a).cross(c - a).normalize_or_zero();
-            if expected.length_squared() > 0.5 {
-                valid_faces += 1;
-                let fn_unit = face_normal.normalize_or_zero();
-                fn_id += expected.dot(fn_unit);
-                fn_xzy += expected.dot(Vec3::new(fn_unit.x, fn_unit.z, fn_unit.y));
-                for n in corners {
-                    let u = n.normalize_or_zero();
-                    cn_id += expected.dot(u) / 3.;
-                    cn_xzy += expected.dot(Vec3::new(u.x, u.z, u.y)) / 3.;
-                }
-            }
-            raw_normals.push(corners);
-        }
-        // Some fan exporters leave face and vertex normals in 3ds Max Z-up (Y/Z
-        // swapped), and often negated relative to the face winding. Fix the
-        // basis before shading. The triangle order stays as stored: the original draws
-        // it as is, even where it disagrees with the normals.
-        let swap_yz = valid_faces > 0
-            && fn_xzy > 0.9 * valid_faces as f32
-            && fn_xzy > fn_id.abs() + 0.05 * valid_faces as f32
-            && cn_xzy.abs() > cn_id.abs() + 0.05 * valid_faces as f32;
-        let negate_swapped = swap_yz && cn_xzy < 0.;
-        if swap_yz {
-            self.report.warnings.push(format!(
-                "Mesh {name}: converted Y/Z-swapped{} vertex normals",
-                if negate_swapped { " inverted" } else { "" }
-            ));
-        }
         let mut faces = vec![];
-        for (i, ((triangle, material), corners)) in indices.into_iter().zip(raw_normals).enumerate()
-        {
-            let normals = corners.map(|n| {
-                let n = if swap_yz {
-                    let s = Vec3::new(n.x, n.z, n.y);
-                    if negate_swapped { -s } else { s }
-                } else {
-                    n
-                };
-                reflect(n).normalize_or_zero()
-            });
+        for (i, (triangle, material)) in indices.into_iter().enumerate() {
+            self.vector()?; // the face's own normal
+            // The original lights a mesh by these as they are stored, even where a fan's exporter
+            // left them with Y and Z swapped. King B's top is lit as if it faced sideways.
+            let corners = [self.vector()?, self.vector()?, self.vector()?];
+            let normals = corners.map(|n| reflect(n).normalize_or_zero());
             let uv = uv_faces
                 .get(i)
                 .map_or([[0.0; 2]; 3], |f| f.map(|j| uv_vertices[j].to_array()));
@@ -1161,32 +1121,19 @@ mod tests {
         assert!(decode(&gmi_with_object_list(2, Some(u32::MAX), 1, &[21, 0])).is_err());
     }
 
+    /// The original's vertex buffers hold King B's normals as its file does, with Y and Z swapped.
+    /// Its top is lit from the side, and brighter in some directions than in others.
     #[test]
-    fn yz_swapped_inverted_normals_are_converted() {
-        // Two tilted triangles with distinct Y and Z face normals so Y/Z swap is unambiguous.
-        let pts = [
-            Vec3::new(0., 0., 0.),
-            Vec3::new(1., 0., 0.),
-            Vec3::new(0., 1., 0.2),
-            Vec3::new(0., 0.2, 1.),
-        ];
-        let tris = [[0usize, 1, 2], [0, 3, 1]];
-        let mut words = vec![16u32, 2, 0, 0, pts.len() as u32, tris.len() as u32, 0, 0, 0];
-        for v in pts {
-            words.extend(v.to_array().map(f32::to_bits));
+    fn normals_keep_the_direction_in_the_file() {
+        let points = [Vec3::ZERO, Vec3::X, Vec3::Z];
+        let mut words = vec![16u32, 2, 0, 0, 3, 1, 0, 0, 0];
+        for point in points {
+            words.extend(point.to_array().map(f32::to_bits));
         }
-        for [a, b, c] in tris {
-            words.extend([a as u32, b as u32, c as u32, 0]);
-        }
+        words.extend([0, 1, 2, 0]);
         words.push(0); // no additional UV channels
-        for [a, b, c] in tris {
-            let expected = -(pts[b] - pts[a]).cross(pts[c] - pts[a]).normalize();
-            let swapped_fn = Vec3::new(expected.x, expected.z, expected.y);
-            let swapped_inv_cn = -swapped_fn;
-            words.extend(swapped_fn.to_array().map(f32::to_bits));
-            for _ in 0..3 {
-                words.extend(swapped_inv_cn.to_array().map(f32::to_bits));
-            }
+        for normal in [Vec3::Z, Vec3::NEG_Z, Vec3::NEG_Z, Vec3::NEG_Z] {
+            words.extend(normal.to_array().map(f32::to_bits));
         }
         words.push(1);
         words[2] = ((words.len() - 3) * 4) as u32;
@@ -1201,24 +1148,9 @@ mod tests {
             report: Default::default(),
             untextured: Default::default(),
         };
-        let mesh = reader.mesh("armor".into(), None, Mat4::IDENTITY).unwrap();
-        assert!(
-            reader
-                .report
-                .warnings
-                .iter()
-                .any(|w| w.contains("Y/Z-swapped inverted"))
-        );
-        for (i, face) in mesh.faces.iter().enumerate() {
-            assert_eq!(face.vertices, tris[i]);
-            let [a, b, c] = tris[i].map(|j| pts[j]);
-            let expected = reflect(-(b - a).cross(c - a)).normalize();
-            for n in face.normals {
-                assert!(
-                    n.abs_diff_eq(expected, 1e-5),
-                    "got {n:?}, want {expected:?}"
-                );
-            }
-        }
+        let mesh = reader.mesh("lid".into(), None, Mat4::IDENTITY).unwrap();
+        assert_eq!(mesh.faces[0].vertices, [0, 1, 2]);
+        assert_eq!(mesh.faces[0].normals, [Vec3::Z; 3]);
+        assert_eq!(reader.report.warnings, Vec::<String>::new());
     }
 }

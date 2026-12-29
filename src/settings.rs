@@ -1,4 +1,5 @@
 //! User preferences and runtime adapters, independent of the imported game settings.
+use arena_runtime::baked_light::RobotShadow;
 use bevy::{
     prelude::*,
     window::{MonitorSelection, PresentMode, WindowMode},
@@ -145,6 +146,17 @@ impl SettingsStore {
     }
 }
 
+pub fn apply_robot_shadows(
+    settings: Res<EngineSettings>,
+    mut lights: Query<&mut PointLight, With<RobotShadow>>,
+) {
+    for mut light in &mut lights {
+        if light.shadow_maps_enabled != settings.shadows {
+            light.shadow_maps_enabled = settings.shadows;
+        }
+    }
+}
+
 pub fn apply(
     settings: Res<EngineSettings>,
     store: Res<SettingsStore>,
@@ -200,6 +212,21 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_shadow_setting_reaches_a_match_that_starts_later() {
+        let mut app = App::new();
+        app.init_resource::<EngineSettings>()
+            .add_systems(Update, apply_robot_shadows);
+        app.update();
+        let light = arena_runtime::baked_light::robot_shadow(Vec3::Y, 0);
+        let light = app.world_mut().spawn(light).id();
+        for on in [true, false] {
+            app.world_mut().resource_mut::<EngineSettings>().shadows = on;
+            app.update();
+            let light = app.world().get::<PointLight>(light).unwrap();
+            assert_eq!(light.shadow_maps_enabled, on);
+        }
+    }
     #[test]
     fn preferences_roundtrip_and_reject_incompatible_values() {
         let s = EngineSettings {
