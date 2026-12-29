@@ -204,15 +204,18 @@ impl Reader<'_> {
             } else {
                 BTreeMap::new()
             };
-            let of_kind = |wanted: u32| {
-                textures
-                    .iter()
-                    .find(|(kind, _)| *kind == wanted)
-                    .map(|(_, t)| t.clone())
-            };
-            let texture = of_kind(1);
-            let self_illumination_texture = of_kind(5);
-            let opacity_texture = of_kind(6);
+            let texture = textures
+                .iter()
+                .find(|(kind, _)| *kind == 1)
+                .map(|(_, t)| t.clone());
+            let opacity_texture = textures
+                .iter()
+                .find(|(kind, _)| *kind == 6)
+                .map(|(_, t)| t.clone());
+            let self_illumination_texture = textures
+                .iter()
+                .find(|(kind, _)| *kind == 5)
+                .map(|(_, t)| t.clone());
             materials.insert(
                 index,
                 Material {
