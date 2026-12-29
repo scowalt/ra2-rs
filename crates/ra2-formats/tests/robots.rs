@@ -210,6 +210,9 @@ fn socket_rotation_matches_original_executable_measurement() {
             Vec3::new(1.0, 2.0, -3.0),
         ),
     ];
+    parent.attachments[1]
+        .properties
+        .insert("attach".into(), "Base_M".into());
     let mut child = parent.clone();
     let own_anchor = Vec3::new(0.3, -0.2, -0.4);
     child.attachments = vec![socket(
@@ -306,7 +309,6 @@ fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
         rotation: Quat::from_rotation_y(FRAC_PI_2),
         ..Default::default()
     };
-    // The socket is at (0, 0, -0.7). Its local -Z points up.
     let child = MountPlacement {
         twist: FRAC_PI_2,
         offset: 0.1,
