@@ -12,6 +12,15 @@ pub(super) struct Impact {
 struct Point {
     at: Vec3,
     normal: Vec3,
+    distance: f32,
+}
+
+impl Point {
+    fn reaches_wall(&self, velocity: Velocity, center: Vec3, slop: f32) -> bool {
+        let speed = velocity.linear_velocity_at_point(self.at, center);
+        let approach = -speed.dot(self.normal);
+        approach > 0. && self.distance <= approach * crate::STEP as f32 + slop
+    }
 }
 
 impl Impact {
@@ -53,20 +62,20 @@ impl Impact {
                 continue;
             }
             for contact in &manifold.points {
-                let at = pose * contact.local_p1;
-                let approach = -velocity
-                    .linear_velocity_at_point(at, mass.center_of_mass)
-                    .dot(normal);
-                if approach <= 0.
-                    || contact.dist > spawn::CONTACT_RANGE
-                    || contact.dist > approach * crate::STEP as f32 + slop
+                let point = Point {
+                    at: pose * contact.local_p1,
+                    normal,
+                    distance: contact.dist,
+                };
+                if contact.dist > spawn::CONTACT_RANGE
+                    || !point.reaches_wall(velocity, mass.center_of_mass, slop)
                 {
                     continue;
                 }
                 if contact.dist < prediction {
-                    near.push(Point { at, normal });
+                    near.push(point);
                 } else if refreshed {
-                    extra.push(Point { at, normal });
+                    extra.push(point);
                 }
             }
         }
@@ -77,21 +86,17 @@ impl Impact {
         if extra.is_empty() {
             return;
         }
-        // Predict the front edge's response without applying it twice. A
-        // recessed point cannot lead the hit once both it and the body stop.
+        // The leading edge can spin a recessed point away from the wall
+        // even while the center of mass keeps approaching.
         let first = resolve(&near, velocity, mass, friction, solver);
         let after = Velocity {
             linear: velocity.linear + mass.effective_inv_mass * first.impulse,
             angular: velocity.angular + mass.effective_world_inv_inertia * first.torque_impulse,
         };
-        extra.retain(|p| {
-            let closing = |v: Vec3| -v.dot(p.normal) * crate::STEP as f32 > slop;
-            closing(after.linear)
-                || closing(after.linear_velocity_at_point(p.at, mass.center_of_mass))
-        });
+        extra.retain(|p| p.reaches_wall(after, mass.center_of_mass, slop));
         if !extra.is_empty() {
             *self.impulses.entry(entity).or_default() +=
-                resolve(&extra, velocity, mass, friction, solver);
+                resolve(&extra, after, mass, friction, solver);
         }
     }
 }
@@ -110,7 +115,7 @@ fn resolve(
     let linear = mass.effective_inv_mass.x;
     for _ in 0..solver.num_solver_iterations + spawn::EXTRA_SOLVER_ITERATIONS {
         let mut changed = false;
-        for &Point { at, normal } in points {
+        for &Point { at, normal, .. } in points {
             let r = at - mass.center_of_mass;
             let v = velocity.linear_velocity_at_point(at, mass.center_of_mass);
             let vn = v.dot(normal);
@@ -204,6 +209,7 @@ mod tests {
         let point = Point {
             at: Vec3::NEG_Z,
             normal: Vec3::Z,
+            distance: 0.,
         };
         let impulse = resolve(
             &[point],
