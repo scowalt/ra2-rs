@@ -1,7 +1,7 @@
-//! Draws two blocks over a baked floor and looks where their shadows fall.
+//! Draws two blocks over a floor, half baked and half lit by a lamp.
 use arena_runtime::{
     baked_light::{BakedLight, robot_shadow},
-    lamps::LampPlugin,
+    lamps::{Lamp, LampPlugin, Lamps},
 };
 use bevy::{
     camera::{RenderTarget, ScalingMode, visibility::RenderLayers},
@@ -51,7 +51,7 @@ fn scene() -> (App, Handle<Image>, Entity) {
     let target = Image::new_target_texture(PIXELS, PIXELS, TextureFormat::Rgba8UnormSrgb, None);
     let target = world.resource_mut::<Assets<Image>>().add(target);
     let mut meshes = world.resource_mut::<Assets<Mesh>>();
-    let floor = meshes.add(Plane3d::default().mesh().size(100., 100.));
+    let floor = meshes.add(Plane3d::default().mesh().size(8., 16.));
     let block = meshes.add(Cuboid::default());
     let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
     let white = materials.add(Color::WHITE);
@@ -61,9 +61,20 @@ fn scene() -> (App, Handle<Image>, Entity) {
         ..default()
     });
     world.spawn((
+        Mesh3d(floor.clone()),
+        MeshMaterial3d(white.clone()),
+        Transform::from_xyz(-4., 0., 0.),
+        BakedLight { light_map: None },
+        RenderLayers::layer(ARENA),
+    ));
+    world.spawn((
         Mesh3d(floor),
         MeshMaterial3d(white),
-        BakedLight { light_map: None },
+        Transform::from_xyz(4., 0., 0.),
+        RenderLayers::layer(ARENA),
+    ));
+    world.spawn((
+        Lamps(vec![Lamp::new(Vec3::Y * 10., Vec3::ONE, 2., None)]),
         RenderLayers::layer(ARENA),
     ));
     for x in [-3., 3.] {
