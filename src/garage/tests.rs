@@ -1507,49 +1507,58 @@ fn anusai_garage_wall_damage_speed_sweep() {
     check_wall_speeds(crate::test_assets::NEW_ROBOT);
 }
 
+fn launch_at_garage_wall(app: &mut App, speed_z: f32) {
+    use bevy_rapier3d::rapier::{math::Pose, parry::bounding_volume::Aabb};
+
+    let leading_edge = |aabb: Aabb| {
+        if speed_z < 0. {
+            -aabb.mins.z
+        } else {
+            aabb.maxs.z
+        }
+    };
+    let g = app.world().resource::<Garage>();
+    let bodies = g.bodies.clone();
+    let wall = g
+        .environment
+        .iter()
+        .filter_map(|e| app.world().get::<Collider>(*e))
+        .map(|c| leading_edge(c.raw.compute_local_aabb()))
+        .reduce(f32::max)
+        .unwrap();
+    let front = bodies
+        .iter()
+        .filter_map(|e| {
+            let c = app.world().get::<Collider>(*e)?;
+            let t = app.world().get::<Transform>(*e)?;
+            let pose = Pose::from_parts(t.translation, t.rotation);
+            Some(leading_edge(c.raw.compute_aabb(&pose)))
+        })
+        .reduce(f32::max)
+        .unwrap();
+    // Keep the run-up short so passive tyre drag doesn't dominate the hit.
+    let offset = speed_z.signum() * (wall - front - 0.08);
+    for &body in &bodies {
+        app.world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation
+            .z += offset;
+    }
+    app.update();
+    assert!(!hitting_garage_wall(app));
+    for body in bodies {
+        app.world_mut().get_mut::<Velocity>(body).unwrap().linear = Vec3::Z * speed_z;
+    }
+}
+
 fn check_wall_speeds(file: &str) {
     for speed in [2., 5., 10., 20., 30.] {
         let (mut app, robot) = native_garage(file);
         for _ in 0..240 {
             app.update();
         }
-        let g = app.world().resource::<Garage>();
-        let bodies = g.bodies.clone();
-        let wall_z = g
-            .environment
-            .iter()
-            .filter_map(|e| app.world().get::<Collider>(*e))
-            .map(|c| c.raw.compute_local_aabb().maxs.z)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let front = bodies
-            .iter()
-            .filter_map(|e| {
-                let c = app.world().get::<Collider>(*e)?;
-                let t = app.world().get::<Transform>(*e)?;
-                Some(
-                    c.raw
-                        .compute_aabb(&bevy_rapier3d::rapier::math::Pose::from_parts(
-                            t.translation,
-                            t.rotation,
-                        ))
-                        .maxs
-                        .z,
-                )
-            })
-            .fold(f32::NEG_INFINITY, f32::max);
-        // Measure damage at a known short run-up. Passive tyre drag now
-        // slows a released robot; a distant wall also measures stopping distance.
-        for body in &bodies {
-            app.world_mut()
-                .get_mut::<Transform>(*body)
-                .unwrap()
-                .translation
-                .z += wall_z - front - 0.08;
-        }
-        app.update();
-        for body in bodies {
-            app.world_mut().get_mut::<Velocity>(body).unwrap().linear = Vec3::Z * speed;
-        }
+        launch_at_garage_wall(&mut app, speed);
         let mut peak = 0_f32;
         for _ in 0..420 {
             app.update();
@@ -3389,21 +3398,26 @@ fn garage_lighting_does_not_flip_robots_at_the_wall() {
     }
 }
 
+fn drive_then_coast<'a>(app: &mut App, robot: &'a RobotDefinition) -> StraightDrive<'a> {
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(app, robot);
+    for _ in 0..240 {
+        drive.step(app);
+    }
+    assert!(!hitting_garage_wall(app));
+    press_native_keys(app, robot, &[]);
+    drive
+}
+
 #[test]
 #[ignore = "requires the community Black Hole and Nuts designs"]
 fn a_coasting_disc_takes_wall_damage_but_nuts_at_the_same_speed_does_not() {
     for (name, disc) in [("Nuts", false), ("Black Hole", true)] {
         let (mut app, robot) = native_garage(&format!("Robot Designs/{name}.bot"));
-        app.update();
-        for _ in 0..240 {
-            app.update();
-        }
-        let mut drive = StraightDrive::new(&app, &robot);
-        for _ in 0..240 {
-            drive.step(&mut app);
-        }
-        assert!(!hitting_garage_wall(&app));
-        press_native_keys(&mut app, &robot, &[]);
+        let drive = drive_then_coast(&mut app, &robot);
         let mut hit = None;
         for _ in 0..120 {
             let approach = drive.approach(&app);
@@ -3429,6 +3443,52 @@ fn a_coasting_disc_takes_wall_damage_but_nuts_at_the_same_speed_does_not() {
             assert_eq!(health.received, 0.);
         }
     }
+}
+
+#[test]
+#[ignore = "requires the community Zanzara design"]
+fn zanzara_spinner_glances_then_hits_the_wall_once() {
+    let (mut app, _) = native_garage("Robot Designs/Zanzara.bot");
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    launch_at_garage_wall(&mut app, -8.6202);
+    for _ in 0..60 {
+        app.update();
+    }
+    check_spinner_follow_through(&app, 7, 7);
+}
+
+#[test]
+#[ignore = "requires the community Carbide design"]
+fn carbide_spinner_glances_then_hits_with_a_different_part() {
+    let (mut app, robot) = native_garage("Robot Designs/Carbide.bot");
+    drive_then_coast(&mut app, &robot);
+    for _ in 0..120 {
+        app.update();
+    }
+    check_spinner_follow_through(&app, 15, 8);
+}
+
+fn check_spinner_follow_through(app: &App, first: u16, second: u16) {
+    let damage = &app.world().resource::<Garage>().damage;
+    let [glance, hit] = damage.strikes.as_slice() else {
+        panic!(
+            "expected a glancing spark then a hit, got {:?}, HP lost {}",
+            damage.strikes, damage.health.received
+        );
+    };
+    println!(
+        "Glance on part {} at {:.3} HP, lost {:.3} HP on part {}",
+        glance.component, glance.hp, damage.health.received, hit.component
+    );
+    assert_eq!((glance.component, hit.component), (first, second));
+    assert!(glance.hp < 10. && glance.sparks && glance.mark.is_none());
+    assert!(hit.hp >= 10. && !hit.sparks);
+    assert_eq!(damage.impacts.len(), 1);
+    assert_eq!(damage.impacts[0].1, usize::from(second));
+    assert_eq!(damage.health.received, hit.hp);
 }
 
 #[test]
