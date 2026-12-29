@@ -21,6 +21,7 @@ struct Body {
     transform: Transform,
     kind: RigidBody,
     collider: Option<Collider>,
+    match_part: Option<gameplay::physics::MatchPart>,
     mass: Option<ColliderMassProperties>,
     friction: Option<Friction>,
     restitution: Option<Restitution>,
@@ -143,6 +144,7 @@ impl Blueprint {
                     RigidBody::KinematicPositionBased
                 },
                 collider: entity.get::<Collider>().cloned(),
+                match_part: entity.get::<gameplay::physics::MatchPart>().copied(),
                 mass: entity.get::<ColliderMassProperties>().copied(),
                 friction: entity.get::<Friction>().copied(),
                 restitution: entity.get::<Restitution>().copied(),
@@ -236,7 +238,7 @@ impl Scene {
                 dt: crate::STEP as f32,
                 substeps: 1,
             })
-            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_schedule(Update))
+            .add_plugins(gameplay::physics::plugin(Update))
             .add_systems(
                 Update,
                 (
@@ -286,6 +288,7 @@ impl Scene {
                 };
             }
             component!(collider);
+            component!(match_part);
             component!(mass);
             component!(friction);
             component!(restitution);
@@ -426,13 +429,8 @@ impl Scene {
         }
         let mut sim = arena_runtime::physics::simulation();
         sim.integration_parameters = self.source.integration;
-        w.entity_mut(self.context).insert((
-            sim,
-            RapierRigidBodySet::default(),
-            RapierContextColliders::default(),
-            RapierContextJoints::default(),
-            SimulationToRenderTime::default(),
-        ));
+        w.entity_mut(self.context)
+            .insert(gameplay::physics::empty_world(sim));
         {
             let mut garage = w.resource_mut::<Garage>();
             let rig = garage.rig.as_mut().unwrap();

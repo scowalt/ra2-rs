@@ -132,6 +132,7 @@ mod tests {
             faces: vec![],
             material: 0,
             uv_channels: BTreeMap::new(),
+            colors: None,
         };
         let mut model = Model {
             objects: vec![shape("part"), shape("proxy")],

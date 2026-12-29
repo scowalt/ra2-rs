@@ -170,13 +170,29 @@ fn glazed(levels: &[usize; 256]) -> bool {
         .any(|near| near.iter().sum::<usize>() * 4 >= all.max(1))
 }
 
+/// Where a mesh gets its light from. Both kinds are one component, so that they share an
+/// archetype: Rapier registers colliders in query order, which archetypes decide.
+#[derive(Component, Clone, Debug)]
+pub enum Lighting {
+    Baked(BakedLight),
+    Lamps(Finish),
+}
+
+impl Lighting {
+    pub fn baked(&self) -> Option<&BakedLight> {
+        match self {
+            Self::Baked(light) => Some(light),
+            Self::Lamps(_) => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Part {
     object: usize,
     name: String,
     transform: Mat4,
-    baked: Option<BakedLight>,
-    finish: Finish,
+    lighting: Lighting,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     glass: bool,
@@ -234,13 +250,10 @@ impl PreparedModel {
                 Transform::from_matrix(part.transform),
                 bevy::camera::visibility::RenderLayers::layer(layer),
                 ChildOf(root),
-                part.finish,
+                part.lighting.clone(),
             ));
             if part.glass {
                 entity.insert(NotShadowCaster);
-            }
-            if let Some(light) = &part.baked {
-                entity.insert(light.clone());
             }
             objects.push((part.object, entity.id()));
         }
@@ -453,10 +466,13 @@ pub fn prepare_model(
                 object: object_index,
                 name: format!("{} / {}", object.name, mat.name),
                 transform: object.transform,
-                finish: mat.into(),
-                baked: (light_map.is_some() || !colors.is_empty()).then(|| BakedLight {
-                    light_map: light_map.as_ref().map(|(_, image)| image.clone()),
-                }),
+                lighting: if light_map.is_some() || !colors.is_empty() {
+                    Lighting::Baked(BakedLight {
+                        light_map: light_map.as_ref().map(|(_, image)| image.clone()),
+                    })
+                } else {
+                    Lighting::Lamps(mat.into())
+                },
                 mesh: meshes.add(with_baked_light(mesh, light_uv, colors)),
                 material: handle.clone(),
                 glass: *glass,

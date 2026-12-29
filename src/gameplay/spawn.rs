@@ -24,7 +24,7 @@ pub(super) const JOINT_SOFTNESS: SpringCoefficients<f32> = SpringCoefficients {
 /// How far above its place a robot spawns, to drop onto the ground.
 pub(crate) const DROP: f32 = 0.12;
 /// The original floor pass admits contacts up to 100 mm apart (559720).
-const CONTACT_RANGE: f32 = 0.1;
+pub(super) const CONTACT_RANGE: f32 = 0.1;
 struct Paint<'a>(&'a [u8]);
 impl TextureSource for Paint<'_> {
     fn read(&self, _: &str) -> Result<TextureBytes, String> {
@@ -71,6 +71,17 @@ fn rigid_axes(frame: Mat4) -> Option<Mat3> {
         frame.y_axis.truncate().try_normalize()?,
         frame.z_axis.truncate().try_normalize()?,
     ))
+}
+
+fn sensor_hull(sensor: &arena_core::Object, frame: Mat4) -> Option<Collider> {
+    let axes = rigid_axes(sensor.transform)?;
+    let origin = sensor.transform.w_axis.truncate();
+    let points = sensor
+        .vertices
+        .iter()
+        .map(|&p| frame.transform_point3(axes * p + origin))
+        .collect::<Vec<_>>();
+    Collider::convex_hull(&points)
 }
 
 fn sensor_reach(sensor: &arena_core::Object, center: Vec3, rotation: Quat) -> Option<f32> {
@@ -280,9 +291,9 @@ pub(crate) fn robot(
                             && j.child == body_index
                             && j.kind == ActuatorKind::Spin
                     }) {
-                        let ground_reach = asset
-                            .model
-                            .object(definitions[i].value("contact"))
+                        let sensor = asset.model.object(definitions[i].value("contact"));
+                        let frame = inverse * assembly.parts[i].transform;
+                        let ground_reach = sensor
                             .and_then(|o| sensor_reach(o, center, rotation))
                             .unwrap_or(
                                 cylinder.inner_shape.radius + cylinder.border_radius + 0.025,
@@ -290,7 +301,6 @@ pub(crate) fn robot(
                         treads.0.push(tyres::Tread {
                             component: i,
                             steered: robot.components[parent].class == "Steering",
-                            rolling: default(),
                             listens: ra2_formats::mechanisms::wheel_contact(
                                 &asset.model,
                                 &definitions[i],
@@ -302,11 +312,9 @@ pub(crate) fn robot(
                                 * assembly.parts[i].transform)
                                 .transform_point3(wheel_center(&asset.model).unwrap_or(center)),
                             ground_reach,
-                            center: (inverse * assembly.parts[i].transform)
-                                .transform_point3(center),
-                            axle: (inverse * assembly.parts[i].transform)
-                                .transform_vector3(rotation * Vec3::Y)
-                                .normalize(),
+                            sensor: sensor.and_then(|o| sensor_hull(o, frame)),
+                            center: frame.transform_point3(center),
+                            axle: frame.transform_vector3(rotation * Vec3::Y).normalize(),
                             friction: body.friction,
                             grip: definitions[i]
                                 .value("grip")
@@ -515,6 +523,9 @@ pub(crate) fn robot(
                 RapierContextEntityLink(garage.context),
             ))
             .id();
+        if garage.id != 0 {
+            commands.entity(entity).insert(physics::MatchPart);
+        }
         if body_index == 0 {
             commands.entity(entity).insert(ExternalForce::default());
         }

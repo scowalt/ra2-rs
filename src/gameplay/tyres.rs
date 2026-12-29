@@ -1,25 +1,29 @@
 //! The motor turns the physical wheel in air. On the ground, a separate
 //! pass pushes the chassis and the wheel rolls with the surface.
 mod drag;
+mod impact;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A short loss of support must not switch a rolling wheel back to motor RPM.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct RollingGrace(Option<(Vec3, f32)>);
+struct RollingGrace {
+    contact: Option<(Vec3, f32)>,
+    unloaded: bool,
+}
 
 impl RollingGrace {
     const SECONDS: f32 = 0.2;
 
     fn update(&mut self, normal: Option<Vec3>) -> Option<Vec3> {
-        self.0 = match (normal, self.0) {
+        self.contact = match (normal, self.contact) {
             (Some(n), _) => Some((n, 0.)),
             (None, Some((n, age))) if age + crate::STEP as f32 <= Self::SECONDS => {
                 Some((n, age + crate::STEP as f32))
             }
             _ => None,
         };
-        self.0.map(|(n, _)| n)
+        self.contact.map(|(n, _)| n)
     }
 }
 
@@ -31,7 +35,7 @@ pub(super) fn material(coefficient: f32) -> Friction {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Tread {
     pub component: usize,
     /// Drive point fixed in the chassis, independent of the rotating sensor.
@@ -39,8 +43,8 @@ pub(crate) struct Tread {
     pub axle: Vec3,
     pub center: Vec3,
     pub ground_reach: f32,
+    pub sensor: Option<Collider>,
     pub steered: bool,
-    pub rolling: RollingGrace,
     pub listens: bool,
     pub friction: f32,
     pub grip: f32,
@@ -88,6 +92,10 @@ impl Listener {
 pub(crate) struct Drive {
     phase: u8,
     listeners: BTreeMap<usize, Listener>,
+    rolling: BTreeMap<usize, RollingGrace>,
+    recovering: BTreeSet<usize>,
+    previous: Option<Vec3>,
+    wall_lift: bool,
     stored: ExternalForce,
     active: ExternalForce,
 }
@@ -211,7 +219,7 @@ pub(crate) fn contacts(
         &RapierContextColliders,
         &RapierRigidBodySet,
     )>,
-    mut tyres: Query<&mut Tyres>,
+    tyres: Query<&Tyres>,
     bodies: Query<(
         &Transform,
         Option<&Velocity>,
@@ -271,20 +279,31 @@ pub(crate) fn contacts(
                 };
                 friction.set_if_neq(material);
             }
-            for (index, &tread) in treads.0.iter().enumerate() {
+            for tread in &treads.0 {
                 if garage.damage.health.operational(tread.component)
                     && parts.solids.iter().any(|s| s.component == tread.component)
                 {
-                    records.push((entity, index, tread));
+                    records.push((entity, tread));
                 }
             }
         }
         if records.is_empty() {
             continue;
         }
-        records.sort_unstable_by_key(|(_, _, t)| t.component);
+        records.sort_unstable_by_key(|(_, t)| t.component);
         let drive = &mut garage.drive;
         let scan = drive.begin_step();
+        let solver = &sim.integration_parameters;
+        // A recycled floor manifold may not include the new wall yet. Never
+        // spend the impact's momentum before Rapier can record the hit.
+        let refreshed = drive
+            .previous
+            .replace(chassis.translation)
+            .is_some_and(|last| {
+                !solver.contact_recycling
+                    || last.distance(chassis.translation) > solver.contact_recycle_distance()
+            });
+        let mut impact = impact::Impact::default();
         // Edge support when the centre ray misses a narrow ramp. Multiple
         // triangles or supporting bodies still give just one push per wheel.
         let mut patches = BTreeMap::new();
@@ -293,6 +312,27 @@ pub(crate) fn contacts(
             let (Some(a), Some(b)) = (pair.collider1(), pair.collider2()) else {
                 continue;
             };
+            for (entity, other, body, wall) in [
+                (a, b, pair.raw.collider1, pair.raw.collider2),
+                (b, a, pair.raw.collider2, pair.raw.collider1),
+            ] {
+                if let Some(i) = garage.bodies.iter().position(|&e| e == entity)
+                    && let Ok((surface, RigidBody::Fixed)) = scenery.get(other)
+                    && let Ok((_, Some(speed), Some(mass))) = bodies.get(entity)
+                    && mass.effective_inv_mass.x > 0.
+                {
+                    impact.check(
+                        sim,
+                        entity,
+                        &colliders.colliders[body],
+                        &colliders.colliders[wall],
+                        *speed,
+                        mass,
+                        (rig.bodies[i].friction * surface.coefficient).sqrt(),
+                        refreshed,
+                    );
+                }
+            }
             for manifold in pair.manifolds() {
                 if !manifold.points().any(|c| c.dist() < 0.025) {
                     continue;
@@ -308,9 +348,9 @@ pub(crate) fn contacts(
                     else {
                         continue;
                     };
-                    let Some((_, _, tread)) = records
+                    let Some((_, tread)) = records
                         .iter()
-                        .find(|(e, _, t)| *e == wheel && t.component == solid.component)
+                        .find(|(e, t)| *e == wheel && t.component == solid.component)
                     else {
                         continue;
                     };
@@ -340,6 +380,8 @@ pub(crate) fn contacts(
         let filter = QueryFilter::default()
             .exclude_sensors()
             .predicate(&predicate);
+        let mut overlaps = BTreeSet::new();
+        drive.wall_lift |= !impact.blocked.is_empty();
         RapierQueryPipeline::new_scoped(
             &sim.broad_phase,
             colliders,
@@ -347,7 +389,7 @@ pub(crate) fn contacts(
             &filter,
             sim.query_dispatcher(),
             |pipeline| {
-                for &(entity, _, tread) in &records {
+                for &(entity, tread) in &records {
                     let Ok((pose, _, _)) = bodies.get(entity) else {
                         continue;
                     };
@@ -364,15 +406,38 @@ pub(crate) fn contacts(
                         patches.insert((entity, tread.component), (other, hit.normal));
                     }
                 }
+                if drive.wall_lift && patches.is_empty() {
+                    for &(entity, tread) in &records {
+                        if let Some(sensor) = &tread.sensor
+                            && let Ok((pose, _, _)) = bodies.get(entity)
+                            && pipeline
+                                .intersect_shape(pose.translation, pose.rotation, sensor)
+                                .next()
+                                .is_some()
+                        {
+                            overlaps.insert(tread.component);
+                        }
+                    }
+                }
             },
         );
-        // Never retain the other entity: a missed ray cannot exert a
-        // reaction on a platform that has moved away.
+        // A wheel can leave the floor and meet the wall with its sensor
+        // (545b50, 546110). That enables drive, not a new floor reaction.
+        if impact.blocked.is_empty() && velocity.linear.y <= 0. && !patches.is_empty() {
+            drive.wall_lift = false;
+        }
+        let lifted = drive.wall_lift && patches.is_empty();
         let mut rolling = Vec::new();
-        for &(entity, index, tread) in &records {
+        for &(entity, tread) in &records {
             let hit = patches.get(&(entity, tread.component)).copied();
-            let mut tyres = tyres.get_mut(entity).unwrap();
-            if let Some(normal) = tyres.0[index].rolling.update(hit.map(|(_, n)| n)) {
+            let grace = drive.rolling.entry(tread.component).or_default();
+            // Only carry drive that was available on the last supported pass.
+            // Losing the last axle must not restart an already raised one.
+            if !drive.wall_lift || (scan && !patches.is_empty()) {
+                grace.unloaded = drive.wall_lift && hit.is_none();
+            }
+            let sensor = overlaps.contains(&tread.component);
+            if let Some(normal) = grace.update(hit.map(|(_, n)| n).or(sensor.then_some(Vec3::Y))) {
                 rolling.push((entity, tread, hit.map(|(e, _)| e), normal));
             } else if touching.contains(&entity)
                 && let Ok((_, mut joint, _)) = joints.get_mut(entity)
@@ -383,6 +448,21 @@ pub(crate) fn contacts(
         }
         let connected = garage.damage.connected_properties();
         let gravity = configuration.gravity.length();
+        let thrust = |motor: usize, tread: &Tread| {
+            garage.wheel_thrust.get(motor).copied().unwrap_or_default()
+                * rig.drive_sign(tread.component)
+                * tread.grip
+        };
+        // Opposed drives keep the original separation window (507f90,
+        // 50808e) even if a whole side lifts during the turn.
+        let pivoting = rolling.iter().any(|(_, _, hit, _)| hit.is_none()) && {
+            let axes = records.iter().filter_map(|&(entity, tread)| {
+                let (motor, _, _) = joints.get(entity).ok()?;
+                Some(rig.joints[motor.0].axis * thrust(motor.0, tread))
+            });
+            axes.clone()
+                .any(|axis| axes.clone().any(|other| axis.dot(other) < 0.))
+        };
         let mut wheels = Vec::new();
         let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
         for &(entity, tread, other, normal) in &rolling {
@@ -398,18 +478,15 @@ pub(crate) fn contacts(
             let axle = parent.rotation * data.local_basis1() * Vec3::X;
             let normal = normal.normalize_or_zero();
             let arm = chassis.transform_point(tread.mount) - properties.center_of_mass;
-            if other.is_some() {
+            let retained = lifted
+                && (!drive.rolling[&tread.component].unloaded
+                    || overlaps.contains(&tread.component));
+            if other.is_some() || pivoting || retained {
                 wheels.push(Wheel {
                     arm,
                     axle,
                     normal: drive.normal(tread.component),
-                    thrust: garage
-                        .wheel_thrust
-                        .get(motor.0)
-                        .copied()
-                        .unwrap_or_default()
-                        * rig.drive_sign(tread.component)
-                        * tread.grip,
+                    thrust: thrust(motor.0, tread),
                     resistance: tread.resistance,
                 });
             }
@@ -491,6 +568,53 @@ pub(crate) fn contacts(
                 joint.data.as_mut().set_motor_max_force(JointAxis::AngX, 0.);
             }
         }
+        for &entity in &garage.bodies {
+            let Ok((motor, mut joint, _)) = joints.get_mut(entity) else {
+                continue;
+            };
+            let was_recovering = drive.recovering.contains(&motor.0);
+            let child = impact.blocked.contains(&entity);
+            let collision = drive::JointImpact {
+                child,
+                tool_strike: child
+                    && refreshed
+                    && garage.damage.bodies[rig.joints[motor.0].child]
+                        .wheels
+                        .is_empty(),
+                // When CCD stops the chassis, every attached wheel can run
+                // on, even if only the leading pair crosses the wall.
+                parent: impact.blocked.contains(&joint.parent)
+                    && (impact.overrun
+                        || (refreshed && !impact.impulses.contains_key(&joint.parent))),
+            };
+            if !collision.child
+                && !collision.parent
+                && !was_recovering
+                && joint.data.as_ref().softness() == spawn::JOINT_SOFTNESS
+            {
+                continue;
+            }
+            if let Ok((parent, Some(speed), _)) = bodies.get(joint.parent)
+                && let Ok((child, _, _)) = bodies.get(entity)
+            {
+                if drive::recover_joint(
+                    joint.data.as_mut(),
+                    parent,
+                    child,
+                    speed.linear,
+                    solver,
+                    collision,
+                    was_recovering,
+                ) {
+                    drive.recovering.insert(motor.0);
+                } else {
+                    drive.recovering.remove(&motor.0);
+                }
+            }
+        }
+        for (entity, impulse) in impact.impulses {
+            *sums.entry(entity).or_default() += impulse;
+        }
         let mut push = ExternalImpulse::default();
         if scan {
             (push, drive.stored) = action(
@@ -513,7 +637,7 @@ pub(crate) fn contacts(
             }
         }
         // Preserve the fork's separate Rapier pitch/roll damping.
-        if !wheels.is_empty() {
+        if !wheels.is_empty() && (!patches.is_empty() || pivoting) {
             // A cached wheel normal can lean by a degree before Parry updates it.
             // Cancel that much creeping, never more than the current speed.
             let drift = 1_f32.to_radians().sin() * gravity * crate::STEP as f32;

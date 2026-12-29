@@ -816,8 +816,10 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
     for code in [
         include_str!("../battle/arena.rs"),
         include_str!("../gameplay/drive.rs"),
+        include_str!("../gameplay/physics.rs"),
         include_str!("../gameplay/tyres.rs"),
         include_str!("../gameplay/tyres/drag.rs"),
+        include_str!("../gameplay/tyres/impact.rs"),
         include_str!("../gameplay/damage.rs"),
         include_str!("../gameplay/spawn.rs"),
         include_str!("../../crates/arena-runtime/src/robot.rs"),

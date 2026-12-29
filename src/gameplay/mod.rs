@@ -10,6 +10,7 @@ pub(crate) mod drive;
 mod internal_tests;
 pub(crate) mod mass;
 pub(crate) mod numbers;
+pub(crate) mod physics;
 #[cfg(test)]
 mod ram_tests;
 pub(crate) mod smart_zones;
@@ -171,7 +172,7 @@ impl Plugin for GameplayPlugin {
                 dt: crate::STEP as f32,
                 substeps: 1,
             })
-            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
+            .add_plugins(physics::plugin(FixedUpdate))
             .add_systems(
                 FixedUpdate,
                 (

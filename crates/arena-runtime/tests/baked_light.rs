@@ -3,7 +3,7 @@ use arena_runtime::{
     baked_light::BakedLight,
     content::{TextureBytes, TextureSource},
     lamps::Lamp,
-    render::{RenderSettings, TextureCache, prepare_model},
+    render::{Lighting, RenderSettings, TextureCache, prepare_model},
 };
 use bevy::{mesh::VertexAttributeValues, prelude::*};
 use std::collections::BTreeMap;
@@ -94,11 +94,39 @@ fn spawn(model: &Model, settings: &RenderSettings) -> (Mesh, Option<BakedLight>)
     let mut world = World::new();
     prepared.spawn(&mut world.commands(), "arena", Transform::default());
     world.flush();
-    let (mesh, light) = world
-        .query::<(&Mesh3d, Option<&BakedLight>)>()
+    let (mesh, lighting) = world
+        .query::<(&Mesh3d, &Lighting)>()
         .single(&world)
         .unwrap();
-    (meshes.get(mesh).unwrap().clone(), light.cloned())
+    (meshes.get(mesh).unwrap().clone(), lighting.baked().cloned())
+}
+
+#[test]
+fn lighting_does_not_split_the_mesh_archetype_during_scene_setup() {
+    // Rapier registers colliders in Bevy query order. Creating an extra
+    // archetype for baked light can reorder the next floor and wheel contacts.
+    let mut world = World::new();
+    let mut meshes = Assets::default();
+    let mut materials = Assets::default();
+    let mut images = Assets::default();
+    let mut cache = TextureCache::default();
+    let mut spawn_part = |map| {
+        let model = prepare_model(
+            &triangle(map, None),
+            &White,
+            &RenderSettings::arena(),
+            &mut cache,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        )
+        .unwrap();
+        let (_, parts) =
+            model.spawn_tracked(&mut world.commands(), "arena", Transform::default(), 0);
+        world.flush();
+        world.entity(parts[0].1).archetype().id()
+    };
+    assert_eq!(spawn_part(None), spawn_part(Some("light.bmp")));
 }
 
 #[test]

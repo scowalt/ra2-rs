@@ -1,0 +1,178 @@
+//! Wall contacts after CCD has shortened one body's travel. The last CCD
+//! substep updates the broad phase but leaves the old contact points in place.
+use super::*;
+use bevy_rapier3d::rapier::{dynamics::IntegrationParameters, geometry::Collider};
+
+#[derive(Default)]
+pub(super) struct Impact {
+    pub blocked: BTreeSet<Entity>,
+    pub overrun: bool,
+    pub impulses: BTreeMap<Entity, ExternalImpulse>,
+}
+
+struct Point {
+    at: Vec3,
+    normal: Vec3,
+}
+
+impl Impact {
+    #[allow(clippy::too_many_arguments)]
+    pub fn check(
+        &mut self,
+        sim: &RapierContextSimulation,
+        entity: Entity,
+        body: &Collider,
+        wall: &Collider,
+        velocity: Velocity,
+        mass: &ReadWorldMassProperties,
+        friction: f32,
+        refreshed: bool,
+    ) {
+        let solver = &sim.integration_parameters;
+        let slop = solver.allowed_linear_error();
+        if velocity.linear.xz().length() * crate::STEP as f32 <= slop {
+            return;
+        }
+        let mut manifolds = Vec::new();
+        let _ = sim.query_dispatcher().contact_manifolds(
+            &body.position().inv_mul(wall.position()),
+            body.shape(),
+            wall.shape(),
+            spawn::CONTACT_RANGE,
+            &mut manifolds,
+            &mut None,
+        );
+        let mut near = Vec::new();
+        let mut extra = Vec::new();
+        let prediction = solver.prediction_distance();
+        for manifold in manifolds {
+            let pose = manifold
+                .subshape_pos1()
+                .map_or(*body.position(), |p| *body.position() * p);
+            let normal = -(pose.rotation * manifold.local_n1);
+            if normal.y.abs() > 0.4 || !normal.is_normalized() {
+                continue;
+            }
+            for contact in &manifold.points {
+                let at = pose * contact.local_p1;
+                let approach = -velocity
+                    .linear_velocity_at_point(at, mass.center_of_mass)
+                    .dot(normal);
+                if approach <= 0.
+                    || contact.dist > spawn::CONTACT_RANGE
+                    || contact.dist > approach * crate::STEP as f32 + slop
+                {
+                    continue;
+                }
+                self.overrun |= contact.dist < -slop;
+                if contact.dist < prediction {
+                    near.push(Point { at, normal });
+                } else if refreshed {
+                    extra.push(Point { at, normal });
+                }
+            }
+        }
+        if near.is_empty() {
+            return;
+        }
+        self.blocked.insert(entity);
+        if extra.is_empty() {
+            return;
+        }
+        // Predict the front edge's response without applying it twice. A
+        // recessed point cannot lead the hit once both it and the body stop.
+        let first = resolve(&near, velocity, mass, friction, solver);
+        let after = Velocity {
+            linear: velocity.linear + mass.effective_inv_mass * first.impulse,
+            angular: velocity.angular + mass.effective_world_inv_inertia * first.torque_impulse,
+        };
+        extra.retain(|p| {
+            let closing = |v: Vec3| -v.dot(p.normal) * crate::STEP as f32 > slop;
+            closing(after.linear)
+                || closing(after.linear_velocity_at_point(p.at, mass.center_of_mass))
+        });
+        if !extra.is_empty() {
+            *self.impulses.entry(entity).or_default() +=
+                resolve(&extra, velocity, mass, friction, solver);
+        }
+    }
+}
+
+// 559720 resolves the approach points on each body before solving hinges.
+// Leave the points inside Rapier's prediction distance to its contact solver.
+fn resolve(
+    points: &[Point],
+    mut velocity: Velocity,
+    mass: &ReadWorldMassProperties,
+    friction: f32,
+    solver: &IntegrationParameters,
+) -> ExternalImpulse {
+    let mut sum = ExternalImpulse::default();
+    let inv = mass.effective_world_inv_inertia;
+    let linear = mass.effective_inv_mass.x;
+    for _ in 0..solver.num_solver_iterations + spawn::EXTRA_SOLVER_ITERATIONS {
+        let mut changed = false;
+        for &Point { at, normal } in points {
+            let r = at - mass.center_of_mass;
+            let v = velocity.linear_velocity_at_point(at, mass.center_of_mass);
+            let vn = v.dot(normal);
+            if vn >= -0.001 {
+                continue;
+            }
+            // 540820 interpolates between stopping normal motion and stopping
+            // the whole point, up to the two materials' friction cone.
+            let response = |j: Vec3| linear * j + (inv * r.cross(j)).cross(r);
+            let base = normal * (-vn / normal.dot(response(normal)));
+            let k = Mat3::from_cols(response(Vec3::X), response(Vec3::Y), response(Vec3::Z));
+            let stop = k.inverse() * -v;
+            let slide = stop - base;
+            let cost = stop.reject_from_normalized(normal).length() - friction * slide.dot(normal);
+            let limit = friction * base.length();
+            let impulse = base + slide * if cost > limit { limit / cost } else { 1. };
+            let torque = r.cross(impulse);
+            velocity.linear += linear * impulse;
+            velocity.angular += inv * torque;
+            sum.impulse += impulse;
+            sum.torque_impulse += torque;
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_low_wall_contact_stops_the_point_not_the_whole_chassis() {
+        let mass = ReadWorldMassProperties {
+            center_of_mass: Vec3::Y,
+            effective_inv_mass: Vec3::splat(0.005),
+            effective_world_inv_inertia: Mat3::from_diagonal(Vec3::splat(0.02)),
+        };
+        let velocity = Velocity::linear(Vec3::NEG_Z * 20.);
+        let point = Point {
+            at: Vec3::NEG_Z,
+            normal: Vec3::Z,
+        };
+        let impulse = resolve(
+            &[point],
+            velocity,
+            &mass,
+            0.,
+            &IntegrationParameters::default(),
+        );
+        let after = Velocity {
+            linear: velocity.linear + mass.effective_inv_mass * impulse.impulse,
+            angular: mass.effective_world_inv_inertia * impulse.torque_impulse,
+        };
+        let contact = after.linear_velocity_at_point(Vec3::NEG_Z, mass.center_of_mass);
+        assert!(contact.z.abs() < 0.001);
+        assert!(after.linear.z < 0. && after.angular.x < 0.);
+        assert_eq!(impulse.impulse.y, 0.);
+    }
+}

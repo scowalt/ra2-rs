@@ -337,6 +337,62 @@ fn motor_push(force: f32, drive: f32, supply: f32, effectiveness: f32) -> f32 {
     2. * (force * percent * 0.7).trunc()
 }
 
+/// The original stops each body before solving hinges (52ac1d, 523c51).
+/// A tool can hit before its anchors separate. CCD can also shorten just
+/// one body's travel, leaving a gap without changing either velocity.
+pub(super) fn recover_joint(
+    joint: &mut GenericJoint,
+    parent: &Transform,
+    child: &Transform,
+    velocity: Vec3,
+    solver: &bevy_rapier3d::rapier::dynamics::IntegrationParameters,
+    impact: JointImpact,
+    recovering: bool,
+) -> bool {
+    let basis = parent.rotation * joint.local_basis1();
+    let mut offset = basis.inverse()
+        * (parent.transform_point(joint.local_anchor1())
+            - child.transform_point(joint.local_anchor2()));
+    // A piston stroke or suspension travel is not a hinge error.
+    for (distance, axis) in offset.as_mut().iter_mut().zip([
+        JointAxesMask::LIN_X,
+        JointAxesMask::LIN_Y,
+        JointAxesMask::LIN_Z,
+    ]) {
+        if !joint.locked_axes().contains(axis) {
+            *distance = 0.;
+        }
+    }
+    let gap = basis * offset;
+    let slop = solver.allowed_linear_error();
+    let travel = velocity.with_y(0.) * crate::STEP as f32;
+    let direction = travel.normalize_or_zero();
+    let lag = gap.dot(direction);
+    let compressed = (impact.child && lag > slop) || (impact.parent && lag < -slop);
+    let clamped =
+        compressed && lag.abs() < travel.length() + slop && (gap - direction * lag).length() < slop;
+    let recovering =
+        impact.tool_strike || clamped || (recovering && gap.length_squared() > slop * slop);
+    let mut softness = spawn::JOINT_SOFTNESS;
+    if recovering {
+        // Invert Rapier's erp_inv_dt for the original rate of one gap
+        // per 60 Hz pass (535a50), rather than once per solver iteration.
+        let steps = solver.num_solver_iterations + spawn::EXTRA_SOLVER_ITERATIONS;
+        let rate = tyres::PASS_HZ as f32;
+        let dt = crate::STEP as f32 / steps as f32;
+        softness.natural_frequency = rate / (1. - rate * dt) / std::f32::consts::PI;
+    }
+    joint.set_softness(softness);
+    recovering
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct JointImpact {
+    pub child: bool,
+    pub parent: bool,
+    pub tool_strike: bool,
+}
+
 /// Feedback uses the same local frames as the solver, so a nonidentity rest
 /// orientation measures zero. Comparing raw body quaternions loses that offset.
 pub(crate) fn joint_position(
@@ -376,6 +432,80 @@ mod tests {
         assert_eq!(motor_push(14., 1., 1., motor.effectiveness()), 1940.);
         motor.current = 80.;
         assert_eq!(motor_push(14., -0.536, 0.81, motor.effectiveness()), -744.);
+    }
+
+    #[test]
+    fn a_clamped_tool_recovers_without_treating_piston_travel_as_a_gap() {
+        let solver = bevy_rapier3d::rapier::dynamics::IntegrationParameters::default();
+        let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_PRISMATIC_AXES)
+            .softness(spawn::JOINT_SOFTNESS)
+            .build();
+        let parent = Transform::IDENTITY;
+        let child = Transform::from_xyz(0.15, 0., -0.08);
+        let blocked = JointImpact {
+            child: true,
+            ..default()
+        };
+        assert!(!recover_joint(
+            &mut joint,
+            &parent,
+            &child,
+            Vec3::X * 20.,
+            &solver,
+            blocked,
+            false
+        ));
+        let rigid = spawn::JOINT_SOFTNESS.natural_frequency;
+        assert_eq!(joint.raw.softness.natural_frequency, rigid);
+        assert!(recover_joint(
+            &mut joint,
+            &parent,
+            &child,
+            Vec3::Z * 20.,
+            &solver,
+            blocked,
+            false
+        ));
+        let steps = solver.num_solver_iterations + spawn::EXTRA_SOLVER_ITERATIONS;
+        let rate = joint
+            .raw
+            .softness
+            .erp_inv_dt(crate::STEP as f32 / steps as f32);
+        assert!((rate - 60.).abs() < 0.0001);
+        let aligned = Transform::from_xyz(0.15, 0., 0.);
+        assert!(!recover_joint(
+            &mut joint,
+            &parent,
+            &aligned,
+            Vec3::ZERO,
+            &solver,
+            JointImpact::default(),
+            true
+        ));
+        assert_eq!(joint.raw.softness.natural_frequency, rigid);
+    }
+
+    #[test]
+    fn a_tool_hit_can_precede_anchor_separation() {
+        let solver = bevy_rapier3d::rapier::dynamics::IntegrationParameters::default();
+        let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+            .softness(spawn::JOINT_SOFTNESS)
+            .build();
+        let hit = JointImpact {
+            child: true,
+            tool_strike: true,
+            ..default()
+        };
+        assert!(recover_joint(
+            &mut joint,
+            &Transform::IDENTITY,
+            &Transform::IDENTITY,
+            Vec3::Z * 24.,
+            &solver,
+            hit,
+            false,
+        ));
+        assert!(joint.softness().natural_frequency < spawn::JOINT_SOFTNESS.natural_frequency);
     }
 
     #[test]

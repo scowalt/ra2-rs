@@ -42,7 +42,7 @@ pub(crate) fn garage_with(robot: RobotDefinition) -> App {
             dt: crate::STEP as f32,
             substeps: 1,
         })
-        .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule());
+        .add_plugins(crate::gameplay::physics::plugin(FixedUpdate));
     app.insert_resource(editor)
         .insert_resource(Navigation {
             page: Page::Workshop,
@@ -1736,6 +1736,15 @@ fn a_fast_pivot_does_not_throw_the_robot_onto_its_side() {
 }
 
 #[test]
+#[ignore = "requires community Magma and its parts in RA2_GAME_DIR"]
+fn a_tank_pivot_survives_brief_wheel_lift() {
+    let peak = check_stick_turns("Robot Designs/Magma.bot", 240, |_, turn| {
+        assert!(turn > 720., "Magma turned {turn:.2} degrees");
+    });
+    assert!(peak < 80., "Magma tilted {peak:.2} degrees");
+}
+
+#[test]
 #[ignore = "requires community 101 and its locking track motors in RA2_GAME_DIR"]
 fn locked_tracks_start_flat_and_drive_a_pivot_without_rolling_over() {
     let peak = check_stick_turns("Robot Designs/101 - Rob.bot", 240, |tilt, turn| {
@@ -3335,6 +3344,95 @@ impl<'a> StraightDrive<'a> {
     }
 }
 
+#[test]
+#[ignore = "requires stock Razor, Mud Runner, Backyard Ripper, Devil and Forkie"]
+fn stock_drivers_recover_after_a_full_speed_garage_impact() {
+    check_wall_recovery(&[
+        ("AI/Team10/Bot1.bot", 15.),
+        ("AI/Team2/Bot1.bot", 18.),
+        ("AI/Team14/Bot2.bot", 10.),
+        ("AI/Team4/Bot1.bot", 19.),
+        ("Teams/Team0/Bot3.bot", 16.),
+    ]);
+}
+
+#[test]
+#[ignore = "requires the community S3 and Tanto designs"]
+fn a_tool_or_hull_strike_does_not_flip_the_drive_axle_over_the_wall() {
+    check_wall_recovery(&[
+        ("Robot Designs/S3.bot", 23.),
+        ("Robot Designs/Tanto.bot", 22.),
+    ]);
+}
+
+#[test]
+#[ignore = "requires the community Block of Wood and The Termite designs"]
+fn a_recessed_contact_does_not_launch_a_robot_stopped_by_its_front_edge() {
+    check_wall_recovery(&[
+        ("Robot Designs/Block of Wood.bot", 15.),
+        ("Robot Designs/The Termite.bot", 19.),
+    ]);
+}
+
+#[test]
+#[ignore = "requires the community Spawn Again, Jagged Knife and Flow designs"]
+fn garage_lighting_does_not_flip_robots_at_the_wall() {
+    // These robots can still be rocking after a second of coasting. Check
+    // the whole impact, not just which side they finish on.
+    for (path, speed) in [
+        ("Robot Designs/Spawn Again.bot", 16.5),
+        ("Robot Designs/Jagged Knife.bot", 24.8),
+        ("Robot Designs/Flow.bot", 16.7),
+    ] {
+        check_wall_impact(path, speed);
+    }
+}
+
+fn check_wall_recovery(cases: &[(&str, f32)]) {
+    for &(path, speed) in cases {
+        let end = check_wall_impact(path, speed);
+        assert!(end < 5., "{path} did not recover: {end:.1}°");
+    }
+}
+
+fn check_wall_impact(path: &str, speed: f32) -> f32 {
+    let (mut app, robot) = native_garage(path);
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(&app, &robot);
+    let mut impact = None;
+    let mut peak = 0_f32;
+    for tick in 0..360 {
+        let approach = app
+            .world()
+            .get::<Velocity>(drive.body)
+            .unwrap()
+            .linear
+            .xz()
+            .dot(drive.want);
+        if tick < 240 {
+            drive.step(&mut app);
+        } else {
+            press_native_keys(&mut app, &robot, &[]);
+            app.update();
+        }
+        if impact.is_none() && hitting_garage_wall(&app) {
+            impact = Some(approach);
+        }
+        peak = peak.max(drive.tilt(&app));
+    }
+    let end = drive.tilt(&app);
+    let name = &robot.name;
+    let hit = impact.unwrap_or_else(|| panic!("{name} missed the wall"));
+    println!("{name}: hit at {hit:.2} m/s, peaked at {peak:.1}°, ended at {end:.1}°");
+    assert!(hit >= speed, "{name} slowed to {hit:.2} m/s before contact");
+    assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+    assert!(peak < 80., "{name} tipped {peak:.1}°");
+    end
+}
+
 fn community_crusher() -> String {
     std::env::var("RA2_COMMUNITY_BOT").unwrap_or_else(|_| "Robot Designs/Razer.bot".into())
 }
@@ -3640,6 +3738,26 @@ fn the_stick_leads_with_the_front_that_the_workshop_arrow_shows() {
     );
     assert_eq!(map.levels(1., 0.), [(17, 1.)], "W is its own Forward key");
 
+    let mut steer = arena_input::Steer::default();
+    for pitch in [0_f32, 89., 91., 120.] {
+        let rotation = Quat::from_rotation_x(pitch.to_radians()) * pose.rotation;
+        let nose = map.nose(rotation).xz();
+        assert_eq!(
+            map.drive_levels(nose.to_array(), [0., -1.], &mut steer),
+            [(17, 1.)],
+            "pitching to {pitch}° did not turn the axle around"
+        );
+    }
+    let rolled = map.nose(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * pose.rotation);
+    assert_eq!(
+        map.drive_levels(rolled.xz().to_array(), [0., -1.], &mut steer),
+        [(17, 1.)]
+    );
+    let back = map.nose(Quat::from_rotation_y(std::f32::consts::PI) * pose.rotation);
+    assert_eq!(
+        map.drive_levels(back.xz().to_array(), [0., -1.], &mut steer),
+        map.levels(-1., 0.)
+    );
     assert_eq!(garage.instance.front, robot.front(), "the camera agrees");
 
     // An arrow across the wheels names a side that this robot cannot drive towards.
