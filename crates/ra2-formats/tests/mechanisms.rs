@@ -144,7 +144,16 @@ fn all_original_robots_build_articulated_rigs() {
                     socket(&frozen.models[parent].model, c.parent_mount)
                         * arena_core::Mat4::from_rotation_x(std::f32::consts::PI)
                 };
-            let expected = c.mounting.on_socket(parent_socket);
+            let mut mount = c.mounting;
+            if parent != 0 && mount.offset != 0.0 {
+                // Posing moves the socket, but the gap between anchors stays in robot space.
+                let from =
+                    a.parts[parent].transform * socket(&models[parent].model, c.parent_mount);
+                let to = a.parts[i].transform * socket(&models[i].model, c.own_mount);
+                mount.position = (to.w_axis - from.w_axis).truncate();
+                mount.offset = 0.0;
+            }
+            let expected = mount.on_socket(parent_socket);
             let actual =
                 frozen.assembly.parts[i].transform * socket(&frozen.models[i].model, c.own_mount);
             assert!(
