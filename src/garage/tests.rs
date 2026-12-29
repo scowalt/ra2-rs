@@ -3571,6 +3571,42 @@ fn probophobia_recovers_with_or_without_releasing_down_after_impact() {
 }
 
 #[test]
+#[ignore = "requires community SnowJob and its parts in RA2_GAME_DIR"]
+fn snowjob_stops_on_its_blade_instead_of_rolling_onto_its_roof() {
+    let (mut app, robot) = native_garage("AI/Team7/Bot2.bot");
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(&app, &robot);
+    let start = app.world().get::<Transform>(drive.body).unwrap().rotation;
+    let nose = start.inverse() * Vec3::new(drive.want.x, 0., drive.want.y);
+    let mut impact = None;
+    for _ in 0..240 {
+        let approach = drive.approach(&app);
+        drive.step(&mut app);
+        if impact.is_none() && hitting_garage_wall(&app) {
+            impact = Some(approach);
+        }
+    }
+    press_native_keys(&mut app, &robot, &[]);
+    for _ in 0..120 {
+        app.update();
+    }
+    let speed = impact.expect("SnowJob missed the door");
+    let tilt = drive.tilt(&app);
+    println!("SnowJob hit at {speed:.2} m/s and settled at {tilt:.1}°");
+    assert!(speed >= 31.);
+    assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+    let pose = app.world().get::<Transform>(drive.body).unwrap();
+    let blade = pose.rotation * nose;
+    assert!(
+        -blade.y > blade.xz().length(),
+        "SnowJob ended at {tilt:.1}°"
+    );
+}
+
+#[test]
 #[ignore = "requires stock Lil' Dog"]
 fn lil_dog_stays_upright_at_the_garage_wall() {
     check_wall_impact("AI/Team11/Bot0.bot", 26., 240);
