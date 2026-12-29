@@ -7,10 +7,13 @@ use arena_core::Material;
 use bevy::{
     asset::embedded_asset,
     camera::visibility::RenderLayers,
-    mesh::MeshVertexAttribute,
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef},
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType, VertexFormat},
+    render::render_resource::{
+        AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+        VertexFormat,
+    },
     shader::{ShaderRef, load_shader_library},
 };
 
@@ -52,7 +55,7 @@ pub fn shade(lamps: &[Lamp], point: Vec3, normal: Vec3, color: Vec3, ambient: Ve
         .map(|lamp| {
             let to_lamp = lamp.position - point;
             let distance = to_lamp.length();
-            let facing = normal.dot(to_lamp.normalize_or_zero()).max(0.);
+            let facing = normal.dot(to_lamp.normalize_or_zero()).clamp(0., 1.);
             lamp.light * facing / lamp.fade.dot(Vec3::new(1., distance, distance * distance))
         })
         .sum::<Vec3>();
@@ -119,6 +122,31 @@ struct LampUniform {
 impl MaterialExtension for LampLight {
     fn fragment_shader() -> ShaderRef {
         "embedded://arena_runtime/lamps.wesl".into()
+    }
+
+    fn specialize(
+        pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Use the lamp vertex stage only for meshes with normal lengths, never for shadow passes.
+        if layout.0.contains(CORNER_LIGHT)
+            && descriptor.vertex.shader == pipeline.mesh_pipeline.shader
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            let vertex = &mut descriptor.vertex;
+            vertex.buffers[0] = layout.0.get_layout(&[
+                Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+                Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
+                Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
+                CORNER_LIGHT.at_shader_location(8),
+            ])?;
+            vertex.shader = fragment.shader.clone();
+            vertex.shader_defs.push("CORNER_LIGHT".into());
+            fragment.shader_defs.push("CORNER_LIGHT".into());
+        }
+        Ok(())
     }
 }
 

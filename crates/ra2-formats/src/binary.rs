@@ -389,7 +389,7 @@ impl Reader<'_> {
             // The original lights a mesh by these as they are stored, even where a fan's exporter
             // left them with Y and Z swapped. King B's top is lit as if it faced sideways.
             let corners = [self.vector()?, self.vector()?, self.vector()?];
-            let normals = corners.map(|n| reflect(n).normalize_or_zero());
+            let normals = corners.map(reflect);
             let uv = uv_faces
                 .get(i)
                 .map_or([[0.0; 2]; 3], |f| f.map(|j| uv_vertices[j].to_array()));
