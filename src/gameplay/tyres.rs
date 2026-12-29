@@ -643,20 +643,21 @@ pub(crate) fn contacts(
             push.impulse -= velocity.linear.with_y(0.).clamp_length_max(drift)
                 / connected.effective_inv_mass.x.max(0.00001);
         }
-        // Rapier transfers the motor's reaction to the chassis as the wheel
-        // switches from rolling speed to free spin. Keep pitch and roll drag
-        // through that handoff, but never give a lifted wheel floor friction.
-        let motor_reaction = lifted
-            && records.iter().any(|&(entity, _)| {
-                joints.get(entity).is_ok_and(|(_, joint, _)| {
-                    joint
-                        .data
-                        .as_ref()
-                        .motor(JointAxis::AngX)
-                        .is_some_and(|m| m.max_force > 0.)
-                })
-            });
-        if !wheels.is_empty() || motor_reaction {
+        // Releasing the key cuts motor torque, not the climb caused by
+        // the wall. Keep pitch and roll drag through either part of the lift
+        // without restoring floor friction.
+        let wall_reaction = lifted
+            && (velocity.linear.y > 0.
+                || records.iter().any(|&(entity, _)| {
+                    joints.get(entity).is_ok_and(|(_, joint, _)| {
+                        joint
+                            .data
+                            .as_ref()
+                            .motor(JointAxis::AngX)
+                            .is_some_and(|m| m.max_force > 0.)
+                    })
+                }));
+        if !wheels.is_empty() || wall_reaction {
             let damping = crate::STEP as f32 / connected.effective_inv_mass.x.max(0.00001);
             for axis in [Vec3::X, Vec3::Z] {
                 let inv = axis.dot(connected.effective_world_inv_inertia * axis);
