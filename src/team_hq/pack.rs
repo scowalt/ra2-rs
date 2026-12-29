@@ -238,6 +238,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pack_can_add_an_alias_but_not_replace_an_archived_wheel() {
+        let (_dir, game) = game();
+        // One stored DEFLATE block followed by an uncompressed CFL3 directory.
+        let archive = b"CFL3\x35\0\0\0\x22\0\0\0\x25\0\0\0\x1a\0\0\0\
+                        \x78\x01\x01\x1a\0\xe5\xffdir=wheel\nmodel=wheel.gmf\n\
+                        \0\0\0\0\x22\0\0\0\x1a\0\0\0\x0c\0\0\0\x01\0\0\0\x14\0Components\\Wheel.txt";
+        fs::write(game.join("Components.cfz"), archive).unwrap();
+        fs::create_dir(game.join("Components/wheel")).unwrap();
+        fs::write(
+            game.join("Components/wheel/wheel.gmf"),
+            "GMA\n*GABRIEL_ASCIIEXPORT 3\n*GMID_HAVOK_RBCOLLECTION\n{\n\
+             *GMID_HAVOK_RIGIDBODY_LIST\n{\n*GMID_HAVOK_RIGIDBODY\n{\n*MASS 17\n}\n}\n}\n",
+        )
+        .unwrap();
+        let pack = tempfile_dir::Dir::new("pack-wheel");
+        fs::write(pack.0.join("robot.bot"), sample_bot()).unwrap();
+        fs::create_dir(pack.0.join("components")).unwrap();
+        let loose = "dir=wheel\nmodel=wheel.gmf\nmass=12.5\n";
+        fs::write(pack.0.join("components/wheel.txt"), loose).unwrap();
+        fs::write(pack.0.join("components/custom.txt"), loose).unwrap();
+
+        let first = install(&pack.0, &game).unwrap();
+        let again = install(&pack.0, &game).unwrap();
+        assert_eq!(again.robots, first.robots);
+        assert_eq!(again.parts, 0);
+        let catalog =
+            crate::editor::catalog::Catalog::load(&game, &mut Default::default()).unwrap();
+        let wheel = &catalog.components["components/wheel.txt"];
+        let alias = &catalog.components["components/custom.txt"];
+        assert_eq!(wheel.reference, r"Components\Wheel.txt");
+        assert_eq!(alias.model.bodies[0].mass, 12.5);
+        assert_eq!(wheel.model.bodies[0].mass, 17.0);
+    }
+
+    #[test]
     fn a_single_bot_file_installs_and_a_different_robot_with_the_same_name_is_kept_apart() {
         let (_dir, game) = game();
         let pack = tempfile_dir::Dir::new("pack-file");
