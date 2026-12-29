@@ -29,7 +29,28 @@ fn tm(name: &str) -> Vec<u8> {
     }
     chunk(17, 2, out)
 }
+fn texture(file: &str, kind: u32, channel: u32) -> Vec<u8> {
+    let mut out = vec![];
+    for s in ["map", "Bitmap", file] {
+        string(&mut out, s);
+    }
+    float(&mut out, 1.0);
+    int(&mut out, kind);
+    int(&mut out, 4);
+    for f in [0.0, 0.0, 2.0, 3.0, 0.5, 0.0, 0.0, 0.0, 0.0] {
+        float(&mut out, f);
+    }
+    int(&mut out, 1);
+    float(&mut out, 0.0);
+    for n in [0, 0, 0, channel, 0] {
+        int(&mut out, n);
+    }
+    chunk(15, 4, out)
+}
 fn fixture() -> Vec<u8> {
+    fixture_with_textures(&[texture("fixture.bmp", 1, 1)])
+}
+fn fixture_with_textures(maps: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"GMI".to_vec();
     for n in [3, 1, 0, 15] {
         int(&mut out, n);
@@ -41,24 +62,9 @@ fn fixture() -> Vec<u8> {
     }
     out.extend(chunk(1, 2, scene));
 
-    let mut texture = vec![];
-    for s in ["diffuse", "Bitmap", "fixture.bmp"] {
-        string(&mut texture, s);
-    }
-    float(&mut texture, 1.0);
-    int(&mut texture, 1);
-    int(&mut texture, 4);
-    for f in [0.0, 0.0, 2.0, 3.0, 0.5, 0.0, 0.0, 0.0, 0.0] {
-        float(&mut texture, f);
-    }
-    int(&mut texture, 1);
-    float(&mut texture, 0.0);
-    for n in [0, 0, 0, 1, 0] {
-        int(&mut texture, n);
-    }
     let mut textures = vec![];
-    int(&mut textures, 1);
-    textures.extend(chunk(15, 4, texture));
+    int(&mut textures, maps.len() as u32);
+    textures.extend(maps.concat());
     let mut material = vec![];
     int(&mut material, 0);
     string(&mut material, "test");
@@ -74,7 +80,7 @@ fn fixture() -> Vec<u8> {
     float(&mut material, 0.0);
     int(&mut material, 0);
     int(&mut material, 1);
-    int(&mut material, 1);
+    int(&mut material, maps.len() as u32);
     material.extend(chunk(14, 2, textures));
     int(&mut material, 0);
     let mut materials = vec![];
@@ -181,6 +187,26 @@ fn binary_geometry_transforms_uv_materials_physics_and_attachments() {
             .iter()
             .any(|w| w.contains("consumed"))
     );
+}
+
+#[test]
+fn a_self_illumination_map_is_kept_beside_the_diffuse_and_opacity_maps() {
+    // The kinds, order, files and channels of "glass" in the original
+    // Arenas/box/boxarena.gmf. Its ASCII twin names kind 5 MAP_SELFILLUM.
+    let bytes = fixture_with_textures(&[
+        texture("glassgrid_darker.tga", 1, 1),
+        texture("box_glassLM.bmp", 5, 2),
+        texture("glassgrid_darker.tga", 6, 1),
+    ]);
+    let model = GmfDecoder.decode(&bytes).unwrap().model;
+    let glass = &model.materials[&0];
+    assert_eq!(glass.texture.as_ref().unwrap().file, "glassgrid_darker.tga");
+    assert_eq!(
+        glass.opacity_texture.as_ref().unwrap().file,
+        "glassgrid_darker.tga"
+    );
+    let light = glass.self_illumination_texture.as_ref().unwrap();
+    assert_eq!((light.file.as_str(), light.channel), ("box_glassLM.bmp", 2));
 }
 
 #[test]

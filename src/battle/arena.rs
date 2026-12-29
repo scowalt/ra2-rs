@@ -9,7 +9,7 @@ use crate::{
 use arena_core::{Body, JointKind, Model};
 use arena_runtime::{
     content::FileTextures,
-    render::{self, RenderSettings, TextureCache},
+    render::{self, Glass, Pane, RenderSettings, TextureCache},
 };
 use std::collections::{BTreeMap, BTreeSet};
 /// Hammers, spikes and other jointed parts. They rest inside the fixed scenery, and the
@@ -406,7 +406,14 @@ fn spawn_inner(
         .collect::<BTreeSet<_>>();
     display.objects.retain(|o| !moving_names.contains(&o.name));
     let settings = RenderSettings {
-        glass: false,
+        glass: Glass::Arena(match descriptor.key.as_str() {
+            "box" => &[
+                ("glassgrid_darker.tga", Pane::Inside),
+                ("glassgrid_outside.tga", Pane::Outside),
+            ],
+            "bridge" => &[("bridge_glass.tga", Pane::Single)],
+            _ => &[],
+        }),
         ..Default::default()
     };
     let visual = render::prepare_model(
@@ -1358,6 +1365,43 @@ mod tests {
                     .unwrap()
                     .unwrap_or_else(|e| panic!("{} hazards={enabled}: {e}", descriptor.name));
                 assert_eq!(loaded.starts.len(), 4);
+                if matches!(descriptor.key.as_str(), "box" | "bridge") {
+                    let world = app.world_mut();
+                    let mut panes = world.query::<(
+                        &Name,
+                        &Mesh3d,
+                        &MeshMaterial3d<StandardMaterial>,
+                        Has<bevy::light::NotShadowCaster>,
+                        Option<&bevy::pbr::Lightmap>,
+                    )>();
+                    let mut count = 0;
+                    for (name, mesh, handle, clear, map) in panes.iter(world) {
+                        let material = world
+                            .resource::<Assets<StandardMaterial>>()
+                            .get(&handle.0)
+                            .unwrap();
+                        if !name.starts_with("glass") {
+                            assert!(!clear, "{name}");
+                            continue;
+                        }
+                        count += 1;
+                        assert_eq!(material.alpha_mode, AlphaMode::Blend, "{name}");
+                        assert!(clear, "{name} casts a solid shadow");
+                        if descriptor.key == "box" {
+                            let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+                            assert!(map.is_some() && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1));
+                            if name.starts_with("glass walls outside") {
+                                assert!(material.depth_bias > 100., "front wall must cover sparks");
+                            } else {
+                                assert!(material.depth_bias < 0., "rear wall must draw first");
+                            }
+                        } else {
+                            assert!(map.is_none());
+                            assert_eq!(material.depth_bias, 0.);
+                        }
+                    }
+                    assert_eq!(count, 2, "{} panes", descriptor.key);
+                }
                 if let Some(facing) = facing_in_the_original(&descriptor.key) {
                     for (start, facing) in loaded.starts.iter().zip(facing) {
                         assert!(
