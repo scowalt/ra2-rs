@@ -1,4 +1,3 @@
-//! The Workshop uses Bevy lighting. In a match the lamp shader adds the same reflection itself.
 use bevy::{
     asset::AsAssetId,
     pbr::{ExtendedMaterial, MaterialExtension},
@@ -39,12 +38,15 @@ impl Plugin for ReflectionPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "reflection.wesl");
         app.add_plugins(MaterialPlugin::<ReflectiveMaterial>::default())
-            .add_systems(PostUpdate, reflect.after(crate::lamps::light_meshes))
+            .add_systems(
+                PostUpdate,
+                reflect_standard_materials.after(crate::lamps::light_meshes),
+            )
             .add_systems(Last, update_paint);
     }
 }
 
-fn reflect(
+fn reflect_standard_materials(
     mut commands: Commands,
     surfaces: Query<
         (Entity, &ReflectionMap, &MeshMaterial3d<StandardMaterial>),
@@ -98,7 +100,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<StandardMaterial>()
             .init_resource::<Assets<ReflectiveMaterial>>()
-            .add_systems(PostUpdate, reflect)
+            .add_systems(PostUpdate, reflect_standard_materials)
             .add_systems(Last, update_paint);
         let world = app.world_mut();
         let mut paint = world.resource_mut::<Assets<StandardMaterial>>();

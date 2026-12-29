@@ -20,7 +20,6 @@ use bevy::{
 };
 use ra2_formats::{GmfDecoder, ModelDecoder};
 
-// A red panel, with the two map slots of lt_hdrum/drum1.gmf. Only the reflection varies.
 fn panel(shine: &str) -> Model {
     let text = format!(
         "GMA
@@ -120,6 +119,10 @@ struct Shot(Image);
 #[test]
 #[ignore = "requires a GPU"]
 fn reflection_tracks_the_camera_in_workshop_and_battle() {
+    const WORKSHOP: usize = 1;
+    const BATTLE: usize = 2;
+    const NO_DIFFUSE: usize = 3;
+    const PACKED: usize = 4;
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins
@@ -149,13 +152,13 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
              mut images: ResMut<Assets<Image>>| {
                 let mut cache = TextureCache::default();
                 for (layer, file) in [
-                    (1, "shine.bmp"),
-                    (2, "shine.bmp"),
-                    (3, "shine.bmp"),
-                    (4, "packed.bmp"),
+                    (WORKSHOP, "shine.bmp"),
+                    (BATTLE, "shine.bmp"),
+                    (NO_DIFFUSE, "shine.bmp"),
+                    (PACKED, "packed.bmp"),
                 ] {
                     let mut panel = panel(file);
-                    if layer == 3 {
+                    if layer == NO_DIFFUSE {
                         panel.materials.get_mut(&0).unwrap().texture = None;
                     }
                     prepare_model(
@@ -180,7 +183,7 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
         .unwrap();
     world.spawn((
         Lamps(vec![Lamp::new(Vec3::Z * 5., Vec3::ONE, 1., None)]),
-        RenderLayers::layer(2),
+        RenderLayers::layer(BATTLE),
     ));
     let target = world
         .resource_mut::<Assets<Image>>()
@@ -194,7 +197,7 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
         .spawn((
             Camera3d::default(),
             RenderTarget::Image(target.clone().into()),
-            RenderLayers::layer(1),
+            RenderLayers::layer(WORKSHOP),
             Tonemapping::None,
             bevy::core_pipeline::tonemapping::DebandDither::Disabled,
             Transform::from_xyz(0., 0., 4.),
@@ -207,10 +210,10 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
     // At normal.x = ±0.25 the wrapped map and the centered (no diffuse) map
     // give opposite halves of the bitmap, as on the drum in the original.
     for (layer, greens) in [
-        (1, [64., 192.]),
-        (2, [64., 192.]),
-        (3, [192., 64.]),
-        (4, [0., 0.]), // A packed map is not a standalone reflection.
+        (WORKSHOP, [64., 192.]),
+        (BATTLE, [64., 192.]),
+        (NO_DIFFUSE, [192., 64.]),
+        (PACKED, [0., 0.]),
     ] {
         for (x, green) in [-1., 1.].into_iter().zip(greens) {
             app.world_mut().entity_mut(camera).insert((
@@ -235,7 +238,7 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
                 (color.green * 255. - green).abs() < 3.,
                 "layer {layer} at {x}: {color:?}"
             );
-            if layer == 2 {
+            if layer == BATTLE {
                 assert!(
                     (color.red * 255. - 192.).abs() < 3.,
                     "lamp-lit paint: {color:?}"

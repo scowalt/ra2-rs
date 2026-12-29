@@ -20,7 +20,6 @@ use std::fs;
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 const MAGENTA: [u8; 4] = [255, 0, 255, 255];
 
-// As on Elysium, the earlier component has steel in its maps folder but never requests it.
 pub(crate) fn robot(label: &str) -> (RobotDefinition, Catalog) {
     let root = std::env::temp_dir().join(format!("ra2-{label}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

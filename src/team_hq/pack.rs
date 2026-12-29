@@ -240,11 +240,10 @@ pub(crate) mod tests {
     #[test]
     fn a_pack_can_add_an_alias_but_not_replace_an_archived_wheel() {
         let (_dir, game) = game();
-        // One stored DEFLATE block followed by an uncompressed CFL3 directory.
-        let archive = b"CFL3\x35\0\0\0\x22\0\0\0\x25\0\0\0\x1a\0\0\0\
+        const WHEEL_ARCHIVE: &[u8] = b"CFL3\x35\0\0\0\x22\0\0\0\x25\0\0\0\x1a\0\0\0\
                         \x78\x01\x01\x1a\0\xe5\xffdir=wheel\nmodel=wheel.gmf\n\
                         \0\0\0\0\x22\0\0\0\x1a\0\0\0\x0c\0\0\0\x01\0\0\0\x14\0Components\\Wheel.txt";
-        fs::write(game.join("Components.cfz"), archive).unwrap();
+        fs::write(game.join("Components.cfz"), WHEEL_ARCHIVE).unwrap();
         fs::create_dir(game.join("Components/wheel")).unwrap();
         fs::write(
             game.join("Components/wheel/wheel.gmf"),
