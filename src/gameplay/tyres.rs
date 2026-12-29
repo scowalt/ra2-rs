@@ -606,10 +606,9 @@ pub(crate) fn contacts(
                     && garage.damage.bodies[rig.joints[motor.0].child]
                         .wheels
                         .is_empty(),
-                // CCD can stop the chassis inside the contact recycle distance
-                // while the wheels run on. The hinge gap still needs recovery.
-                parent: impact.blocked.contains(&joint.parent)
-                    && (impact.overrun || !impact.impulses.contains_key(&joint.parent)),
+                // A second contact can change the parent's velocity, but it
+                // doesn't close the hinge gap left by CCD.
+                parent: impact.blocked.contains(&joint.parent),
             };
             if !collision.child
                 && !collision.parent

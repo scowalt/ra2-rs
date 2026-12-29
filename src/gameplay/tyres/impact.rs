@@ -6,7 +6,6 @@ use bevy_rapier3d::rapier::{dynamics::IntegrationParameters, geometry::Collider}
 #[derive(Default)]
 pub(super) struct Impact {
     pub blocked: BTreeSet<Entity>,
-    pub overrun: bool,
     pub impulses: BTreeMap<Entity, ExternalImpulse>,
 }
 
@@ -64,7 +63,6 @@ impl Impact {
                 {
                     continue;
                 }
-                self.overrun |= contact.dist < -slop;
                 if contact.dist < prediction {
                     near.push(Point { at, normal });
                 } else if refreshed {
