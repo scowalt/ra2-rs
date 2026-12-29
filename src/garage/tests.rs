@@ -3385,34 +3385,72 @@ fn garage_lighting_does_not_flip_robots_at_the_wall() {
         ("Robot Designs/Jagged Knife.bot", 24.8),
         ("Robot Designs/Flow.bot", 16.7),
     ] {
-        check_wall_impact(path, speed);
+        check_wall_impact(path, speed, 240);
     }
+}
+
+#[test]
+#[ignore = "requires the community Spawn Again design"]
+fn spawn_again_stays_upright_after_a_longer_wait() {
+    check_wall_impact("Robot Designs/Spawn Again.bot", 16.5, 360);
+}
+
+#[test]
+#[ignore = "requires the community Jagged Knife design"]
+fn jagged_knife_stays_upright_on_the_other_drive_pass() {
+    check_wall_impact("Robot Designs/Jagged Knife.bot", 24.8, 239);
+}
+
+#[test]
+#[ignore = "requires the community Flow design"]
+fn flow_stays_upright_when_the_driver_releases_up_before_impact() {
+    let (mut app, robot) = native_garage("Robot Designs/Flow.bot");
+    enable_player_input(&mut app);
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    let drive = StraightDrive::new(&app, &robot);
+    fn keys(app: &mut App) -> Mut<'_, ButtonInput<KeyCode>> {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>()
+    }
+    keys(&mut app).press(KeyCode::ArrowUp);
+    let mut peak = 0_f32;
+    let mut impact = None;
+    for tick in 0..195 + 240 {
+        if tick == 195 {
+            keys(&mut app).release(KeyCode::ArrowUp);
+        }
+        let approach = drive.approach(&app);
+        app.update();
+        keys(&mut app).clear();
+        if impact.is_none() && hitting_garage_wall(&app) {
+            assert!(tick >= 195, "Flow hit the wall before release");
+            impact = Some(approach);
+        }
+        peak = peak.max(drive.tilt(&app));
+    }
+    drive.check_impact(&app, impact, 16.7, peak);
 }
 
 fn check_wall_recovery(cases: &[(&str, f32)]) {
     for &(path, speed) in cases {
-        let end = check_wall_impact(path, speed);
+        let end = check_wall_impact(path, speed, 240);
         assert!(end < 5., "{path} did not recover: {end:.1}°");
     }
 }
 
-fn check_wall_impact(path: &str, speed: f32) -> f32 {
+fn check_wall_impact(path: &str, speed: f32, wait: usize) -> f32 {
     let (mut app, robot) = native_garage(path);
     app.update();
-    for _ in 0..240 {
+    for _ in 0..wait {
         app.update();
     }
     let mut drive = StraightDrive::new(&app, &robot);
     let mut impact = None;
     let mut peak = 0_f32;
     for tick in 0..360 {
-        let approach = app
-            .world()
-            .get::<Velocity>(drive.body)
-            .unwrap()
-            .linear
-            .xz()
-            .dot(drive.want);
+        let approach = drive.approach(&app);
         if tick < 240 {
             drive.step(&mut app);
         } else {
@@ -3424,14 +3462,25 @@ fn check_wall_impact(path: &str, speed: f32) -> f32 {
         }
         peak = peak.max(drive.tilt(&app));
     }
-    let end = drive.tilt(&app);
-    let name = &robot.name;
-    let hit = impact.unwrap_or_else(|| panic!("{name} missed the wall"));
-    println!("{name}: hit at {hit:.2} m/s, peaked at {peak:.1}°, ended at {end:.1}°");
-    assert!(hit >= speed, "{name} slowed to {hit:.2} m/s before contact");
-    assert!(app.world().resource::<Garage>().damage.health.received > 0.);
-    assert!(peak < 80., "{name} tipped {peak:.1}°");
-    end
+    drive.check_impact(&app, impact, speed, peak)
+}
+
+impl StraightDrive<'_> {
+    fn approach(&self, app: &App) -> f32 {
+        let velocity = app.world().get::<Velocity>(self.body).unwrap();
+        velocity.linear.xz().dot(self.want)
+    }
+
+    fn check_impact(&self, app: &App, impact: Option<f32>, speed: f32, peak: f32) -> f32 {
+        let end = self.tilt(app);
+        let name = &self.robot.name;
+        let hit = impact.unwrap_or_else(|| panic!("{name} missed the wall"));
+        println!("{name}: hit at {hit:.2} m/s, peaked at {peak:.1}°, ended at {end:.1}°");
+        assert!(hit >= speed, "{name} slowed to {hit:.2} m/s before contact");
+        assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+        assert!(peak < 80., "{name} tipped {peak:.1}°");
+        end
+    }
 }
 
 fn community_crusher() -> String {
