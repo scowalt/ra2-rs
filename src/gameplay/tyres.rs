@@ -304,6 +304,7 @@ pub(crate) fn contacts(
                     || last.distance(chassis.translation) > solver.contact_recycle_distance()
             });
         let mut impact = impact::Impact::default();
+        let mut hull_supported = false;
         // Edge support when the centre ray misses a narrow ramp. Multiple
         // triangles or supporting bodies still give just one push per wheel.
         let mut patches = BTreeMap::new();
@@ -321,6 +322,18 @@ pub(crate) fn contacts(
                     && let Ok((_, Some(speed), Some(mass))) = bodies.get(entity)
                     && mass.effective_inv_mass.x > 0.
                 {
+                    // A pivot can lift every tyre while the floor still carries the hull.
+                    // Keep pitch and roll drag, not drive or braking, on that contact.
+                    if entity == root {
+                        hull_supported |= pair.solver_manifolds().any(|m| {
+                            let up = if a == root {
+                                -m.normal().y
+                            } else {
+                                m.normal().y
+                            };
+                            up >= 0.4 && m.points().any(|c| c.impulse() > 0.)
+                        });
+                    }
                     impact.check(
                         sim,
                         entity,
@@ -657,7 +670,7 @@ pub(crate) fn contacts(
                             .is_some_and(|m| m.max_force > 0.)
                     })
                 }));
-        if !wheels.is_empty() || wall_reaction {
+        if !wheels.is_empty() || wall_reaction || hull_supported {
             let damping = crate::STEP as f32 / connected.effective_inv_mass.x.max(0.00001);
             for axis in [Vec3::X, Vec3::Z] {
                 let inv = axis.dot(connected.effective_world_inv_inertia * axis);
