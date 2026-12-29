@@ -3654,6 +3654,12 @@ fn plasma_box_stays_upright_at_the_garage_wall() {
     check_wall_impact("Robot Designs/PlasmaBox 2.bot", 20., 240);
 }
 
+#[test]
+#[ignore = "requires the community PlasmaBox 2 design"]
+fn plasma_box_recovers_after_a_short_wait() {
+    check_wall_impact("Robot Designs/PlasmaBox 2.bot", 19., 120);
+}
+
 fn check_key_release(path: &str, key: KeyCode, wait: usize, hold: usize, speed: f32) -> usize {
     let (mut app, robot) = native_garage(path);
     enable_player_input(&mut app);
