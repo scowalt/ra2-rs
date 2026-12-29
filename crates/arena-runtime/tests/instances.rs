@@ -17,11 +17,13 @@ fn plain_material() -> Material {
     Material {
         name: "test".into(),
         color: [1.0; 3],
+        ambient: [1.0; 3],
         alpha: 1.0,
         two_sided: false,
         texture: None,
         opacity_texture: None,
         self_illumination_texture: None,
+        highlight: None,
         submaterials: BTreeMap::new(),
     }
 }
@@ -136,6 +138,7 @@ fn object(material: usize, double_sided: bool) -> arena_core::Object {
         }],
         material,
         uv_channels: BTreeMap::new(),
+        colors: None,
     }
 }
 
@@ -215,7 +218,7 @@ fn perforated_material() -> Material {
 }
 
 #[test]
-fn only_the_named_pane_blends_and_uses_the_lightmaps_own_face_indices() {
+fn only_the_named_pane_blends_and_light_maps_use_their_own_face_indices() {
     let mut pane = perforated_material();
     pane.self_illumination_texture = Some(arena_core::Texture {
         file: "light.bmp".into(),
@@ -247,7 +250,10 @@ fn only_the_named_pane_blends_and_uses_the_lightmaps_own_face_indices() {
         let prepared = prepare_model(
             &model,
             &PerforatedTexture(&[40, 255]),
-            &RenderSettings { glass, ..default() },
+            &RenderSettings {
+                glass,
+                ..RenderSettings::arena()
+            },
             &mut TextureCache::default(),
             &mut meshes,
             &mut materials,
@@ -259,15 +265,12 @@ fn only_the_named_pane_blends_and_uses_the_lightmaps_own_face_indices() {
             .get(prepared.material_handles().next().unwrap())
             .unwrap();
         assert_eq!(material.alpha_mode, expected);
-        let uv = mesh.attribute(Mesh::ATTRIBUTE_UV_1);
-        if expected == AlphaMode::Blend {
-            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) = uv else {
-                panic!("missing lightmap UVs")
-            };
-            assert_eq!(uv, &[[0., 1.], [0., 0.], [1., 0.]]);
-        } else {
-            assert!(uv.is_none());
-        }
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+            mesh.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
+            panic!("missing lightmap UVs")
+        };
+        assert_eq!(uv, &[[0., 1.], [0., 0.], [1., 0.]]);
     }
 }
 

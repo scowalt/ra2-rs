@@ -13,6 +13,7 @@ use crate::{
 };
 #[cfg(test)]
 use arena_core::mechanism::*;
+use arena_runtime::baked_light::robot_shadow;
 use bevy::prelude::Real;
 use bevy::{
     camera::{RenderTarget, visibility::RenderLayers},
@@ -21,6 +22,10 @@ use bevy::{
     render::render_resource::TextureFormat,
 };
 use bevy_rapier3d::prelude::*;
+
+const LAYER: usize = 9;
+/// The garage and its obstacles, which cast no shadow on surfaces with baked light.
+pub(crate) const ARENA_LAYER: usize = 16;
 
 #[derive(Component)]
 pub(crate) struct GarageContext;
@@ -112,23 +117,25 @@ pub(crate) fn setup(
                 ..default()
             },
             RenderTarget::Image(target.clone().into()),
-            RenderLayers::layer(9),
+            RenderLayers::from_layers(&[LAYER, ARENA_LAYER]),
             Tonemapping::None,
             bevy::core_pipeline::tonemapping::DebandDither::Disabled,
             Msaa::Sample4,
             Transform::default(),
         ))
-        .with_child(crate::camera_light::camera_light(9))
+        .with_child(crate::camera_light::camera_light(&[LAYER, ARENA_LAYER]))
         .id();
+    let sun = Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, -0.4, 0.0));
     commands.spawn((
         DirectionalLight {
             illuminance: 3000.0,
             shadow_maps_enabled: false,
             ..default()
         },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, -0.4, 0.0)),
-        RenderLayers::layer(9),
+        sun,
+        RenderLayers::from_layers(&[LAYER, ARENA_LAYER]),
     ));
+    commands.spawn(robot_shadow(sun, LAYER));
     commands.insert_resource(Garage {
         instance: RobotInstance::new(0, context, config.garage.clone()),
         camera,

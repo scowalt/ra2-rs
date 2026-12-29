@@ -48,9 +48,10 @@ fn texture(file: &str, kind: u32, channel: u32) -> Vec<u8> {
     chunk(15, 4, out)
 }
 fn fixture() -> Vec<u8> {
-    fixture_with_textures(&[texture("fixture.bmp", 1, 1)])
+    fixture_with(&[texture("fixture.bmp", 1, 1)], false)
 }
-fn fixture_with_textures(maps: &[Vec<u8>]) -> Vec<u8> {
+/// Textures of the material, and whether the mesh has colors.
+fn fixture_with(maps: &[Vec<u8>], colors: bool) -> Vec<u8> {
     let mut out = b"GMI".to_vec();
     for n in [3, 1, 0, 15] {
         int(&mut out, n);
@@ -69,11 +70,12 @@ fn fixture_with_textures(maps: &[Vec<u8>]) -> Vec<u8> {
     int(&mut material, 0);
     string(&mut material, "test");
     string(&mut material, "Standard");
-    for n in [0, 0x00ffffff, 0] {
+    for n in [0x00969696, 0x00ffffff, 0x00e5e5e5] {
         int(&mut material, n);
     }
-    for _ in 0..4 {
-        float(&mut material, 0.0);
+    // Shine, its strength, transparency and wire size.
+    for f in [0.1, 0.65, 0.0, 0.0] {
+        float(&mut material, f);
     }
     int(&mut material, 12);
     float(&mut material, 0.0);
@@ -89,7 +91,7 @@ fn fixture_with_textures(maps: &[Vec<u8>]) -> Vec<u8> {
     out.extend(chunk(7, 2, materials));
 
     let mut mesh = vec![];
-    for n in [0, 3, 1, 3, 0, 0] {
+    for n in [0, 3, 1, 3, if colors { 2 } else { 0 }, 0] {
         int(&mut mesh, n);
     }
     for f in [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
@@ -105,6 +107,14 @@ fn fixture_with_textures(maps: &[Vec<u8>]) -> Vec<u8> {
     for n in [0, 1, 2, 0] {
         int(&mut mesh, n);
     } // UV face + no additional channels
+    if colors {
+        for f in [1.0, 0.5, 0.0, 0.0, 0.0, 1.0] {
+            float(&mut mesh, f);
+        }
+        for n in [1, 0, 0] {
+            int(&mut mesh, n);
+        }
+    }
     for _ in 0..4 {
         for f in [0.0, 1.0, 0.0] {
             float(&mut mesh, f);
@@ -193,11 +203,14 @@ fn binary_geometry_transforms_uv_materials_physics_and_attachments() {
 fn a_self_illumination_map_is_kept_beside_the_diffuse_and_opacity_maps() {
     // The kinds, order, files and channels of "glass" in the original
     // Arenas/box/boxarena.gmf. Its ASCII twin names kind 5 MAP_SELFILLUM.
-    let bytes = fixture_with_textures(&[
-        texture("glassgrid_darker.tga", 1, 1),
-        texture("box_glassLM.bmp", 5, 2),
-        texture("glassgrid_darker.tga", 6, 1),
-    ]);
+    let bytes = fixture_with(
+        &[
+            texture("glassgrid_darker.tga", 1, 1),
+            texture("box_glassLM.bmp", 5, 2),
+            texture("glassgrid_darker.tga", 6, 1),
+        ],
+        false,
+    );
     let model = GmfDecoder.decode(&bytes).unwrap().model;
     let glass = &model.materials[&0];
     assert_eq!(glass.texture.as_ref().unwrap().file, "glassgrid_darker.tga");
@@ -225,13 +238,131 @@ fn a_mesh_can_turn_back_face_culling_off() {
 
 #[test]
 fn every_truncated_prefix_fails_without_panicking() {
-    let bytes = fixture();
+    let bytes = fixture_with(&[texture("light.bmp", 5, 2)], true);
     for end in 0..bytes.len() {
         assert!(
             GmfDecoder.decode(&bytes[..end]).is_err(),
             "Accepted prefix {end}"
         );
     }
+}
+
+/// The numbers that the original passed to Direct3D for the hazard covers of the Combat Arena.
+fn assert_hazard_cover(material: &arena_core::Material) {
+    let grey = 150.0 / 255.0;
+    assert_eq!(material.ambient, [grey; 3]);
+    let spot = material.highlight.unwrap();
+    assert!((spot.color[0] - 0.5837).abs() < 0.0001, "{spot:?}");
+    assert!((spot.power - 10.0).abs() < 0.0001, "{spot:?}");
+}
+
+#[test]
+fn binary_light_maps_and_vertex_colors() {
+    let decode = |map, colors| {
+        let bytes = fixture_with(&[map], colors);
+        GmfDecoder.decode(&bytes).unwrap().model
+    };
+    let model = decode(texture("light.bmp", 5, 2), true);
+    let map = model.materials[&0]
+        .self_illumination_texture
+        .as_ref()
+        .unwrap();
+    assert_eq!((map.file.as_str(), map.channel), ("light.bmp", 2));
+    assert_eq!(map.scale.to_array(), [2.0, 3.0]);
+    assert_hazard_cover(&model.materials[&0]);
+    let colors = model.objects[0].colors.as_ref().unwrap();
+    assert_eq!(colors.vertices, [[1.0, 0.5, 0.0], [0.0, 0.0, 1.0]]);
+    assert_eq!(colors.faces, [[1, 0, 0]]);
+
+    // The Octagon's crowd has the slot, but no file in it.
+    for empty in ["", "(null)"] {
+        let model = decode(texture(empty, 5, 1), false);
+        assert!(model.materials[&0].self_illumination_texture.is_none());
+        assert!(model.objects[0].colors.is_none());
+    }
+}
+
+#[test]
+fn ascii_light_maps_and_vertex_colors() {
+    let decode = |file: &str| {
+        let text = format!(
+            "GMA
+*GABRIEL_ASCIIEXPORT 3
+*MATERIAL_LIST
+{{
+*MATERIAL
+{{
+*MATERIAL_REF_NO 0
+*MATERIAL_AMBIENT 0x969696
+*MATERIAL_SPECULAR 0xe5e5e5
+*MATERIAL_SHINE 0.1
+*MATERIAL_SHINESTRENGTH 0.65
+*TEXTURE_LIST
+{{
+*TEXTURE
+{{
+*BITMAP {file}
+*MAP_SELFILLUM
+*UVW_U_OFFSET 0.25
+*UVW_V_OFFSET 0.5
+*UVW_U_TILING 2.0
+*UVW_V_TILING 3.0
+*BITMAP_MAP_CHANNEL 2
+}}
+}}
+}}
+}}
+*OBJECT_LIST
+{{
+*GEOMOBJECT
+{{
+*NODE_NAME floor
+*MESH
+{{
+*MESH_NUMVERTEX 3
+*MESH_VERTEX_LIST
+{{
+*MESH_VERTEX 0 0 0 0
+*MESH_VERTEX 1 1 0 0
+*MESH_VERTEX 2 0 0 1
+}}
+*MESH_FACE_LIST
+{{
+*MESH_FACE 0 A: 0 B: 1 C: 2 *MESH_MTLID 0
+}}
+*MESH_CVERTLIST
+{{
+*MESH_VERTCOL 0 1.0 0.5 0.0
+*MESH_VERTCOL 1 0.0 0.0 1.0
+}}
+*MESH_CFACELIST
+{{
+*MESH_CFACE 0 1 0 0
+}}
+}}
+}}
+}}
+"
+        );
+        GmfDecoder.decode(text.as_bytes()).unwrap().model
+    };
+    let model = decode("Floor Light Map.bmp");
+    let map = model.materials[&0]
+        .self_illumination_texture
+        .as_ref()
+        .unwrap();
+    assert_eq!((map.file.as_str(), map.channel), ("Floor Light Map.bmp", 2));
+    assert_eq!(map.offset.to_array(), [0.25, 0.5]);
+    assert_eq!(map.scale.to_array(), [2.0, 3.0]);
+    assert_hazard_cover(&model.materials[&0]);
+    let colors = model.objects[0].colors.as_ref().unwrap();
+    assert_eq!(colors.vertices, [[1.0, 0.5, 0.0], [0.0, 0.0, 1.0]]);
+    assert_eq!(colors.faces, [[1, 0, 0]]);
+    assert!(
+        decode("(null)").materials[&0]
+            .self_illumination_texture
+            .is_none()
+    );
 }
 
 #[test]

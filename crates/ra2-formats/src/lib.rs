@@ -89,11 +89,13 @@ impl ModelDecoder for GmfDecoder {
                     arena_core::Material {
                         name: "(no material)".into(),
                         color: [0.5; 3],
+                        ambient: [0.5; 3],
                         alpha: 1.0,
                         two_sided: false,
                         texture: None,
                         opacity_texture: None,
                         self_illumination_texture: None,
+                        highlight: None,
                         submaterials: Default::default(),
                     },
                 );
@@ -149,6 +151,11 @@ fn geometry(value: u32) -> CollisionGeometry {
         5 => CollisionGeometry::Box,
         v => CollisionGeometry::Other(v),
     }
+}
+
+/// The exporter writes an empty name or "(null)" for a texture slot without a file.
+fn has_file(texture: &Texture) -> bool {
+    !matches!(texture.file.as_str(), "" | "(null)")
 }
 
 fn properties(text: &str) -> std::collections::BTreeMap<String, String> {

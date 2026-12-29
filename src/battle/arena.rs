@@ -9,6 +9,7 @@ use crate::{
 use arena_core::{Body, JointKind, Model};
 use arena_runtime::{
     content::FileTextures,
+    lamps::{Lamp, Lamps},
     render::{self, Glass, Pane, RenderSettings, TextureCache},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -405,6 +406,10 @@ fn spawn_inner(
         .flat_map(|b| display_names(raw, b))
         .collect::<BTreeSet<_>>();
     display.objects.retain(|o| !moving_names.contains(&o.name));
+    let lamps: Vec<_> = ra2_formats::scene::omni_lights(&imported.report)?
+        .iter()
+        .map(|l| Lamp::new(l.position, l.color.into(), l.intensity, l.end))
+        .collect();
     let settings = RenderSettings {
         glass: Glass::Arena(match descriptor.key.as_str() {
             "box" => &[
@@ -414,12 +419,27 @@ fn spawn_inner(
             "bridge" => &[("bridge_glass.tga", Pane::Single)],
             _ => &[],
         }),
-        ..Default::default()
+        ..RenderSettings::arena()
     };
+    let fixed = RenderSettings {
+        lamps: lamps.clone(),
+        ..settings.clone()
+    };
+    // For the robots and the arena's moving parts.
+    commands.spawn((
+        Lamps(lamps),
+        RenderLayers::from_layers(&[LAYER, ARENA_LAYER]),
+        ChildOf(root),
+    ));
     let visual = render::prepare_model(
-        &display, &source, &settings, &mut cache, meshes, materials, images,
+        &display, &source, &fixed, &mut cache, meshes, materials, images,
     )?
-    .spawn_on_layer(commands, &descriptor.name, Transform::default(), LAYER);
+    .spawn_on_layer(
+        commands,
+        &descriptor.name,
+        Transform::default(),
+        ARENA_LAYER,
+    );
     commands.entity(visual).insert(ChildOf(root));
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
@@ -575,7 +595,7 @@ fn spawn_inner(
             let display = render::prepare_model(
                 &part, &source, &settings, &mut cache, meshes, materials, images,
             )?
-            .spawn_on_layer(commands, &body.name, Transform::default(), LAYER);
+            .spawn_on_layer(commands, &body.name, Transform::default(), ARENA_LAYER);
             commands.entity(display).insert(ChildOf(id));
         }
     }
@@ -830,6 +850,7 @@ mod tests {
                 .collect(),
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         });
         model.bodies.push(Body {
             name: name.into(),
@@ -943,6 +964,7 @@ mod tests {
             faces: vec![],
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         });
         let zone = Zone::from_object(&model, "hill").unwrap();
         let (min, max) = zone.reach();
@@ -1372,10 +1394,10 @@ mod tests {
                         &Mesh3d,
                         &MeshMaterial3d<StandardMaterial>,
                         Has<bevy::light::NotShadowCaster>,
-                        Option<&bevy::pbr::Lightmap>,
+                        Option<&arena_runtime::baked_light::BakedLight>,
                     )>();
                     let mut count = 0;
-                    for (name, mesh, handle, clear, map) in panes.iter(world) {
+                    for (name, mesh, handle, clear, light) in panes.iter(world) {
                         let material = world
                             .resource::<Assets<StandardMaterial>>()
                             .get(&handle.0)
@@ -1387,6 +1409,7 @@ mod tests {
                         count += 1;
                         assert_eq!(material.alpha_mode, AlphaMode::Blend, "{name}");
                         assert!(clear, "{name} casts a solid shadow");
+                        let map = light.and_then(|light| light.light_map.as_ref());
                         if descriptor.key == "box" {
                             let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
                             assert!(map.is_some() && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1));
