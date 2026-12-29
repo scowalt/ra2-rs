@@ -41,6 +41,14 @@ pub(crate) struct Hazard {
     pub velocity: Vec3,
     pub ray_offset: f32,
 }
+/// How the original draws the shadows of robots.
+#[derive(Clone, Debug)]
+pub(crate) struct Shadows {
+    /// The point that they fall away from.
+    pub source: Option<Vec3>,
+    /// Triangles over the only surfaces that they fall on.
+    pub receivers: Vec<[Vec3; 3]>,
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Arena {
     pub key: String,
@@ -55,6 +63,7 @@ pub(crate) struct Arena {
     pub ringout_y: Option<f32>,
     pub king_zone: Option<String>,
     pub cameras: ArenaCameras,
+    pub shadows: Shadows,
     pub presentation: super::introduction::Introduction,
     pub ambience: Vec<String>,
     /// For the computer robots, with the hazards off and on.
@@ -254,28 +263,47 @@ fn lens(value: f32) -> Result<f32, String> {
         .then_some(fov)
         .ok_or_else(|| format!("Invalid camera field of view {value}"))
 }
-/// An unreadable camera in a modified arena is left out; the arena itself stays playable.
+/// What `parse` makes of every call. One that a modified arena spoils is left out; the arena itself
+/// stays playable.
+fn read<T>(
+    key: &str,
+    source: &str,
+    needle: &str,
+    parse: fn(&str, &[String]) -> Result<T, String>,
+) -> Vec<T> {
+    calls(source, needle)
+        .iter()
+        .filter_map(|call| {
+            parse(source, &call.args)
+                .inspect_err(|e| {
+                    bevy::log::warn!("Arena {key}, {needle} on line {}: {e}", call.line + 1)
+                })
+                .ok()
+        })
+        .collect()
+}
 fn cameras(key: &str, source: &str) -> ArenaCameras {
-    fn read<T>(
-        key: &str,
-        source: &str,
-        needle: &str,
-        parse: fn(&str, &[String]) -> Result<T, String>,
-    ) -> Vec<T> {
-        calls(source, needle)
-            .iter()
-            .filter_map(|call| {
-                parse(source, &call.args)
-                    .inspect_err(|e| {
-                        bevy::log::warn!("Arena {key} camera on line {}: {e}", call.line + 1)
-                    })
-                    .ok()
-            })
-            .collect()
-    }
     ArenaCameras {
         fixed: read(key, source, "self.AddStaticCamera", static_camera),
         watch: read(key, source, "self.AddWatchCamera", watch_camera),
+    }
+}
+fn shadows(key: &str, source: &str) -> Shadows {
+    fn point(source: &str, text: &str) -> Result<Vec3, String> {
+        let [x, y, z] = tuple(source, text)?;
+        Ok(Vec3::new(x, y, -z))
+    }
+    Shadows {
+        source: read(key, source, "self.SetShadowSource", |source, args| {
+            point(source, &format!("({})", args.join(",")))
+        })
+        .pop(),
+        receivers: read(key, source, "self.AddShadowTriangle", |source, args| {
+            let [a, b, c] = args else {
+                return Err("Expected three corners".into());
+            };
+            Ok([point(source, a)?, point(source, b)?, point(source, c)?])
+        }),
     }
 }
 pub(crate) fn load(root: &Path) -> Result<Vec<Arena>, String> {
@@ -581,6 +609,7 @@ fn parse(key: &str, source: &str) -> Result<Arena, String> {
         ringout_y,
         king_zone,
         cameras: cameras(key, source),
+        shadows: shadows(key, source),
         presentation: super::introduction::Introduction::parse(source)?,
         ambience,
         routes: [routes(source, false)?, routes(source, true)?],
@@ -697,6 +726,23 @@ mod tests {
         assert_eq!(watch.position, Vec3::new(-12.1, 7., 11.7));
         assert_eq!(watch.distance, [2., 30.]);
         assert!((watch.fov[0] - 0.9).abs() < 1e-6 && (watch.fov[1] - 0.375).abs() < 1e-6);
+    }
+    #[test]
+    fn shadow_declarations_resolve_variables_and_convert_axes() {
+        let source = "
+        floor = 1.15
+        #self.SetShadowSource(1, 2, 3)
+        self.SetShadowSource(0.653, 6.894, -0.418)
+        self.AddShadowTriangle((-5.4e-007,floor,12.5), (0.8, floor, 2), (4,floor,-11))
+        self.AddShadowTriangle((1, missing, 2), (0, 0, 0), (1, 1, 1))
+";
+        let read = shadows("test", source);
+        assert_eq!(read.source, Some(Vec3::new(0.653, 6.894, 0.418)));
+        let triangle = [[-5.4e-7, 1.15, -12.5], [0.8, 1.15, -2.], [4., 1.15, 11.]];
+        assert_eq!(read.receivers, [triangle.map(Vec3::from)]);
+        let spoiled = shadows("test", "self.SetShadowSource(1, 2)");
+        assert_eq!(spoiled.source, None);
+        assert!(spoiled.receivers.is_empty());
     }
     #[test]
     #[ignore = "requires installed original game"]
@@ -875,6 +921,8 @@ mod tests {
             assert!(arenas.iter().any(|a| a.modes.contains(&mode)));
         }
         for a in arenas {
+            assert!(a.shadows.source.is_some(), "{} shadow source", a.name);
+            assert!(a.shadows.receivers.len() >= 4, "{} shadows", a.name);
             for h in a.hazards {
                 assert!(
                     !h.zones.is_empty()

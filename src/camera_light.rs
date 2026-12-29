@@ -67,8 +67,6 @@ mod tests {
             .query::<(&GlobalTransform, &RenderLayers, &DirectionalLight)>()
             .iter(world)
             .filter(|(_, layers, _)| layers.intersects(&RenderLayers::layer(layer)))
-            // The one that only casts the robots' shadows gives no light.
-            .filter(|(.., light)| light.illuminance > 0.)
             .map(|(pose, ..)| pose.forward().as_vec3())
             .collect()
     }
@@ -125,10 +123,6 @@ mod tests {
                 .collect()
         };
         assert_eq!(shadows(world, true), [false; 3]);
-        assert_eq!(
-            shadows(world, false),
-            [true; 2],
-            "the arena's light, and the one for shadows on baked surfaces"
-        );
+        assert_eq!(shadows(world, false), [true], "the arena's light");
     }
 }

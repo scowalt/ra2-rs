@@ -1,11 +1,16 @@
 import bevy_pbr::render::{
+    clustered_forward::{
+        get_clusterable_object_id, unpack_clusterable_object_index_ranges,
+        view_fragment_cluster_index,
+    },
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::{lights, view, view_transmission_texture},
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
+    mesh_view_bindings::{clustered_lights, view, view_transmission_texture},
+    mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_types::{STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD},
-    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
-    shadows::fetch_directional_shadow,
+    shadows::fetch_point_shadow,
 };
 import bevy_render::color_operations::{linear_to_srgb, srgb_to_linear};
 import arena_runtime::displayed::blended;
@@ -15,6 +20,8 @@ import arena_runtime::displayed::blended;
 
 // What a robot's shadow leaves of the brightness in the original.
 const SHADOW: f32 = 0.85;
+// The original draws no shadow where the light comes in flatter than this (4ee906).
+const GRAZING: f32 = 0.3;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -41,19 +48,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         view.view_from_world[2].z,
         view.view_from_world[3].z,
     );
-    for (var i = 0u; i < lights.n_directional_lights; i++) {
-        let light = &lights.directional_lights[i];
-        // Only `robot_shadow` has no color. The sun's shadow map also holds the walls.
-        if all((*light).color.rgb == vec3(0.0))
-            && ((*light).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u
-            && dot(pbr.world_normal, (*light).direction_to_light) > 0.0 {
-            let lit = fetch_directional_shadow(
-                i,
-                in.world_position,
-                pbr.world_normal,
-                dot(to_view_z, in.world_position),
-                in.position.xy,
-            );
+    let near = unpack_clusterable_object_index_ranges(view_fragment_cluster_index(
+        in.position.xy,
+        dot(to_view_z, in.world_position),
+        pbr.is_orthographic,
+    ));
+    for (var i = near.first_point_light_index_offset; i < near.first_spot_light_index_offset; i++) {
+        let id = get_clusterable_object_id(i);
+        let light = &clustered_lights.data[id];
+        let to_light = (*light).position_radius.xyz - in.world_position.xyz;
+        // Only `robot_shadow` has no color. The shadow maps of other lights also hold the walls.
+        if (pbr.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
+            && all((*light).color_inverse_square_range.rgb == vec3(0.0))
+            && ((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u
+            && dot(pbr.world_normal, normalize(to_light)) > GRAZING {
+            let lit = fetch_point_shadow(id, in.world_position, pbr.world_normal, in.position.xy);
             shown *= mix(SHADOW, 1.0, lit);
         }
     }

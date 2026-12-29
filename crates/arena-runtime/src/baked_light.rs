@@ -35,15 +35,25 @@ impl Plugin for BakedLightPlugin {
 }
 
 /// A light that adds no light. The shader takes from it the shadows that fall on baked surfaces.
-/// The arena's own meshes are not in `layer`, since their shadows are baked too.
-pub fn robot_shadow(sun: Transform, layer: usize) -> impl Bundle {
+#[derive(Component)]
+pub struct RobotShadow;
+
+/// The original projects robots onto the floor and the walls away from one point (4eec50), so
+/// the shadows of robots on opposite sides of it fall opposite ways. The arena's own meshes are
+/// not in `layer`, since their shadows are baked too. The Shadows setting switches this on.
+pub fn robot_shadow(source: Vec3, layer: usize) -> impl Bundle {
     (
-        DirectionalLight {
-            illuminance: 0.0,
-            shadow_maps_enabled: true,
+        RobotShadow,
+        PointLight {
+            intensity: 0.0,
+            // Reaches past every arena. The light of the Parking Lot is up to 98 m from its floor.
+            range: 500.0,
+            // A bias keeps a mesh from shading itself. These surfaces are not in the shadow map.
+            shadow_depth_bias: 0.0,
+            shadow_normal_bias: 0.0,
             ..default()
         },
-        sun,
+        Transform::from_translation(source),
         RenderLayers::layer(layer),
     )
 }

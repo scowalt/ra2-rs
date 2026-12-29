@@ -1,4 +1,5 @@
 //! User preferences and runtime adapters, independent of the imported game settings.
+use arena_runtime::baked_light::RobotShadow;
 use bevy::{
     prelude::*,
     window::{MonitorSelection, PresentMode, WindowMode},
@@ -155,7 +156,14 @@ pub fn apply(
     // non-clearing UI camera loads its own previous frame instead of the scene.
     mut cameras: Query<&mut Msaa, Or<(With<Camera3d>, With<crate::frontend::MenuCamera>)>>,
     mut lights: Query<&mut DirectionalLight, Without<crate::camera_light::CameraLight>>,
+    mut robot_shadows: Query<&mut PointLight, With<RobotShadow>>,
 ) {
+    // Each arena brings its own when a match starts.
+    for mut light in &mut robot_shadows {
+        if light.shadow_maps_enabled != settings.shadows {
+            light.shadow_maps_enabled = settings.shadows;
+        }
+    }
     if previous.as_ref() == Some(&*settings) {
         return;
     }
@@ -200,6 +208,22 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_shadow_setting_reaches_a_match_that_starts_later() {
+        let mut app = App::new();
+        app.init_resource::<EngineSettings>()
+            .insert_resource(SettingsStore(default()))
+            .add_systems(Update, apply);
+        app.update();
+        let light = arena_runtime::baked_light::robot_shadow(Vec3::Y, 0);
+        let light = app.world_mut().spawn(light).id();
+        for on in [true, false] {
+            app.world_mut().resource_mut::<EngineSettings>().shadows = on;
+            app.update();
+            let light = app.world().get::<PointLight>(light).unwrap();
+            assert_eq!(light.shadow_maps_enabled, on);
+        }
+    }
     #[test]
     fn preferences_roundtrip_and_reject_incompatible_values() {
         let s = EngineSettings {
