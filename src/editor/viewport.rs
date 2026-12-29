@@ -7,7 +7,7 @@ use crate::{
 };
 use arena_core::{Model, robot::RobotAssembly};
 use arena_runtime::{
-    content::{FileTextures, TextureBytes, TextureSource},
+    content::{FileTextures, RobotTextures, TextureBytes, TextureSource},
     render::{self, PreparedModel, RenderSettings, TextureCache},
 };
 use bevy::{
@@ -46,6 +46,7 @@ pub struct View {
     pub(super) collisions: BTreeMap<String, Vec<(String, bevy_rapier3d::prelude::Collider)>>,
     preview_model: Option<Arc<Model>>,
     end_preview: Option<usize>,
+    textures: RobotTextures,
     prepared: BTreeMap<String, PreparedModel>,
     root: Option<Entity>,
     preview_root: Option<Entity>,
@@ -257,6 +258,7 @@ pub fn setup(
         collisions: BTreeMap::new(),
         preview_model: None,
         end_preview: None,
+        textures: RobotTextures::default(),
         prepared: BTreeMap::new(),
         root: None,
         preview_root: None,
@@ -492,6 +494,7 @@ pub fn update(
     let end_preview = editor
         .selected
         .filter(|_| editor.mode == Mode::Components && editor.preview_burst_end);
+    let mut textures_changed = false;
     if view.revision != editor.document.revision
         || view.mode != Some(editor.mode)
         || view.end_preview != end_preview
@@ -506,7 +509,7 @@ pub fn update(
             None
         };
         view.models.clear();
-        view.assembly = None;
+        let previous = view.assembly.take();
         view.collisions.clear();
         if editor.document.robot.chassis.model.is_some() {
             let mut display_robot = editor.document.robot.clone();
@@ -540,8 +543,16 @@ pub fn update(
                     .iter()
                     .map(|(key, model)| (key.clone(), arena_runtime::robot::collision_parts(model)))
                     .collect();
-                let active: std::collections::BTreeSet<_> = view.models.keys().cloned().collect();
-                view.prepared.retain(|key, _| active.contains(key));
+                textures_changed = previous.as_ref().is_none_or(|old| {
+                    old.parts
+                        .iter()
+                        .map(|p| &p.model)
+                        .ne(assembly.parts.iter().map(|p| &p.model))
+                });
+                if textures_changed {
+                    view.textures = crate::content::robots::textures(&display_robot, &catalog);
+                    view.prepared.clear();
+                }
                 let root = commands
                     .spawn((Transform::default(), Visibility::default()))
                     .id();
@@ -615,7 +626,7 @@ pub fn update(
                                 &editor.document.robot.components[part.component].definition,
                             ))
                         {
-                            let source = FileTextures::new(asset.source.parent().unwrap());
+                            let source = view.textures.for_model(part.component, &asset.source);
                             let mut posed_model = view.models[&part.model].clone();
                             // The importer hides collision proxies. The zone's translucent
                             // mesh is itself the proxy; show it only in this Wiring preview.
@@ -685,6 +696,11 @@ pub fn update(
                 view.assembly = Some(assembly);
             }
         }
+        if previous.is_some() && view.assembly.is_none() {
+            textures_changed = true;
+            view.textures = RobotTextures::default();
+            view.prepared.clear();
+        }
         view.revision = editor.document.revision;
         view.mode = Some(editor.mode);
         view.end_preview = end_preview;
@@ -699,7 +715,8 @@ pub fn update(
         .filter(|_| !pending.is_empty())
         .map(|m| m.key.clone())
         .unwrap_or_else(|| pending.clone());
-    if ghost_key != view.ghost_key
+    if textures_changed
+        || ghost_key != view.ghost_key
         || view.ghost_socket != editor.selected_socket
         || view.ghost_moving != editor.moving
     {
@@ -713,9 +730,13 @@ pub fn update(
                 .as_ref()
                 .map(|m| &m.model)
                 .unwrap_or(&asset.model);
+            let index = editor
+                .moving
+                .unwrap_or(editor.document.robot.components.len());
+            let files = view.textures.for_model(index, &asset.source);
             if let Ok(prepared) = render::prepare_model(
                 source,
-                &FileTextures::new(asset.source.parent().unwrap()),
+                &files,
                 &RenderSettings::default(),
                 &mut view.cache,
                 &mut meshes,
@@ -758,9 +779,10 @@ pub fn update(
                         let Some(asset) = catalog.components.get(&key) else {
                             continue;
                         };
+                        let files = view.textures.for_model(id, &asset.source);
                         if let Ok(prepared) = render::prepare_model(
                             &model,
-                            &FileTextures::new(asset.source.parent().unwrap()),
+                            &files,
                             &RenderSettings::default(),
                             &mut view.cache,
                             &mut meshes,
@@ -863,7 +885,10 @@ pub fn update(
         &mut meshes,
         &mut materials,
     );
-    if view.component != editor.component || view.socket_selected != editor.selected_socket {
+    if textures_changed
+        || view.component != editor.component
+        || view.socket_selected != editor.selected_socket
+    {
         if let Some(root) = view.preview_root.take() {
             commands.entity(root).despawn();
         }
@@ -871,7 +896,9 @@ pub fn update(
         if let Some(asset) = catalog.components.get(&editor.component)
             && let Ok(template) = catalog.preview(&editor.component)
         {
-            let source = FileTextures::new(asset.source.parent().unwrap());
+            let source = view
+                .textures
+                .for_model(editor.document.robot.components.len(), &asset.source);
             if let Ok(model) = render::prepare_model(
                 &template.model,
                 &source,

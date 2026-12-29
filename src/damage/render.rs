@@ -257,10 +257,11 @@ pub(super) fn replace_robot(
         ChildOf(root),
     ));
     let mut cache = TextureCache::default();
+    let textures = content.textures();
     for &i in &content.part_indices {
         match prepare_model(
             &content.models[i],
-            &FileTextures::new(content.sources[i].parent().unwrap()),
+            &textures.for_model(i, &content.sources[i]),
             &RenderSettings::default(),
             &mut cache,
             meshes,
