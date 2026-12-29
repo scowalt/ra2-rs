@@ -6,6 +6,7 @@ import bevy_pbr::render::{
 };
 import bevy_render::color_operations::linear_to_srgb;
 import arena_runtime::displayed::{blended, blended_over};
+import arena_runtime::robot_shadow::shaded;
 
 struct Lamp {
     position: vec3<f32>,
@@ -57,12 +58,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
     }
 
-    let shown = linear_to_srgb(color.rgb) * min(light, vec3(1.0)) + highlight;
-    pbr.material.base_color = blended(min(shown, vec3(1.0)), color.a);
+    let surface = linear_to_srgb(color.rgb) * min(light, vec3(1.0)) + highlight;
+    let shown = shaded(pbr, min(surface, vec3(1.0)));
+    pbr.material.base_color = blended(shown, color.a);
     @if(VIEW_TRANSMISSION_TEXTURE)
     if pbr.material.specular_transmission > 0.0 {
         let behind = textureLoad(view_transmission_texture, vec2<i32>(in.position.xy), 0).rgb;
-        pbr.material.base_color = blended_over(min(shown, vec3(1.0)), color.a, behind);
+        pbr.material.base_color = blended_over(shown, color.a, behind);
     }
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, pbr.material.base_color);

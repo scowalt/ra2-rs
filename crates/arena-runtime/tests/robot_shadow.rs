@@ -1,4 +1,3 @@
-//! Draws two blocks over a floor, half baked and half lit by a lamp.
 use arena_runtime::{
     baked_light::{BakedLight, robot_shadow},
     lamps::{Lamp, LampPlugin, Lamps},
@@ -20,13 +19,11 @@ use bevy::{
 const ROBOTS: usize = 1;
 const ARENA: usize = 2;
 const PIXELS: u32 = 320;
-/// How much of the floor the picture shows.
 const WIDTH: f32 = 16.;
 
 #[derive(Resource)]
 struct Shot(Image);
 
-/// A white floor from above, with a red block floating on each side of the middle.
 fn scene() -> (App, Handle<Image>, Entity) {
     let mut app = App::new();
     app.add_plugins((
@@ -114,7 +111,6 @@ fn shadows_fall_away_from_the_point() {
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    // Outside the left block, inside it, inside the right block and outside it.
     let places = [-3.8, -2.2, 2.2, 3.8];
     for (x, shaded) in [
         (0., [true, false, false, true]),

@@ -449,9 +449,13 @@ pub(crate) fn robot(
                 Transform::default(),
                 garage.layer,
             );
-            if garage.layer == crate::battle::LAYER && i != 0 {
+            if garage.layer == crate::battle::LAYER {
                 for (_, mesh) in meshes {
-                    commands.entity(mesh).insert(bevy::light::NotShadowCaster);
+                    let mut part = commands.entity(mesh);
+                    part.insert(bevy::light::NotShadowReceiver);
+                    if i != 0 {
+                        part.insert(bevy::light::NotShadowCaster);
+                    }
                 }
             }
             commands.entity(visual).insert(ChildOf(entity));

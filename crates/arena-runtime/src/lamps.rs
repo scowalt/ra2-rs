@@ -122,6 +122,7 @@ pub struct LampPlugin;
 impl Plugin for LampPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "displayed.wesl");
+        load_shader_library!(app, "robot_shadow.wesl");
         embedded_asset!(app, "lamps.wesl");
         app.add_plugins((
             crate::baked_light::BakedLightPlugin,
@@ -135,9 +136,7 @@ impl Plugin for LampPlugin {
 pub(crate) fn blend_as_displayed(material: &mut StandardMaterial) {
     if material.alpha_mode == AlphaMode::Blend {
         material.alpha_mode = AlphaMode::Premultiplied;
-        // Bevy then draws it before all other blended things, with a copy of what lies behind it.
-        // A pane in front of the arena has to wait for the sparks.
-        if material.depth_bias <= 0. {
+        if material.depth_bias != crate::render::Pane::Outside.depth_bias() {
             material.specular_transmission = 1.;
         }
     }
@@ -249,7 +248,7 @@ mod tests {
             (AlphaMode::Premultiplied, 1.)
         );
         assert_eq!(
-            blended(AlphaMode::Blend, 200.),
+            blended(AlphaMode::Blend, crate::render::Pane::Outside.depth_bias()),
             (AlphaMode::Premultiplied, 0.)
         );
         assert_eq!(blended(AlphaMode::Opaque, 0.), (AlphaMode::Opaque, 0.));

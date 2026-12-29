@@ -1130,7 +1130,7 @@ mod tests {
         for point in points {
             words.extend(point.to_array().map(f32::to_bits));
         }
-        words.extend([0, 1, 2, 0]); // the face
+        words.extend([0, 1, 2, 0]);
         words.push(0); // no additional UV channels
         for normal in [Vec3::Z, Vec3::NEG_Z, Vec3::NEG_Z, Vec3::NEG_Z] {
             words.extend(normal.to_array().map(f32::to_bits));

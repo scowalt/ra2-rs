@@ -34,7 +34,7 @@ impl Plugin for BakedLightPlugin {
     }
 }
 
-/// A light that adds no light. The shader takes from it the shadows that fall on baked surfaces.
+/// The only point light with a shadow map in a match or Test Robot.
 #[derive(Component)]
 pub struct RobotShadow;
 
@@ -73,7 +73,6 @@ fn bake(
             base.specular_transmission = 1.;
         }
         if base.base_color_texture.is_none() {
-            // Unlit beams take their full color, including alpha, from the vertices.
             base.base_color = if base.alpha_mode == AlphaMode::Add {
                 Color::WHITE
             } else {

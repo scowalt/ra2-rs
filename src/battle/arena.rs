@@ -329,10 +329,7 @@ fn standing_start(point: Mat4) -> Transform {
     let facing = point.transform_vector3(Vec3::NEG_Z).with_y(0.);
     Transform::from_translation(point.w_axis.truncate()).looking_to(facing, Vec3::Y)
 }
-/// Whether one of the script's shadow triangles lies on this object. Without this, a robot's shadow
-/// would go on through the wall and show on the ground outside.
 fn takes_shadows(object: &arena_core::Object, receivers: &[[Vec3; 3]]) -> bool {
-    /// In the Combat Arena the triangles hover 18 cm over the floor that is drawn.
     const GAP: f32 = 0.25;
     let plane = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).normalize_or_zero();
     let bounds = |triangle: [Vec3; 3]| aabb(triangle.into_iter()).unwrap();
@@ -349,6 +346,21 @@ fn takes_shadows(object: &arena_core::Object, receivers: &[[Vec3; 3]]) -> bool {
                 && (low - GAP).cmple(max).all()
         })
     })
+}
+fn spawn_scenery(
+    commands: &mut Commands,
+    model: &render::PreparedModel,
+    name: &str,
+    parent: Entity,
+    receivers: &[bool],
+) {
+    let (root, parts) = model.spawn_tracked(commands, name, Transform::default(), ARENA_LAYER);
+    commands.entity(root).insert(ChildOf(parent));
+    for (object, part) in parts {
+        if !receivers[object] {
+            commands.entity(part).insert(NotShadowReceiver);
+        }
+    }
 }
 fn surface_height(shapes: &[(Transform, Collider)], start: Vec3) -> Result<f32, String> {
     let origin = start + ABOVE_START;
@@ -457,26 +469,26 @@ fn spawn_inner(
     if let Some(point) = descriptor.shadows.source {
         commands.spawn((robot_shadow(point, LAYER), ChildOf(root)));
     }
-    let (visual, parts) = render::prepare_model(
+    let receivers = |model: &Model, body: Option<&str>| -> Vec<bool> {
+        model
+            .objects
+            .iter()
+            .map(|o| {
+                descriptor.shadows.primitive.as_deref() == body
+                    && takes_shadows(o, &descriptor.shadows.receivers)
+            })
+            .collect()
+    };
+    let visual = render::prepare_model(
         &display, &source, &fixed, &mut cache, meshes, materials, images,
-    )?
-    .spawn_tracked(
+    )?;
+    spawn_scenery(
         commands,
+        &visual,
         &descriptor.name,
-        Transform::default(),
-        ARENA_LAYER,
+        root,
+        &receivers(&display, None),
     );
-    commands.entity(visual).insert(ChildOf(root));
-    let shaded: Vec<_> = display
-        .objects
-        .iter()
-        .map(|o| takes_shadows(o, &descriptor.shadows.receivers))
-        .collect();
-    for (object, part) in parts {
-        if !shaded[object] {
-            commands.entity(part).insert(NotShadowReceiver);
-        }
-    }
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
     let mut collision_shapes = vec![];
@@ -625,14 +637,14 @@ fn spawn_inner(
             let names = display_names(raw, body);
             let mut part = model.clone();
             part.objects.retain(|o| names.contains(&o.name));
+            let shaded = receivers(&part, Some(&body.name));
             for o in &mut part.objects {
                 o.transform = body.transform.inverse() * o.transform;
             }
             let display = render::prepare_model(
                 &part, &source, &settings, &mut cache, meshes, materials, images,
-            )?
-            .spawn_on_layer(commands, &body.name, Transform::default(), ARENA_LAYER);
-            commands.entity(display).insert(ChildOf(id));
+            )?;
+            spawn_scenery(commands, &display, &body.name, id, &shaded);
         }
     }
     state.bounds = state.bounds.or(bounds);
@@ -1327,7 +1339,6 @@ mod tests {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
-    /// The heights and the width of the Combat Arena.
     #[test]
     fn shadows_fall_where_the_script_lets_them_and_not_outside() {
         let script = [[
@@ -1477,7 +1488,7 @@ mod tests {
                     .single(world)
                     .unwrap();
                 assert_eq!(Some(light.translation), descriptor.shadows.source);
-                if descriptor.key == "box" {
+                if matches!(descriptor.key.as_str(), "box" | "flextop") {
                     let mut parts = world.query::<(&Name, Has<NotShadowReceiver>)>();
                     let clear: Vec<_> = parts
                         .iter(world)
@@ -1489,7 +1500,9 @@ mod tests {
                         })
                         .collect();
                     assert!(clear.contains(&("floor", false)), "{clear:?}");
-                    assert!(clear.contains(&("outerfloor", true)), "{clear:?}");
+                    if descriptor.key == "box" {
+                        assert!(clear.contains(&("outerfloor", true)), "{clear:?}");
+                    }
                 }
                 if matches!(descriptor.key.as_str(), "box" | "bridge") {
                     let mut panes = world.query::<(

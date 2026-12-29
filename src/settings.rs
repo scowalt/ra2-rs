@@ -146,6 +146,17 @@ impl SettingsStore {
     }
 }
 
+pub fn apply_robot_shadows(
+    settings: Res<EngineSettings>,
+    mut lights: Query<&mut PointLight, With<RobotShadow>>,
+) {
+    for mut light in &mut lights {
+        if light.shadow_maps_enabled != settings.shadows {
+            light.shadow_maps_enabled = settings.shadows;
+        }
+    }
+}
+
 pub fn apply(
     settings: Res<EngineSettings>,
     store: Res<SettingsStore>,
@@ -156,14 +167,7 @@ pub fn apply(
     // non-clearing UI camera loads its own previous frame instead of the scene.
     mut cameras: Query<&mut Msaa, Or<(With<Camera3d>, With<crate::frontend::MenuCamera>)>>,
     mut lights: Query<&mut DirectionalLight, Without<crate::camera_light::CameraLight>>,
-    mut robot_shadows: Query<&mut PointLight, With<RobotShadow>>,
 ) {
-    // Each arena brings its own when a match starts.
-    for mut light in &mut robot_shadows {
-        if light.shadow_maps_enabled != settings.shadows {
-            light.shadow_maps_enabled = settings.shadows;
-        }
-    }
     if previous.as_ref() == Some(&*settings) {
         return;
     }
@@ -212,8 +216,7 @@ mod tests {
     fn the_shadow_setting_reaches_a_match_that_starts_later() {
         let mut app = App::new();
         app.init_resource::<EngineSettings>()
-            .insert_resource(SettingsStore(default()))
-            .add_systems(Update, apply);
+            .add_systems(Update, apply_robot_shadows);
         app.update();
         let light = arena_runtime::baked_light::robot_shadow(Vec3::Y, 0);
         let light = app.world_mut().spawn(light).id();

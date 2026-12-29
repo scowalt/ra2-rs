@@ -238,7 +238,6 @@ mod tests {
             let [x, y, z] = top;
             let up = turn * Vec3::Y;
             assert!(up.abs_diff_eq(Vec3::new(x, y, -z), 2e-3), "{camera}: {up}");
-            // Turned about the line of sight, never mirrored or aimed elsewhere.
             let ahead = Vec3::new(
                 pitch.cos() * yaw.sin(),
                 -pitch.sin(),

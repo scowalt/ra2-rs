@@ -41,12 +41,10 @@ pub(crate) struct Hazard {
     pub velocity: Vec3,
     pub ray_offset: f32,
 }
-/// How the original draws the shadows of robots.
 #[derive(Clone, Debug)]
 pub(crate) struct Shadows {
-    /// The point that they fall away from.
     pub source: Option<Vec3>,
-    /// Triangles over the only surfaces that they fall on.
+    pub primitive: Option<String>,
     pub receivers: Vec<[Vec3; 3]>,
 }
 #[derive(Clone, Debug)]
@@ -263,9 +261,7 @@ fn lens(value: f32) -> Result<f32, String> {
         .then_some(fov)
         .ok_or_else(|| format!("Invalid camera field of view {value}"))
 }
-/// What `parse` makes of every call. One that a modified arena spoils is left out; the arena itself
-/// stays playable.
-fn read<T>(
+fn valid_calls<T>(
     key: &str,
     source: &str,
     needle: &str,
@@ -284,8 +280,8 @@ fn read<T>(
 }
 fn cameras(key: &str, source: &str) -> ArenaCameras {
     ArenaCameras {
-        fixed: read(key, source, "self.AddStaticCamera", static_camera),
-        watch: read(key, source, "self.AddWatchCamera", watch_camera),
+        fixed: valid_calls(key, source, "self.AddStaticCamera", static_camera),
+        watch: valid_calls(key, source, "self.AddWatchCamera", watch_camera),
     }
 }
 fn shadows(key: &str, source: &str) -> Shadows {
@@ -294,11 +290,14 @@ fn shadows(key: &str, source: &str) -> Shadows {
         Ok(Vec3::new(x, y, -z))
     }
     Shadows {
-        source: read(key, source, "self.SetShadowSource", |source, args| {
+        source: valid_calls(key, source, "self.SetShadowSource", |source, args| {
             point(source, &format!("({})", args.join(",")))
         })
         .pop(),
-        receivers: read(key, source, "self.AddShadowTriangle", |source, args| {
+        primitive: calls(source, "self.SetShadowPrimitive")
+            .last()
+            .and_then(|call| quoted(call.args.first()?)),
+        receivers: valid_calls(key, source, "self.AddShadowTriangle", |source, args| {
             let [a, b, c] = args else {
                 return Err("Expected three corners".into());
             };
@@ -731,6 +730,7 @@ mod tests {
     fn shadow_declarations_resolve_variables_and_convert_axes() {
         let source = "
         floor = 1.15
+        self.SetShadowPrimitive('floor_collision')
         #self.SetShadowSource(1, 2, 3)
         self.SetShadowSource(0.653, 6.894, -0.418)
         self.AddShadowTriangle((-5.4e-007,floor,12.5), (0.8, floor, 2), (4,floor,-11))
@@ -738,6 +738,7 @@ mod tests {
 ";
         let read = shadows("test", source);
         assert_eq!(read.source, Some(Vec3::new(0.653, 6.894, 0.418)));
+        assert_eq!(read.primitive.as_deref(), Some("floor_collision"));
         let triangle = [[-5.4e-7, 1.15, -12.5], [0.8, 1.15, -2.], [4., 1.15, 11.]];
         assert_eq!(read.receivers, [triangle.map(Vec3::from)]);
         let spoiled = shadows("test", "self.SetShadowSource(1, 2)");

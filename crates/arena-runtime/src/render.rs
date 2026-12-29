@@ -55,7 +55,7 @@ pub enum Pane {
 }
 
 impl Pane {
-    fn depth_bias(self) -> f32 {
+    pub(crate) fn depth_bias(self) -> f32 {
         // Both Box shells have the same center. Keep the entire arena and the
         // effects batch (+100) between them, even from the corner cameras.
         match self {

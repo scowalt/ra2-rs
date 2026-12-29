@@ -14,11 +14,10 @@ fn blended(shown: vec3<f32>, alpha: f32) -> vec4<f32> {
     return vec4(glass, saturate(1.0 - dot(through, vec3(1.0 / 3.0))));
 }
 
-/// The same over a background that is known, where it is right for every color. Other glass in
-/// between is not part of `behind`. It shows through as in `blended`.
 fn blended_over(shown: vec3<f32>, alpha: f32, behind: vec3<f32>) -> vec4<f32> {
     let both = srgb_to_linear(shown * alpha + linear_to_srgb(behind) * (1.0 - alpha));
-    let most = both / max(behind, vec3(0.0001));
-    let through = min(1.0 - blended(shown, alpha).a, min(most.r, min(most.g, most.b)));
+    let limit = both / max(behind, vec3(0.0001));
+    let max_transmission = min(limit.r, min(limit.g, limit.b));
+    let through = min(1.0 - blended(shown, alpha).a, max_transmission);
     return vec4(both - through * behind, 1.0 - through);
 }
