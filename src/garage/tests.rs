@@ -1754,6 +1754,36 @@ fn a_tank_pivot_survives_brief_wheel_lift() {
 }
 
 #[test]
+#[ignore = "requires community Magma and its parts in RA2_GAME_DIR"]
+fn magma_stays_upright_through_a_left_turn_and_release() {
+    let (mut app, robot) = native_garage("Robot Designs/Magma.bot");
+    for _ in 0..360 {
+        app.update();
+    }
+    let body = app.world().resource::<Garage>().bodies[0];
+    let rotation = |app: &App| app.world().get::<Transform>(body).unwrap().rotation;
+    let mut last = (rotation(&app) * Vec3::NEG_Z).xz();
+    let mut yaw = 0.;
+    let mut peak = 0_f32;
+    press_native_keys(&mut app, &robot, &[203]);
+    for tick in 0..600 {
+        if tick == 240 {
+            press_native_keys(&mut app, &robot, &[]);
+        }
+        app.update();
+        let orientation = rotation(&app);
+        peak = peak.max((orientation * Vec3::Y).angle_between(Vec3::Y).to_degrees());
+        if tick < 240 {
+            let nose = (orientation * Vec3::NEG_Z).xz();
+            yaw -= last.perp_dot(nose).atan2(last.dot(nose)).to_degrees();
+            last = nose;
+        }
+    }
+    assert!(yaw > 720., "Magma turned {yaw:.2} degrees");
+    assert!(peak < 80., "Magma tilted {peak:.2} degrees");
+}
+
+#[test]
 #[ignore = "requires community 101 and its locking track motors in RA2_GAME_DIR"]
 fn locked_tracks_start_flat_and_drive_a_pivot_without_rolling_over() {
     let peak = check_stick_turns("Robot Designs/101 - Rob.bot", 240, |tilt, turn| {
