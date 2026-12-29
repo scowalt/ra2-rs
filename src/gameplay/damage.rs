@@ -265,6 +265,7 @@ pub(crate) fn contacts(
         &RapierRigidBodySet,
     )>,
     poses: Query<(&Transform, &Velocity, &ReadWorldMassProperties), With<RobotBody>>,
+    scenery: Query<(&RigidBody, &Collider), Without<RobotBody>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     // One opposing assembly is one impact source even when several of its
@@ -380,11 +381,29 @@ pub(crate) fn contacts(
                         else {
                             continue;
                         };
-                        let (opponent, opponent_tool) = profiles
+                        let (mut opponent, opponent_tool) = profiles
                             .get(&other)
                             .and_then(|parts| parts.get(other_subshape as usize))
                             .copied()
                             .unwrap_or_default();
+                        // Free spinners strike independently. Use the disc's
+                        // inertia (45a5a0) and the arena's material response.
+                        // Locked arms and wheels still brake the whole assembly.
+                        let (strength, calibration) =
+                            if garage.damage.bodies[body].spinner_friction.is_some()
+                                && n.y.abs() <= 0.4
+                                && let Ok((RigidBody::Fixed, shape)) = scenery.get(other)
+                                && shape.raw.as_trimesh().is_some()
+                            {
+                                opponent.material = ContactMaterial::Arenium;
+                                let inverse = va.inverse_mass(p, n) + vb.inverse_mass(p, n);
+                                (
+                                    impact_damage(speed, inverse, 1.),
+                                    crate::config::GarageConfig::default().impact_damage_scale,
+                                )
+                            } else {
+                                (strength, 0.1)
+                            };
                         let outward = if entity == a { n } else { -n };
                         let other_velocity = if entity == a { velocity_b } else { velocity_a };
                         // An extender on the moving output shares the tool's
@@ -400,9 +419,8 @@ pub(crate) fn contacts(
                             -other_velocity.dot(outward),
                             speed,
                         );
-                        // Keep the separately calibrated solver conversion; native default material is .1.
                         let amount = opponent.response(solid.profile, strength, speed)
-                            * (garage.tuning.impact_damage_scale / 0.1)
+                            * (garage.tuning.impact_damage_scale / calibration)
                             * recoil;
                         // Floor and walls share one collider in the original garage.
                         let sector = outward.to_array().map(|v| (v * 4.).round() as i8);
