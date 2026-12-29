@@ -1282,13 +1282,13 @@ mod tests {
         };
         let wheel_part = candidate(&editor, &catalog, &wheel_pick, Some(&assembly)).unwrap();
         assert_eq!(wheel_part.parent_mount, 3); // ztek's axle_M -> wheel's Axle_F
-        // Move the entire plugged-in axle beyond the panel, then separate the
-        // wheel along its socket axis. The first pose has support, the second does not.
+        // Z-Tek's axle ignores height. Only a position shift pulls the wheel off it.
         let beyond_panel = Mat4::from_translation(Vec3::X * 2.);
         let axle = beyond_panel * assembly.parts[3].transform;
-        for offset in [0., 1.] {
+        for (height, gap) in [(0., 0.), (1., 0.), (1., 1.)] {
             let mut placed = wheel_part.clone();
-            placed.mounting.offset = offset;
+            placed.mounting.offset = height;
+            placed.mounting.position += Vec3::X * gap;
             let (pose, resolved) = freeze_candidate(&editor, &catalog, placed.clone()).unwrap();
             let fit = validate_using(
                 &editor,
@@ -1301,7 +1301,11 @@ mod tests {
                 &catalog.collisions,
                 &mut Vec::new(),
             );
-            assert_eq!(fit.is_ok(), offset == 0., "wheel offset {offset}: {fit:?}");
+            assert_eq!(
+                fit.is_ok(),
+                gap == 0.,
+                "height {height}, gap {gap}: {fit:?}"
+            );
         }
         editor.document.robot.components.push(wheel_part);
         assert!(
