@@ -6,7 +6,7 @@ use arena_net::{
     textures::{Paint, TextureRef, validate},
 };
 use arena_runtime::content::{
-    FileTextures, TextureOverrides, TextureSource, texture_extension, texture_name,
+    RobotTextures, TextureOverrides, TextureSource, texture_extension, texture_name,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -37,11 +37,24 @@ impl Textures {
         catalog: &Catalog,
     ) -> Vec<(Digest, Arc<[u8]>)> {
         let mut found = BTreeMap::new();
-        for t in &textures {
+        // Announcements can arrive before the BOT. Try the listed models in order;
+        // only a matching digest can save a download.
+        let files = RobotTextures::new(textures.iter().map(|t| {
+            catalog
+                .components
+                .get(&t.component)
+                .map(|a| a.source.as_path())
+        }));
+        for (i, t) in textures.iter().enumerate() {
             if found.contains_key(&t.digest) {
                 continue;
             }
-            if let Some(bytes) = self.download(&t.digest).or_else(|| own_file(t, catalog)) {
+            let own_file = || {
+                let model = &catalog.components.get(&t.component)?.source;
+                let bytes = files.for_model(i, model).read(&t.file).ok()?.bytes;
+                (blake3::hash(&bytes) == t.digest).then(|| bytes.into())
+            };
+            if let Some(bytes) = self.download(&t.digest).or_else(own_file) {
                 found.insert(t.digest, bytes);
             }
         }
@@ -97,19 +110,22 @@ pub(super) fn collect(
     let mut textures: Vec<TextureRef> = vec![];
     let mut content = vec![];
     let mut too_large = vec![];
-    for component in robot.components.iter().filter(|c| c.class != "SmartZone") {
+    let sources = crate::content::robots::textures(robot, catalog);
+    for (i, component) in robot.components.iter().enumerate() {
+        if component.class == "SmartZone" {
+            continue;
+        }
         let key = ra2_formats::components::normalize(&component.definition);
         let Some(asset) = catalog.components.get(&key) else {
             continue;
         };
-        let Some(files) = asset.source.parent().map(FileTextures::new) else {
-            continue;
-        };
-        let materials = asset.model.materials.values();
-        for material in materials.flat_map(|m| std::iter::once(m).chain(m.submaterials.values())) {
-            let Some(texture) = &material.texture else {
-                continue;
-            };
+        let files = sources.for_model(i, &asset.source);
+        let materials = asset
+            .model
+            .materials
+            .values()
+            .flat_map(|m| std::iter::once(m).chain(m.submaterials.values()));
+        for texture in materials.flat_map(|m| m.texture.iter().chain(&m.reflection_texture)) {
             let file = texture_name(&texture.file);
             if !seen.insert((key.clone(), file.clone())) {
                 continue;
@@ -135,12 +151,6 @@ pub(super) fn collect(
         }
     }
     (textures.into_iter().zip(content).collect(), too_large)
-}
-
-fn own_file(t: &TextureRef, catalog: &Catalog) -> Option<Arc<[u8]>> {
-    let folder = catalog.components.get(&t.component)?.source.parent()?;
-    let bytes = FileTextures::new(folder).read(&t.file).ok()?.bytes;
-    (blake3::hash(&bytes) == t.digest).then(|| bytes.into())
 }
 
 /// Reads the size before decoding: a small file can claim an enormous image.
