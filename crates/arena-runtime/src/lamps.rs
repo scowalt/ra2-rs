@@ -1,0 +1,256 @@
+//! The lamps of an arena file, which light robots and every surface without baked light.
+//! The original gives them to Direct3D as point lights. A lamp fades with distance only if the file
+//! says so, and then by its own formula. Bevy's point lights always fade with the square of the
+//! distance. The original also mixes light and color as they are displayed, so half the light is
+//! half the shown color.
+use arena_core::Material;
+use bevy::{
+    asset::embedded_asset,
+    camera::visibility::RenderLayers,
+    pbr::{ExtendedMaterial, MaterialExtension},
+    prelude::*,
+    render::render_resource::{AsBindGroup, ShaderType},
+    shader::{ShaderRef, load_shader_library},
+};
+
+/// Direct3D 8 takes no more.
+const MOST: usize = 8;
+
+/// The light that is everywhere. The original sets it once, when it starts Direct3D (58f3b0).
+const AMBIENT: f32 = 38. / 255.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct Lamp {
+    position: Vec3,
+    light: Vec3,
+    /// What it adds to a highlight.
+    glare: Vec3,
+    /// What divides the light at a distance d: x + y·d + z·d².
+    fade: Vec3,
+}
+
+impl Lamp {
+    /// `end` is where the file says that the light ends, if it fades at all. The factors are the
+    /// ones the original passes on, so a robot close to a fading lamp gets more than its full light.
+    /// The original dims the light by the lamp's intensity, but not the highlight.
+    pub fn new(position: Vec3, color: Vec3, intensity: f32, end: Option<f32>) -> Self {
+        Self {
+            position,
+            light: color * intensity,
+            glare: color,
+            fade: end.map_or(Vec3::X, |end| Vec3::new(0.4, 3. / end, 40. / (end * end))),
+        }
+    }
+}
+
+/// What a surface without a texture or a highlight looks like in the light of the lamps.
+/// `lamps.wesl` does the same.
+pub fn shade(lamps: &[Lamp], point: Vec3, normal: Vec3, color: Vec3, ambient: Vec3) -> Vec3 {
+    let light = lamps
+        .iter()
+        .map(|lamp| {
+            let to_lamp = lamp.position - point;
+            let distance = to_lamp.length();
+            let facing = normal.dot(to_lamp.normalize_or_zero()).max(0.);
+            lamp.light * facing / lamp.fade.dot(Vec3::new(1., distance, distance * distance))
+        })
+        .sum::<Vec3>();
+    (ambient * AMBIENT + color * light).min(Vec3::ONE)
+}
+
+/// Lights every mesh on its `RenderLayers` that is not `unlit`, in place of Bevy's lights.
+#[derive(Component)]
+#[require(RenderLayers)]
+pub struct Lamps(pub Vec<Lamp>);
+
+/// What the mesh's material makes of the light, apart from its color.
+#[derive(Component, Clone, Copy, Debug, ShaderType)]
+pub struct Finish {
+    ambient: Vec3,
+    highlight: Vec3,
+    power: f32,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self {
+            ambient: Vec3::ONE * AMBIENT,
+            highlight: Vec3::ZERO,
+            power: 1.,
+        }
+    }
+}
+
+impl From<&Material> for Finish {
+    fn from(material: &Material) -> Self {
+        let plain = Self {
+            ambient: Vec3::from_array(material.ambient) * AMBIENT,
+            ..default()
+        };
+        material.highlight.map_or(plain, |spot| Self {
+            highlight: spot.color.into(),
+            power: spot.power,
+            ..plain
+        })
+    }
+}
+
+pub type LampMaterial = ExtendedMaterial<StandardMaterial, LampLight>;
+
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+pub struct LampLight {
+    #[uniform(100)]
+    lamps: LampUniform,
+}
+
+#[derive(ShaderType, Clone, Debug)]
+struct LampUniform {
+    lamps: [Lamp; MOST],
+    finish: Finish,
+    count: u32,
+}
+
+impl MaterialExtension for LampLight {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://arena_runtime/lamps.wesl".into()
+    }
+}
+
+/// Both kinds of light: of the lamps, and baked.
+pub struct LampPlugin;
+impl Plugin for LampPlugin {
+    fn build(&self, app: &mut App) {
+        load_shader_library!(app, "displayed.wesl");
+        embedded_asset!(app, "lamps.wesl");
+        app.add_plugins((
+            crate::baked_light::BakedLightPlugin,
+            MaterialPlugin::<LampMaterial>::default(),
+        ))
+        .add_systems(PostUpdate, light_meshes);
+    }
+}
+
+/// `displayed.wesl` returns premultiplied colors.
+pub(crate) fn blend_as_displayed(material: &mut StandardMaterial) {
+    if material.alpha_mode == AlphaMode::Blend {
+        material.alpha_mode = AlphaMode::Premultiplied;
+    }
+}
+
+fn light_meshes(
+    mut commands: Commands,
+    scenes: Query<(&Lamps, &RenderLayers)>,
+    meshes: Query<
+        (
+            Entity,
+            &MeshMaterial3d<StandardMaterial>,
+            &RenderLayers,
+            Option<&Finish>,
+        ),
+        Without<crate::baked_light::BakedLight>,
+    >,
+    standard: Res<Assets<StandardMaterial>>,
+    mut lit: ResMut<Assets<LampMaterial>>,
+) {
+    for (Lamps(scene), layers) in &scenes {
+        let mut lamps = [Lamp::default(); MOST];
+        let count = scene.len().min(MOST);
+        lamps[..count].copy_from_slice(&scene[..count]);
+        for (entity, material, on, finish) in &meshes {
+            let Some(mut base) = standard.get(material).filter(|m| !m.unlit).cloned() else {
+                continue;
+            };
+            if !on.intersects(layers) {
+                continue;
+            }
+            blend_as_displayed(&mut base);
+            let material = lit.add(LampMaterial {
+                base,
+                extension: LampLight {
+                    lamps: LampUniform {
+                        lamps,
+                        finish: finish.copied().unwrap_or_default(),
+                        count: count as u32,
+                    },
+                },
+            });
+            commands
+                .entity(entity)
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert(MeshMaterial3d(material));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn light(lamps: &[Lamp], point: Vec3, normal: Vec3) -> Vec3 {
+        shade(lamps, point, normal, Vec3::ONE, Vec3::ZERO)
+    }
+
+    #[test]
+    fn a_lamp_fades_only_if_the_file_says_so() {
+        let at = |distance: f32, end| {
+            let lamp = Lamp::new(Vec3::Y * distance, Vec3::new(1., 0.5, 0.), 0.5, end);
+            light(&[lamp], Vec3::ZERO, Vec3::Y).x
+        };
+        assert_eq!(at(1., None), 0.5);
+        assert_eq!(at(100., None), 0.5);
+        // The three factors that the original passed to Direct3D for a lamp of Bridge of Doom.
+        let fade = Lamp::new(Vec3::ZERO, Vec3::ONE, 1., Some(393.7008)).fade;
+        assert!(
+            fade.abs_diff_eq(Vec3::new(0.4, 0.0076, 0.0003), 0.00005),
+            "{fade}"
+        );
+        assert!((at(393.7008, Some(393.7008)) - 0.5 / 43.4).abs() < 1e-5);
+        assert_eq!(at(1., Some(393.7008)), 1., "more than the full light");
+    }
+
+    #[test]
+    fn lamps_add_up_to_white_and_never_reach_a_far_side() {
+        let lamps = [
+            Lamp::new(Vec3::Y, Vec3::X, 0.8, None),
+            Lamp::new(Vec3::Y * 9., Vec3::new(0.8, 0.5, 0.), 1., None),
+            Lamp::new(Vec3::NEG_Y, Vec3::ONE, 1., None),
+        ];
+        assert_eq!(light(&lamps, Vec3::ZERO, Vec3::Y), Vec3::new(1., 0.5, 0.));
+        assert_eq!(light(&lamps, Vec3::ZERO, Vec3::X), Vec3::ZERO);
+        assert_eq!(light(&lamps, Vec3::Y, Vec3::X), Vec3::ZERO, "at a lamp");
+        // Roadblock's sign shows 21 of its 238 there: the file gives it an ambient color of 0.588.
+        let unlit = shade(&lamps, Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::splat(0.588));
+        assert!(unlit.abs_diff_eq(Vec3::splat(21. / 238.), 0.001), "{unlit}");
+    }
+
+    #[test]
+    fn lamps_take_over_their_own_scene_and_leave_flames_alone() {
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<LampMaterial>>()
+            .add_systems(PostUpdate, light_meshes);
+        let world = app.world_mut();
+        world.spawn((
+            Lamps(vec![Lamp::new(Vec3::Y, Vec3::ONE, 1., None)]),
+            RenderLayers::layer(3),
+        ));
+        let mut mesh = |unlit, layer| {
+            let material = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial { unlit, ..default() });
+            world
+                .spawn((MeshMaterial3d(material), RenderLayers::layer(layer)))
+                .id()
+        };
+        let [robot, flame, workshop] = [mesh(false, 3), mesh(true, 3), mesh(false, 7)];
+        app.update();
+        let lit = |mesh| app.world().get::<MeshMaterial3d<LampMaterial>>(mesh);
+        let old = |mesh| app.world().get::<MeshMaterial3d<StandardMaterial>>(mesh);
+        assert!(old(robot).is_none() && old(flame).is_some() && old(workshop).is_some());
+        assert!(lit(flame).is_none() && lit(workshop).is_none());
+        let materials = app.world().resource::<Assets<LampMaterial>>();
+        let lamps = &materials.get(lit(robot).unwrap()).unwrap().extension.lamps;
+        assert_eq!(lamps.count, 1);
+        assert_eq!(lamps.lamps[0].position, Vec3::Y);
+    }
+}

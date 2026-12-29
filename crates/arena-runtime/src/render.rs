@@ -1,6 +1,10 @@
 //! Neutral model -> reusable GPU assets -> any number of scene instances.
-use crate::content::{TextureSource, texture_name};
-use arena_core::{Material, Model, Texture};
+use crate::{
+    baked_light::BakedLight,
+    content::{TextureSource, texture_name},
+    lamps::{self, Finish, Lamp},
+};
+use arena_core::{Material, Model, Object, Texture};
 use bevy::{
     asset::RenderAssetUsages,
     image::{
@@ -9,7 +13,6 @@ use bevy::{
     },
     light::NotShadowCaster,
     mesh::PrimitiveTopology,
-    pbr::Lightmap,
     prelude::*,
     render::render_resource::TextureFormat,
 };
@@ -22,6 +25,20 @@ pub struct RenderSettings {
     /// use their real alpha mask, without this global transparency approximation.
     pub opacity_map_alpha: f32,
     pub glass: Glass,
+    /// Whether light maps and vertex colors replace the lamps, as they do in the original's arenas.
+    pub baked_light: bool,
+    /// The lamps that reach a model which never moves. Every vertex gets their light once, as the
+    /// original computes it each frame, and the surface counts as baked from then on. Surfaces
+    /// with a highlight stay with `LampPlugin`.
+    pub lamps: Vec<Lamp>,
+}
+impl RenderSettings {
+    pub fn arena() -> Self {
+        Self {
+            baked_light: true,
+            ..default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +71,8 @@ impl Default for RenderSettings {
             roughness: 0.85,
             opacity_map_alpha: 0.18,
             glass: Glass::Automatic,
+            baked_light: false,
+            lamps: vec![],
         }
     }
 }
@@ -156,10 +175,11 @@ struct Part {
     object: usize,
     name: String,
     transform: Mat4,
+    baked: Option<BakedLight>,
+    finish: Finish,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     glass: bool,
-    lightmap: Option<Handle<Image>>,
 }
 
 #[derive(Clone)]
@@ -214,15 +234,13 @@ impl PreparedModel {
                 Transform::from_matrix(part.transform),
                 bevy::camera::visibility::RenderLayers::layer(layer),
                 ChildOf(root),
+                part.finish,
             ));
             if part.glass {
                 entity.insert(NotShadowCaster);
             }
-            if let Some(image) = &part.lightmap {
-                entity.insert(Lightmap {
-                    image: image.clone(),
-                    ..default()
-                });
+            if let Some(light) = &part.baked {
+                entity.insert(light.clone());
             }
             objects.push((part.object, entity.id()));
         }
@@ -245,13 +263,6 @@ fn alpha_mask(material: &Material) -> bool {
                 && color.offset.abs_diff_eq(opacity.offset, 0.00001)
                 && (color.rotation - opacity.rotation).abs() < 0.00001
         })
-}
-
-fn mapped_uv(point: Vec2, texture: &Texture) -> [f32; 2] {
-    let uv = Vec2::new(point.x, 1.0 - point.y) * texture.scale;
-    let (sin, cos) = texture.rotation.sin_cos();
-    let mapped = Vec2::new(cos * uv.x - sin * uv.y, sin * uv.x + cos * uv.y) + texture.offset;
-    [mapped.x, 1.0 - mapped.y]
 }
 
 pub fn prepare_model(
@@ -310,8 +321,8 @@ pub fn prepare_model(
                 }
                 _ => None,
             };
-            let lightmap = pane
-                .and(material.self_illumination_texture.as_ref())
+            let light_map = (material.self_illumination_texture.as_ref())
+                .filter(|_| settings.baked_light)
                 .and_then(|map| load(map).map(|image| (map, image)));
             let automatic = matches!(settings.glass, Glass::Automatic);
             let glass = pane.is_some()
@@ -331,7 +342,7 @@ pub fn prepare_model(
             } else {
                 material.color
             };
-            let mut surface = StandardMaterial {
+            let surface = StandardMaterial {
                 base_color: Color::srgba(color[0], color[1], color[2], alpha),
                 base_color_texture: texture,
                 perceptual_roughness: settings.roughness,
@@ -347,13 +358,8 @@ pub fn prepare_model(
                 depth_bias: pane.map_or(0., Pane::depth_bias),
                 ..default()
             };
-            if lightmap.is_some() {
-                // The map stores display colors, not physical light intensities.
-                surface.lightmap_exposure = bevy::camera::Exposure::default().exposure().recip();
-                surface.reflectance = 0.;
-            }
             let clear = pane.is_some() || (automatic && surface.alpha_mode == AlphaMode::Blend);
-            handles.insert((id, sub), (materials.add(surface), clear, lightmap));
+            handles.insert((id, sub), (materials.add(surface), clear, light_map));
         }
     }
     let mut parts = vec![];
@@ -377,47 +383,62 @@ pub fn prepare_model(
         for (sub, faces) in groups {
             let mat = material.submaterials.get(&sub).unwrap_or(material);
             let key = (object.material, sub);
-            let (surface, glass, map) = &handles[&key];
+            let (surface, glass, light_map) = &handles[&key];
             let mut handle = surface;
-            let lightmap = map.as_ref().and_then(|(t, image)| {
-                let channel = object.uv_channels.get(&t.channel)?;
-                (channel.faces.len() == object.faces.len()).then_some((*t, channel, image))
-            });
             let mut positions = vec![];
             let mut normals = vec![];
             let mut uv = vec![];
-            let mut uv2 = vec![];
+            let mut light_uv = vec![];
+            let baked_colors = object.colors.as_ref().filter(|_| settings.baked_light);
+            // A highlight moves with the camera, so it cannot be computed once.
+            let lamps = Some(&settings.lamps).filter(|l| {
+                !l.is_empty()
+                    && light_map.is_none()
+                    && baked_colors.is_none()
+                    && mat.highlight.is_none()
+            });
+            let tint = Vec3::from_array(if mat.texture.is_some() {
+                [1.; 3]
+            } else {
+                mat.color
+            });
+            let mut colors = vec![];
             for &(index, face) in &faces {
                 for i in 0..3 {
                     positions.push(object.vertices[face.vertices[i]].to_array());
                     normals.push(face.normals[i].to_array());
-                    let mut point = Vec2::from_array(face.uv[i]);
-                    if let Some(t) = &mat.texture {
-                        if t.channel > 1
-                            && let Some(channel) = object.uv_channels.get(&t.channel)
-                            && let Some(face) = channel.faces.get(index)
-                        {
-                            point = channel.vertices[face[i]];
-                        }
-                        uv.push(mapped_uv(point, t));
-                    } else {
-                        uv.push(point.to_array());
+                    uv.push(match &mat.texture {
+                        Some(texture) => texture_uv(object, index, i, texture),
+                        None => face.uv[i],
+                    });
+                    if let Some((texture, _)) = light_map {
+                        light_uv.push(texture_uv(object, index, i, texture));
                     }
-                    if let Some((t, channel, _)) = lightmap {
-                        uv2.push(mapped_uv(channel.vertices[channel.faces[index][i]], t));
+                    if let Some(baked) = baked_colors {
+                        let [r, g, b] = baked.vertices[baked.faces[index][i]];
+                        colors.push([r, g, b, 1.]);
+                    }
+                    if let Some(lamps) = lamps {
+                        let point = object.vertices[face.vertices[i]];
+                        let normal = object.transform.transform_vector3(face.normals[i]);
+                        let shade = lamps::shade(
+                            lamps,
+                            object.transform.transform_point3(point),
+                            normal.normalize_or_zero(),
+                            tint,
+                            mat.ambient.into(),
+                        );
+                        colors.push(shade.extend(1.).to_array());
                     }
                 }
             }
-            let mut mesh = Mesh::new(
+            let mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
             )
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-            if lightmap.is_some() {
-                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv2);
-            }
             // Only the mesh's own flag counts: the original ignores the material's. Bevy's
             // `double_sided` stays off, because it turns normals round by winding and the
             // original lights both sides by the normals in the file.
@@ -432,14 +453,41 @@ pub fn prepare_model(
                 object: object_index,
                 name: format!("{} / {}", object.name, mat.name),
                 transform: object.transform,
-                mesh: meshes.add(mesh),
+                finish: mat.into(),
+                baked: (light_map.is_some() || !colors.is_empty()).then(|| BakedLight {
+                    light_map: light_map.as_ref().map(|(_, image)| image.clone()),
+                }),
+                mesh: meshes.add(with_baked_light(mesh, light_uv, colors)),
                 material: handle.clone(),
                 glass: *glass,
-                lightmap: lightmap.map(|(_, _, image)| image.clone()),
             });
             stats.meshes += 1;
             stats.triangles += faces.len();
         }
     }
     Ok(PreparedModel { parts, stats })
+}
+
+/// Where a texture lies on one corner of a face, for a V axis that points down.
+fn texture_uv(object: &Object, face: usize, corner: usize, texture: &Texture) -> [f32; 2] {
+    let mut point = Vec2::from_array(object.faces[face].uv[corner]);
+    if texture.channel > 1
+        && let Some(channel) = object.uv_channels.get(&texture.channel)
+        && let Some(face) = channel.faces.get(face)
+    {
+        point = channel.vertices[face[corner]];
+    }
+    let source = Vec2::new(point.x, 1.0 - point.y) * texture.scale;
+    let mapped = Vec2::from_angle(texture.rotation).rotate(source) + texture.offset;
+    [mapped.x, 1.0 - mapped.y]
+}
+
+fn with_baked_light(mut mesh: Mesh, light_uv: Vec<[f32; 2]>, colors: Vec<[f32; 4]>) -> Mesh {
+    if !light_uv.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, light_uv);
+    }
+    if !colors.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    }
+    mesh
 }

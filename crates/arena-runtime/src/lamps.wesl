@@ -1,0 +1,64 @@
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::view,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
+};
+import bevy_render::color_operations::linear_to_srgb;
+import arena_runtime::displayed::blended;
+
+struct Lamp {
+    position: vec3<f32>,
+    light: vec3<f32>,
+    glare: vec3<f32>,
+    fade: vec3<f32>,
+};
+
+struct Finish {
+    ambient: vec3<f32>,
+    highlight: vec3<f32>,
+    power: f32,
+};
+
+struct Lamps {
+    lamps: array<Lamp, 8>,
+    finish: Finish,
+    count: u32,
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> scene: Lamps;
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(in, is_front);
+    let color = alpha_discard(
+        pbr.material.flags,
+        pbr.material.alpha_cutoff,
+        pbr.material.base_color,
+    );
+
+    // The original turns off Direct3D's local viewer (58f39f): a highlight takes the camera's own
+    // direction at every point.
+    let to_viewer = view.world_from_view[2].xyz;
+    var light = scene.finish.ambient;
+    var highlight = vec3(0.0);
+    for (var i = 0u; i < scene.count; i++) {
+        let lamp = &scene.lamps[i];
+        let to_lamp = (*lamp).position - in.world_position.xyz;
+        let distance = max(length(to_lamp), 0.0001);
+        let fade = dot((*lamp).fade, vec3(1.0, distance, distance * distance));
+        let facing = dot(pbr.N, to_lamp / distance);
+        if facing > 0.0 {
+            light += (*lamp).light * facing / fade;
+            let halfway = max(dot(pbr.N, normalize(to_lamp / distance + to_viewer)), 0.0);
+            highlight += (*lamp).glare * scene.finish.highlight
+                * pow(halfway, scene.finish.power) / fade;
+        }
+    }
+
+    let shown = linear_to_srgb(color.rgb) * min(light, vec3(1.0)) + highlight;
+    pbr.material.base_color = blended(min(shown, vec3(1.0)), color.a);
+    var out: FragmentOutput;
+    out.color = main_pass_post_lighting_processing(pbr, pbr.material.base_color);
+    return out;
+}

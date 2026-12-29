@@ -1,7 +1,7 @@
 //! Shared rendering and Rapier adapters for a native articulated robot.
 use super::*;
 use crate::editor::catalog::Catalog;
-use arena_core::{Model, robot::RobotDefinition};
+use arena_core::{Highlight, Model, robot::RobotDefinition};
 use arena_runtime::{
     content::{ComponentTextures, FileTextures, TextureBytes, TextureSource},
     render::{self, RenderSettings, TextureCache},
@@ -398,11 +398,16 @@ pub(crate) fn robot(
         }
         for (i, model) in visual_models {
             let model = if i == 0 {
-                garage
+                let mut model = garage
                     .damage
                     .shell
                     .as_ref()
-                    .map_or(model.clone(), |s| s.model(&model))
+                    .map_or(model.clone(), |s| s.model(&model));
+                let [r, g, b, _, power] = robot.chassis.material_parameters;
+                for material in model.materials.values_mut() {
+                    material.highlight = Highlight::new([r, g, b], power);
+                }
+                model
             } else {
                 model
             };

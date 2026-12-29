@@ -262,6 +262,7 @@ mod tests {
                 ],
                 material: 0,
                 uv_channels: default(),
+                colors: None,
             }],
             ..default()
         };

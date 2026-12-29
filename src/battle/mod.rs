@@ -24,11 +24,14 @@ use crate::{
 pub(crate) use ai::{computer_drives, starts_as_computer};
 pub(crate) use announcer::{Announcer, Scene};
 use arena_core::match_rules::Mode;
+use arena_runtime::baked_light::robot_shadow;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};
 use bevy_rapier3d::prelude::*;
 pub(crate) use blackout::Darkness;
 pub(crate) const LAYER: usize = 10;
 pub(crate) const COUNTDOWN: f32 = 3.;
+/// The arena's own meshes, which cast no shadow on surfaces with baked light.
+pub(crate) const ARENA_LAYER: usize = 15;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
     Setup,
@@ -348,27 +351,15 @@ pub(crate) fn setup(
                 clear_color: ClearColorConfig::Custom(Color::BLACK),
                 ..default()
             },
-            RenderLayers::layer(LAYER),
-            AmbientLight {
-                affects_lightmapped_meshes: false,
-                ..default()
-            },
+            RenderLayers::from_layers(&[LAYER, ARENA_LAYER]),
             Tonemapping::None,
             bevy::core_pipeline::tonemapping::DebandDither::Disabled,
             Msaa::Sample4,
             Transform::default(),
         ))
         .id();
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 7000.,
-            shadow_maps_enabled: true,
-            affects_lightmapped_mesh_diffuse: false,
-            ..default()
-        },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, -0.4, 0.)),
-        RenderLayers::layer(LAYER),
-    ));
+    let sun = Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, -0.4, 0.));
+    commands.spawn(robot_shadow(sun, LAYER));
     refresh_library(&mut session, &options, &catalog, &mut assets);
     match crate::content::arenas::load(&options.game_dir) {
         Ok(arenas) => {

@@ -581,6 +581,7 @@ mod tests {
             faces: vec![],
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         });
         let offset = Vec3::Y * 0.1;
         model.attachments.push(Attachment {
@@ -648,6 +649,7 @@ mod tests {
                 faces: vec![],
                 material: 0,
                 uv_channels: Default::default(),
+                colors: None,
             });
         }
         model.attachments.push(Attachment {

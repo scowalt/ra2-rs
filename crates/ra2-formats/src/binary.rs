@@ -1,7 +1,8 @@
 //! GMI v3. Known records are consumed by schema, not by their unreliable length fields.
 //! Unknown record types fail with a byte offset; we never guess where a next record begins.
 use crate::{
-    ImportReport, ImportedModel, SourceExtension, geometry, properties, reflect, right_handed,
+    ImportReport, ImportedModel, SourceExtension, geometry, has_file, properties, reflect,
+    right_handed,
 };
 use arena_core::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,16 +179,14 @@ impl Reader<'_> {
             self.u32()?;
             let name = self.string()?;
             let _class = self.string()?;
-            self.take(4)?; // ambient
-            let rgb = self.take(4)?;
-            let color = [
-                rgb[0] as f32 / 255.0,
-                rgb[1] as f32 / 255.0,
-                rgb[2] as f32 / 255.0,
-            ];
-            self.take(4)?; // specular
-            self.f32()?;
-            self.f32()?; // shine, strength
+            let mut rgb = || -> Result<[f32; 3]> {
+                let rgb = self.take(4)?;
+                Ok([rgb[0], rgb[1], rgb[2]].map(|c| c as f32 / 255.0))
+            };
+            let (ambient, color, specular) = (rgb()?, rgb()?, rgb()?);
+            let (shine, strength) = (self.f32()?, self.f32()?);
+            // What the original passes to Direct3D.
+            let highlight = Highlight::new(specular.map(|c| c * strength), shine * 100.);
             let alpha = 1.0 - self.f32()?.clamp(0.0, 1.0);
             self.f32()?;
             self.u32()?; // wire, shading
@@ -221,20 +220,23 @@ impl Reader<'_> {
                 .iter()
                 .find(|(kind, _)| *kind == 6)
                 .map(|(_, t)| t.clone());
+            // 3ds Max calls slot 5 self-illumination. The arenas keep their light maps there.
             let self_illumination_texture = textures
                 .iter()
-                .find(|(kind, _)| *kind == 5)
+                .find(|(kind, t)| *kind == 5 && has_file(t))
                 .map(|(_, t)| t.clone());
             materials.insert(
                 index,
                 Material {
                     name,
                     color,
+                    ambient,
                     alpha,
                     two_sided,
                     texture,
                     opacity_texture,
                     self_illumination_texture,
+                    highlight,
                     submaterials,
                 },
             );
@@ -367,13 +369,17 @@ impl Reader<'_> {
             }
         }
         self.context = format!("mesh {name}: vertex colors");
-        for _ in 0..color_count {
-            self.vector()?;
-        }
+        let mut colors = None;
         if color_count > 0 {
-            for _ in 0..face_count {
-                self.indices(color_count)?;
+            let mut vertices = Vec::with_capacity(color_count);
+            for _ in 0..color_count {
+                vertices.push(self.vector()?.to_array());
             }
+            let mut faces = Vec::with_capacity(face_count);
+            for _ in 0..face_count {
+                faces.push(self.indices(color_count)?);
+            }
+            colors = Some(VertexColors { vertices, faces });
         }
         self.context = format!("mesh {name}: normals");
         let mut raw_normals = Vec::with_capacity(indices.len());
@@ -455,6 +461,7 @@ impl Reader<'_> {
             faces,
             material: material_id.max(0) as usize,
             uv_channels,
+            colors,
         })
     }
     fn bodies(&mut self, depth: usize) -> Result<Vec<Body>> {
@@ -797,11 +804,15 @@ pub(crate) fn omni_lights(report: &ImportReport) -> Result<Vec<crate::scene::Omn
         let rgb = reader.take(4)?;
         let color = [rgb[0], rgb[1], rgb[2]].map(|c| c as f32 / 255.);
         let intensity = reader.f32()?;
+        reader.take(12)?; // Aspect ratio, hotspot and falloff of a spotlight.
+        let (_start, end, _target) = (reader.f32()?, reader.f32()?, reader.f32()?);
+        let fades = reader.take(1)?[0] != 0;
         if kind == 0 && lit {
             out.push(crate::scene::OmniLight {
                 position,
                 color,
                 intensity,
+                end: Some(end).filter(|end| fades && *end > 0.),
             });
         }
     }
@@ -812,7 +823,7 @@ pub(crate) fn omni_lights(report: &ImportReport) -> Result<Vec<crate::scene::Omn
 mod tests {
     use super::*;
 
-    fn light(kind: u32, lit: u32) -> SourceExtension {
+    fn light(kind: u32, lit: u32, fades: u8) -> SourceExtension {
         let mut bytes = vec![];
         let mut words = |values: &[u32]| {
             for v in values {
@@ -827,6 +838,8 @@ mod tests {
         words(&[1., 0., 0., 0., 1., 0., 0., 0., 1., 3., 7., -9.].map(f32::to_bits));
         words(&[0, kind, 0, lit]);
         words(&[u32::from_le_bytes([255, 51, 0, 0]), 0.8f32.to_bits()]);
+        words(&[-1., 0., 0., 200., 400., -0.0254].map(f32::to_bits));
+        bytes.push(fades);
         SourceExtension {
             node_type: 5,
             offset: 0,
@@ -837,16 +850,22 @@ mod tests {
     #[test]
     fn only_lit_omni_lights_are_read_in_right_handed_space() {
         let report = ImportReport {
-            extensions: vec![light(0, 1), light(0, 0), light(1, 1)],
+            extensions: vec![
+                light(0, 1, 0),
+                light(0, 1, 1),
+                light(0, 0, 0),
+                light(1, 1, 0),
+            ],
             ..Default::default()
         };
         assert_eq!(
             omni_lights(&report).unwrap(),
-            [crate::scene::OmniLight {
+            [None, Some(400.)].map(|end| crate::scene::OmniLight {
                 position: Vec3::new(3., 7., 9.),
                 color: [1., 0.2, 0.],
                 intensity: 0.8,
-            }]
+                end,
+            })
         );
     }
 
@@ -973,6 +992,7 @@ mod tests {
                 position: Vec3::new(3., 7., 9.),
                 color: [1.; 3],
                 intensity: 1.5,
+                end: None,
             }]
         );
     }

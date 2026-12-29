@@ -230,7 +230,7 @@ pub fn setup(
                 brightness: AMBIENT,
                 ..default()
             })
-            .with_child(camera_light(layer));
+            .with_child(camera_light(&[layer]));
     }
     commands.insert_resource(View {
         pose: Transform::default(),
