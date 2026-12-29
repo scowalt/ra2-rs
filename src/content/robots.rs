@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod texture_tests;
+pub(crate) mod texture_tests;
 
 use crate::editor::catalog::Catalog;
 use arena_core::robot::RobotDefinition;

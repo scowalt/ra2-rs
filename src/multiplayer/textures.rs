@@ -221,6 +221,31 @@ mod tests {
         assert!(check("a.tga", &tga).is_err());
     }
 
+    #[test]
+    fn an_extra_local_map_does_not_hide_the_verified_owners_paint() {
+        use crate::content::robots;
+        use arena_runtime::content::ComponentTextures;
+        let (robot, catalog) = robots::texture_tests::robot("peer-maps");
+        let extra = catalog.root.join("bar/maps/steel.bmp");
+        std::fs::remove_file(&extra).unwrap();
+        let (paint, _) = collect(&robot, &catalog);
+        assert_eq!(paint.len(), 1);
+        let (arm, expected) = paint.into_iter().next().unwrap();
+        std::fs::write(extra, bmp(1, [0, 255, 0])).unwrap();
+        let mut peer = Textures::default();
+        let found = peer.declare(1, vec![arm.clone()], &catalog);
+        assert_eq!(found.len(), 1, "an identical copy is available locally");
+        let source = ComponentTextures {
+            files: robots::textures(&robot, &catalog)
+                .for_model(2, &catalog.components[&arm.component].source),
+            component: &arm.component,
+            overrides: &peer.overrides(1),
+        };
+        let shown = source.read(&arm.file).unwrap();
+        std::fs::remove_dir_all(catalog.root).unwrap();
+        assert_eq!(shown.bytes, &*expected);
+    }
+
     fn check_shared_image(name: &str, component: &str, folder: &str, file: &str) {
         let root = crate::test_assets::game_dir();
         let catalog = Catalog::load(&root, &mut Default::default()).unwrap();
