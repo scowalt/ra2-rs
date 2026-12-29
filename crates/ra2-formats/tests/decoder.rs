@@ -359,6 +359,12 @@ fn ascii_light_maps_and_vertex_colors() {
 {{
 *MESH_FACE 0 A: 0 B: 1 C: 2 *MESH_MTLID 0
 }}
+*MESH_NORMALS
+{{
+*MESH_FACENORMAL 0 0 1 0
+*MESH_VERTEXNORMAL 0 0 2.72271 0
+*MESH_VERTEXNORMAL 1 0 0 -0.5
+}}
 *MESH_CVERTLIST
 {{
 *MESH_VERTCOL 0 1.0 0.5 0.0
@@ -385,6 +391,10 @@ fn ascii_light_maps_and_vertex_colors() {
     assert_eq!(map.offset.to_array(), [0.25, 0.5]);
     assert_eq!(map.scale.to_array(), [2.0, 3.0]);
     assert_hazard_cover(&model.materials[&0]);
+    assert_eq!(
+        model.objects[0].faces[0].normals,
+        [Vec3::Y * 2.72271, Vec3::Z * 0.5, Vec3::Y]
+    );
     let colors = model.objects[0].colors.as_ref().unwrap();
     assert_eq!(colors.vertices, [[1.0, 0.5, 0.0], [0.0, 0.0, 1.0]]);
     assert_eq!(colors.faces, [[1, 0, 0]]);

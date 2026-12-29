@@ -236,7 +236,7 @@ fn object(node: &Node) -> Result<Option<Object>, String> {
                 normals
                     .entry(face)
                     .or_default()
-                    .push(reflected(vector(value.trim())?).normalize_or_zero());
+                    .push(reflected(vector(value.trim())?));
             }
         }
     }
