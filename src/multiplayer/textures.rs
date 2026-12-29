@@ -211,6 +211,53 @@ mod tests {
         assert!(check("a.tga", &tga).is_err());
     }
 
+    fn check_shared_image(name: &str, component: &str, folder: &str, file: &str) {
+        let root = crate::test_assets::game_dir();
+        let catalog = Catalog::load(&root, &mut Default::default()).unwrap();
+        let robot = crate::test_assets::robot(&format!("Robot Designs/{name}.bot"));
+        let (paint, _) = collect(&robot, &catalog);
+        let expected =
+            std::fs::read(root.join(format!("Components/{folder}/maps/{file}"))).unwrap();
+        let (image, bytes) = paint
+            .iter()
+            .find(|(t, _)| t.component == component && t.file == file)
+            .unwrap_or_else(|| panic!("{name} did not share {file}"));
+        assert_eq!(
+            blake3::hash(bytes),
+            blake3::hash(&expected),
+            "{name} {file}"
+        );
+        let mut peer = Textures::default();
+        let list = paint.iter().map(|(t, _)| t.clone()).collect();
+        let found = peer.declare(1, list, &catalog);
+        assert!(
+            found.iter().any(|(d, _)| *d == image.digest),
+            "unneeded download of {file}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires community Tip Top in RA2_GAME_DIR"]
+    fn community_tip_top_shares_the_drum_reflection() {
+        check_shared_image(
+            "Tip Top",
+            "components/lt_hdrum1.txt",
+            "lt_hdrum",
+            "drumshine.bmp",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires community Elysium in RA2_GAME_DIR"]
+    fn community_elysium_shares_the_steel_shown_on_its_arms() {
+        check_shared_image(
+            "Elysium",
+            "components/flippermaker.txt",
+            "extenders",
+            "steel.bmp",
+        );
+    }
+
     #[test]
     #[ignore = "requires the original robot files"]
     fn every_installed_robot_is_drawn_from_equal_files_without_a_transfer() {
