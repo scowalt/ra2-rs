@@ -8,10 +8,12 @@ use crate::{
 };
 use arena_core::{Body, JointKind, Model};
 use arena_runtime::{
+    baked_light::robot_shadow,
     content::FileTextures,
     lamps::{Lamp, Lamps},
     render::{self, Glass, Pane, RenderSettings, TextureCache},
 };
+use bevy::light::NotShadowReceiver;
 use std::collections::{BTreeMap, BTreeSet};
 /// Hammers, spikes and other jointed parts. They rest inside the fixed scenery, and the
 /// original arena files turn off collisions between the two.
@@ -327,6 +329,39 @@ fn standing_start(point: Mat4) -> Transform {
     let facing = point.transform_vector3(Vec3::NEG_Z).with_y(0.);
     Transform::from_translation(point.w_axis.truncate()).looking_to(facing, Vec3::Y)
 }
+fn takes_shadows(object: &arena_core::Object, receivers: &[[Vec3; 3]]) -> bool {
+    const GAP: f32 = 0.25;
+    let plane = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).normalize_or_zero();
+    let bounds = |triangle: [Vec3; 3]| aabb(triangle.into_iter()).unwrap();
+    let points: Vec<_> = object.positions().collect();
+    object.faces.iter().any(|face| {
+        let face = face.vertices.map(|i| points[i]);
+        let (min, max) = bounds(face);
+        receivers.iter().any(|&receiver| {
+            let normal = plane(receiver);
+            let (low, high) = bounds(receiver);
+            plane(face).dot(normal).abs() > 0.95
+                && (face[0] - receiver[0]).dot(normal).abs() < GAP
+                && (min - GAP).cmple(high).all()
+                && (low - GAP).cmple(max).all()
+        })
+    })
+}
+fn spawn_scenery(
+    commands: &mut Commands,
+    model: &render::PreparedModel,
+    name: &str,
+    parent: Entity,
+    receivers: &[bool],
+) {
+    let (root, parts) = model.spawn_tracked(commands, name, Transform::default(), ARENA_LAYER);
+    commands.entity(root).insert(ChildOf(parent));
+    for (object, part) in parts {
+        if !receivers[object] {
+            commands.entity(part).insert(NotShadowReceiver);
+        }
+    }
+}
 fn surface_height(shapes: &[(Transform, Collider)], start: Vec3) -> Result<f32, String> {
     let origin = start + ABOVE_START;
     shapes
@@ -431,16 +466,29 @@ fn spawn_inner(
         RenderLayers::from_layers(&[LAYER, ARENA_LAYER]),
         ChildOf(root),
     ));
+    if let Some(point) = descriptor.shadows.source {
+        commands.spawn((robot_shadow(point, LAYER), ChildOf(root)));
+    }
+    let receivers = |model: &Model, body: Option<&str>| -> Vec<bool> {
+        model
+            .objects
+            .iter()
+            .map(|o| {
+                descriptor.shadows.primitive.as_deref() == body
+                    && takes_shadows(o, &descriptor.shadows.receivers)
+            })
+            .collect()
+    };
     let visual = render::prepare_model(
         &display, &source, &fixed, &mut cache, meshes, materials, images,
-    )?
-    .spawn_on_layer(
+    )?;
+    spawn_scenery(
         commands,
+        &visual,
         &descriptor.name,
-        Transform::default(),
-        ARENA_LAYER,
+        root,
+        &receivers(&display, None),
     );
-    commands.entity(visual).insert(ChildOf(root));
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
     let mut collision_shapes = vec![];
@@ -589,14 +637,14 @@ fn spawn_inner(
             let names = display_names(raw, body);
             let mut part = model.clone();
             part.objects.retain(|o| names.contains(&o.name));
+            let shaded = receivers(&part, Some(&body.name));
             for o in &mut part.objects {
                 o.transform = body.transform.inverse() * o.transform;
             }
             let display = render::prepare_model(
                 &part, &source, &settings, &mut cache, meshes, materials, images,
-            )?
-            .spawn_on_layer(commands, &body.name, Transform::default(), ARENA_LAYER);
-            commands.entity(display).insert(ChildOf(id));
+            )?;
+            spawn_scenery(commands, &display, &body.name, id, &shaded);
         }
     }
     state.bounds = state.bounds.or(bounds);
@@ -829,6 +877,7 @@ fn spawn_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arena_runtime::baked_light::RobotShadow;
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 
     fn add_mesh(model: &mut Model, name: &str, points: &[[f32; 3]], faces: &[[usize; 3]]) {
@@ -1291,6 +1340,36 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
     #[test]
+    fn shadows_fall_where_the_script_lets_them_and_not_outside() {
+        let script = [[
+            [-12.7, -2.11, -13.],
+            [12.7, -2.11, -13.],
+            [-12.7, -2.11, 12.4],
+        ]];
+        let script = script.map(|t| t.map(Vec3::from));
+        let takes = |corners: [[f32; 3]; 3]| {
+            let mut model = Model::default();
+            add_mesh(&mut model, "mesh", &corners, &[[0, 1, 2]]);
+            takes_shadows(&model.objects[0], &script)
+        };
+        assert!(
+            takes([[-9., -2.29, 9.], [9., -2.29, 9.], [0., -2.29, -9.]]),
+            "floor"
+        );
+        assert!(
+            !takes([[-31., -4.3, 31.], [31., -4.3, 31.], [0., -4.3, -31.]]),
+            "ground outside"
+        );
+        assert!(
+            !takes([[13., -2.29, 9.], [17., -2.4, 9.], [13., -2.29, -9.]]),
+            "ramp outside"
+        );
+        assert!(
+            !takes([[0., -2.2, 0.], [1., -1.2, 0.], [0., -2.2, 1.]]),
+            "steep"
+        );
+    }
+    #[test]
     fn a_robot_starts_the_way_its_start_point_faces() {
         let outward = Vec3::new(1., 0., 1.).normalize();
         let point = Transform::from_xyz(2.4, 0.6, 2.4).looking_to(outward, Vec3::Y);
@@ -1387,8 +1466,45 @@ mod tests {
                     .unwrap()
                     .unwrap_or_else(|e| panic!("{} hazards={enabled}: {e}", descriptor.name));
                 assert_eq!(loaded.starts.len(), 4);
+                let world = app.world_mut();
+                if descriptor.key == "king" {
+                    let mut parts = world.query_filtered::<
+                        (&Name, &MeshMaterial3d<StandardMaterial>),
+                        With<arena_runtime::baked_light::BakedLight>,
+                    >();
+                    let materials = world.resource::<Assets<StandardMaterial>>();
+                    let mut cones = 0;
+                    for (name, handle) in parts.iter(world) {
+                        if name.starts_with("light cone") {
+                            let beam = materials.get(handle).unwrap();
+                            assert_eq!(beam.alpha_mode, AlphaMode::Add, "{name}");
+                            cones += 1;
+                        }
+                    }
+                    assert_eq!(cones, 2);
+                }
+                let light = world
+                    .query_filtered::<&Transform, With<RobotShadow>>()
+                    .single(world)
+                    .unwrap();
+                assert_eq!(Some(light.translation), descriptor.shadows.source);
+                if matches!(descriptor.key.as_str(), "box" | "flextop") {
+                    let mut parts = world.query::<(&Name, Has<NotShadowReceiver>)>();
+                    let clear: Vec<_> = parts
+                        .iter(world)
+                        .filter_map(|(name, clear)| {
+                            let object = name.split(" / ").next()?;
+                            ["floor", "outerfloor"]
+                                .contains(&object)
+                                .then_some((object, clear))
+                        })
+                        .collect();
+                    assert!(clear.contains(&("floor", false)), "{clear:?}");
+                    if descriptor.key == "box" {
+                        assert!(clear.contains(&("outerfloor", true)), "{clear:?}");
+                    }
+                }
                 if matches!(descriptor.key.as_str(), "box" | "bridge") {
-                    let world = app.world_mut();
                     let mut panes = world.query::<(
                         &Name,
                         &Mesh3d,

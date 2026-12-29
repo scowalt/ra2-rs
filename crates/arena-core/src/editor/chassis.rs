@@ -243,6 +243,7 @@ pub fn rebuild(chassis: &mut Chassis) -> Result<(), String> {
         color: [0.65; 3],
         ambient: [1.0; 3],
         alpha: 1.0,
+        additive: false,
         two_sided: false,
         texture: Some(texture),
         opacity_texture: None,

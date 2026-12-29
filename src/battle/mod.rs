@@ -24,7 +24,6 @@ use crate::{
 pub(crate) use ai::{computer_drives, starts_as_computer};
 pub(crate) use announcer::{Announcer, Scene};
 use arena_core::match_rules::Mode;
-use arena_runtime::baked_light::robot_shadow;
 use bevy::{camera::visibility::RenderLayers, core_pipeline::tonemapping::Tonemapping, prelude::*};
 use bevy_rapier3d::prelude::*;
 pub(crate) use blackout::Darkness;
@@ -346,6 +345,12 @@ pub(crate) fn setup(
         .spawn((
             MatchCamera,
             Camera3d::default(),
+            // Bevy groups the cones and robot covers by depth. Two groups put both cones
+            // in one pass with four King Bs, so neither sees the other's light.
+            bevy::pbr::ScreenSpaceTransmission {
+                steps: 8,
+                ..default()
+            },
             Camera {
                 is_active: false,
                 clear_color: ClearColorConfig::Custom(Color::BLACK),
@@ -358,8 +363,6 @@ pub(crate) fn setup(
             Transform::default(),
         ))
         .id();
-    let sun = Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, -0.4, 0.));
-    commands.spawn(robot_shadow(sun, LAYER));
     refresh_library(&mut session, &options, &catalog, &mut assets);
     match crate::content::arenas::load(&options.game_dir) {
         Ok(arenas) => {

@@ -3,8 +3,18 @@
 use glam::{Quat, Vec3};
 
 /// Native `(pitch down, yaw)` in the left-handed game frame, as a right-handed, -Z forward rotation.
+///
+/// The original aims a look-at view along these angles and always keeps world Y up (`0x5a68e2` to
+/// `0x5a7408`). Past vertical that turns the picture half way round. The overhead cameras pitched
+/// 1.5708 are just past it; box's `math.pi/2.01` is not.
 pub fn rotation(pitch: f32, yaw: f32) -> Quat {
-    Quat::from_rotation_y(-yaw) * Quat::from_rotation_x(-pitch)
+    // The nearest f32 to a right angle is itself past vertical, but the original doesn't turn there.
+    let roll = if pitch.cos() < -f32::EPSILON {
+        std::f32::consts::PI
+    } else {
+        0.
+    };
+    Quat::from_rotation_y(-yaw) * Quat::from_rotation_x(-pitch) * Quat::from_rotation_z(roll)
 }
 
 /// Native angles are radians, except for a few authored in degrees.
@@ -113,6 +123,7 @@ fn advance(next: &mut usize, count: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::PI;
 
     fn watch(distance: [f32; 2], fov: [f32; 2]) -> WatchCamera {
         WatchCamera {
@@ -202,5 +213,37 @@ mod tests {
         assert!(forward(quarter, 0.).abs_diff_eq(Vec3::NEG_Y, 1e-6));
         assert_eq!(field_of_view(0.675), 0.675);
         assert!((field_of_view(45.) - quarter / 2.).abs() < 1e-6);
+    }
+
+    #[test]
+    #[expect(
+        clippy::approx_constant,
+        reason = "the scripts' own rounding is the case under test"
+    )]
+    fn a_pitch_past_vertical_turns_the_picture_as_the_original_does() {
+        // Top of the picture in native axes, read from the original's own matrix functions.
+        for (camera, pitch, yaw, top) in [
+            ("box, Static 2", PI / 2.01, 0., [0., 0.008, 1.]),
+            ("bridge, Static Cam 2", 1.57, 0., [0., 0.001, 1.]),
+            ("octagon, Static Cam 2", 1.5708, 0., [0., 0., -1.]),
+            ("compressor, Overhead", 1.5708, 3.1415, [0., 0., 1.]),
+            ("electric, Overhead", 1.5708, 3.1514, [0.01, 0., 1.]),
+            ("compressor, Side", 0.7158, 1.575, [0.656, 0.755, -0.003]),
+            ("just short of vertical", 1.5608, 0., [0., 0.01, 1.]),
+            ("exactly vertical", PI / 2., 0., [0., 0., 1.]),
+            ("just past vertical", 1.5808, 0., [0., 0.01, -1.]),
+            ("past vertical, yawed", 1.5808, 1.2, [-0.932, 0.01, -0.362]),
+        ] {
+            let turn = rotation(pitch, yaw);
+            let [x, y, z] = top;
+            let up = turn * Vec3::Y;
+            assert!(up.abs_diff_eq(Vec3::new(x, y, -z), 2e-3), "{camera}: {up}");
+            let ahead = Vec3::new(
+                pitch.cos() * yaw.sin(),
+                -pitch.sin(),
+                -pitch.cos() * yaw.cos(),
+            );
+            assert!((turn * Vec3::NEG_Z).abs_diff_eq(ahead, 1e-6), "{camera}");
+        }
     }
 }

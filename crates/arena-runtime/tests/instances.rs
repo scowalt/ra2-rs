@@ -19,6 +19,7 @@ fn plain_material() -> Material {
         color: [1.0; 3],
         ambient: [1.0; 3],
         alpha: 1.0,
+        additive: false,
         two_sided: false,
         texture: None,
         opacity_texture: None,

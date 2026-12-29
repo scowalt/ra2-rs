@@ -171,7 +171,8 @@ impl Plugin for FrontendPlugin {
         .add_systems(
             Update,
             (settings::apply, music::synchronize, ui::refresh).chain(),
-        );
+        )
+        .add_systems(PostUpdate, settings::apply_robot_shadows);
     }
 }
 

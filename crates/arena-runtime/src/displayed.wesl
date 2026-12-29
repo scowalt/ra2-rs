@@ -1,4 +1,4 @@
-import bevy_render::color_operations::srgb_to_linear;
+import bevy_render::color_operations::{linear_to_srgb, srgb_to_linear};
 
 // How bright the background is, as displayed, where the blend is right.
 const BACKGROUND: f32 = 0.7;
@@ -12,4 +12,12 @@ fn blended(shown: vec3<f32>, alpha: f32) -> vec4<f32> {
     let both = srgb_to_linear(shown * alpha + BACKGROUND * (1.0 - alpha));
     let through = (both - glass) / srgb_to_linear(vec3(BACKGROUND));
     return vec4(glass, saturate(1.0 - dot(through, vec3(1.0 / 3.0))));
+}
+
+fn blended_over(shown: vec3<f32>, alpha: f32, behind: vec3<f32>) -> vec4<f32> {
+    let both = srgb_to_linear(shown * alpha + linear_to_srgb(behind) * (1.0 - alpha));
+    let limit = both / max(behind, vec3(0.0001));
+    let max_transmission = min(limit.r, min(limit.g, limit.b));
+    let through = min(1.0 - blended(shown, alpha).a, max_transmission);
+    return vec4(both - through * behind, 1.0 - through);
 }
