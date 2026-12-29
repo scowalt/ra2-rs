@@ -342,20 +342,20 @@ pub fn initial_pose(
     // frame so the starting rotation places them on the robot's axes.
     let needs_offset = |i: usize| {
         let body = rig.component_bodies[i];
-        robot.components[i].mounting.position != Vec3::ZERO
+        let mount = robot.components[i].mounting;
+        (mount.position != Vec3::ZERO || mount.offset != 0.0)
             && frames[body] != rig.bodies[body].frame
     };
     if !(1..models.len()).any(needs_offset) {
         return Ok((assembly, rig, frames));
     }
-    let adjusted = assembly::assemble_with_mounts(robot, models, |i| {
-        let mut mount = robot.components[i].mounting;
-        if needs_offset(i) {
-            let body = rig.component_bodies[i];
-            let unpose = rig.bodies[body].frame * frames[body].inverse();
-            mount.position = unpose.transform_vector3(mount.position);
+    let adjusted = assembly::assemble_with_positions(robot, models, |i, position| {
+        if !needs_offset(i) {
+            return position;
         }
-        mount
+        let body = rig.component_bodies[i];
+        let unpose = rig.bodies[body].frame * frames[body].inverse();
+        unpose.transform_vector3(position)
     })?;
     // Translations move descendant pivots but cannot change the rotations just solved.
     build(adjusted)

@@ -16,10 +16,16 @@ pub fn attachment(model: &Model, id: u32) -> Option<&Attachment> {
     points.iter().find(has_id).or(points.first())
 }
 
-fn socket(model: &Model, id: u32) -> Result<Mat4, String> {
-    attachment(model, id)
-        .map(|a| a.transform)
-        .ok_or_else(|| format!("Missing attachment point {id}"))
+fn socket(model: &Model, id: u32) -> Result<&Attachment, String> {
+    attachment(model, id).ok_or_else(|| format!("Missing attachment point {id}"))
+}
+
+fn supports_height(point: &Attachment) -> bool {
+    point.properties.get("attach").is_some_and(|kinds| {
+        kinds
+            .split(',')
+            .any(|kind| kind.trim().eq_ignore_ascii_case("Base_M"))
+    })
 }
 
 const MAX_ROBOT_SPAN: f32 = 30.0;
@@ -55,13 +61,13 @@ pub fn assemble(
     robot: &RobotDefinition,
     models: &[ResolvedComponent],
 ) -> Result<RobotAssembly, String> {
-    assemble_with_mounts(robot, models, |i| robot.components[i].mounting)
+    assemble_with_positions(robot, models, |_, position| position)
 }
 
-pub(crate) fn assemble_with_mounts(
+pub(crate) fn assemble_with_positions(
     robot: &RobotDefinition,
     models: &[ResolvedComponent],
-    mount: impl Fn(usize) -> MountPlacement,
+    adjust: impl Fn(usize, Vec3) -> Vec3,
 ) -> Result<RobotAssembly, String> {
     if models.len() != robot.components.len() {
         return Err("Component/model count mismatch".into());
@@ -73,7 +79,7 @@ pub(crate) fn assemble_with_mounts(
         index: usize,
         robot: &RobotDefinition,
         models: &[ResolvedComponent],
-        mount: &impl Fn(usize) -> MountPlacement,
+        adjust: &impl Fn(usize, Vec3) -> Vec3,
         states: &mut [u8],
         transforms: &mut [Mat4],
         depth: usize,
@@ -98,15 +104,23 @@ pub(crate) fn assemble_with_mounts(
             if parent >= models.len() {
                 return Err("Parent outside component list".into());
             }
-            let base = solve(parent, robot, models, mount, states, transforms, depth + 1)?;
+            let base = solve(parent, robot, models, adjust, states, transforms, depth + 1)?;
+            let mut mount = c.mounting;
             let parent_mount = if parent == 0 {
                 Mat4::IDENTITY
             } else {
-                socket(&models[parent].model, c.parent_mount)?
-                    * Mat4::from_rotation_x(std::f32::consts::PI)
+                let point = socket(&models[parent].model, c.parent_mount)?;
+                // Native 45e73e-45e7c2 adds height along the socket's local Z
+                // (reflected to -Z), in robot space even if the parent is inverted.
+                if mount.offset != 0.0 && supports_height(point) {
+                    mount.position -= point.transform.z_axis.truncate() * mount.offset;
+                }
+                mount.offset = 0.0;
+                point.transform * Mat4::from_rotation_x(std::f32::consts::PI)
             };
-            mount(index).on_socket(base * parent_mount)
-                * socket(&models[index].model, c.own_mount)?.inverse()
+            mount.position = adjust(index, mount.position);
+            let own = socket(&models[index].model, c.own_mount)?;
+            mount.on_socket(base * parent_mount) * own.transform.inverse()
         };
         if !transform.is_finite() {
             return Err(format!("Invalid mounting transform for component {index}"));
@@ -122,7 +136,7 @@ pub(crate) fn assemble_with_mounts(
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut total = 0.0;
     for (i, model) in models.iter().enumerate() {
-        let transform = solve(i, robot, models, &mount, &mut states, &mut transforms, 0)
+        let transform = solve(i, robot, models, &adjust, &mut states, &mut transforms, 0)
             .map_err(|e| format!("{} component {i}: {e}", robot.name))?;
         let mass = if i == 0 {
             model
