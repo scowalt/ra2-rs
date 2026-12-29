@@ -1387,6 +1387,21 @@ mod tests {
                     .unwrap()
                     .unwrap_or_else(|e| panic!("{} hazards={enabled}: {e}", descriptor.name));
                 assert_eq!(loaded.starts.len(), 4);
+                if descriptor.key == "king" {
+                    let world = app.world_mut();
+                    let mut parts = world.query::<(&Name, &MeshMaterial3d<StandardMaterial>)>();
+                    let materials = world.resource::<Assets<StandardMaterial>>();
+                    let mut cones = 0;
+                    for (name, handle) in parts.iter(world) {
+                        if name.starts_with("light cone") {
+                            let beam = materials.get(handle).unwrap();
+                            assert_eq!(beam.alpha_mode, AlphaMode::Add, "{name}");
+                            assert_eq!(beam.base_color.alpha(), 1., "{name}");
+                            cones += 1;
+                        }
+                    }
+                    assert_eq!(cones, 2);
+                }
                 if matches!(descriptor.key.as_str(), "box" | "bridge") {
                     let world = app.world_mut();
                     let mut panes = world.query::<(
