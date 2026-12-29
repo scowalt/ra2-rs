@@ -193,7 +193,7 @@ impl Reader<'_> {
             self.f32()?;
             self.f32()?; // falloff, self illumination
             let two_sided = self.u32()? != 0;
-            self.u32()?; // transparency type
+            let additive = self.u32()? == 3;
             let texture_count = self.count(0)?;
             let textures = if texture_count > 0 {
                 self.textures(path.len())?
@@ -232,6 +232,7 @@ impl Reader<'_> {
                     color,
                     ambient,
                     alpha,
+                    additive,
                     two_sided,
                     texture,
                     opacity_texture,

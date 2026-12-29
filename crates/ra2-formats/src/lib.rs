@@ -91,6 +91,7 @@ impl ModelDecoder for GmfDecoder {
                         color: [0.5; 3],
                         ambient: [0.5; 3],
                         alpha: 1.0,
+                        additive: false,
                         two_sided: false,
                         texture: None,
                         opacity_texture: None,

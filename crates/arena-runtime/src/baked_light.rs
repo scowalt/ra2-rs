@@ -58,9 +58,17 @@ fn bake(
         let Some(mut base) = standard.get(material).cloned() else {
             continue;
         };
+        if base.alpha_mode == AlphaMode::Add {
+            // Read the scene behind the mesh before adding its light.
+            base.specular_transmission = 1.;
+        }
         if base.base_color_texture.is_none() {
-            // The material's own color is for lamps.
-            base.base_color = Color::WHITE.with_alpha(base.base_color.alpha());
+            // Unlit beams take their full color, including alpha, from the vertices.
+            base.base_color = if base.alpha_mode == AlphaMode::Add {
+                Color::WHITE
+            } else {
+                Color::WHITE.with_alpha(base.base_color.alpha())
+            };
         }
         crate::lamps::blend_as_displayed(&mut base);
         let material = baked.add(BakedMaterial {
@@ -78,8 +86,7 @@ fn bake(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_baked_mesh_leaves_the_lamps_and_keeps_its_transparency() {
+    fn baked_surface(alpha_mode: AlphaMode) -> StandardMaterial {
         let mut app = App::new();
         app.init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<BakedMaterial>>()
@@ -89,7 +96,7 @@ mod tests {
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
                 base_color: Color::srgba(0.2, 0.4, 0.6, 0.5),
-                alpha_mode: AlphaMode::Blend,
+                alpha_mode,
                 ..default()
             });
         let light = BakedLight { light_map: None };
@@ -98,12 +105,26 @@ mod tests {
         let mesh = app.world().entity(mesh);
         assert!(!mesh.contains::<MeshMaterial3d<StandardMaterial>>());
         let material = mesh.get::<MeshMaterial3d<BakedMaterial>>().unwrap();
-        let base = &app
-            .world()
+        app.world()
             .resource::<Assets<BakedMaterial>>()
             .get(material)
             .unwrap()
-            .base;
+            .base
+            .clone()
+    }
+
+    #[test]
+    fn a_beam_adds_its_full_vertex_colors_to_the_scene_behind_it() {
+        let beam = baked_surface(AlphaMode::Add);
+        assert_eq!(beam.base_color, Color::WHITE);
+        assert_eq!(beam.alpha_mode, AlphaMode::Add);
+        assert_eq!(beam.specular_transmission, 1.);
+    }
+
+    #[test]
+    fn a_baked_mesh_leaves_the_lamps_and_keeps_its_transparency() {
+        let base = baked_surface(AlphaMode::Blend);
+        assert_eq!(base.specular_transmission, 0.);
         assert_eq!(base.base_color, Color::WHITE.with_alpha(0.5));
         assert_eq!(base.alpha_mode, AlphaMode::Premultiplied);
     }

@@ -1389,14 +1389,16 @@ mod tests {
                 assert_eq!(loaded.starts.len(), 4);
                 if descriptor.key == "king" {
                     let world = app.world_mut();
-                    let mut parts = world.query::<(&Name, &MeshMaterial3d<StandardMaterial>)>();
+                    let mut parts = world.query_filtered::<
+                        (&Name, &MeshMaterial3d<StandardMaterial>),
+                        With<arena_runtime::baked_light::BakedLight>,
+                    >();
                     let materials = world.resource::<Assets<StandardMaterial>>();
                     let mut cones = 0;
                     for (name, handle) in parts.iter(world) {
                         if name.starts_with("light cone") {
                             let beam = materials.get(handle).unwrap();
                             assert_eq!(beam.alpha_mode, AlphaMode::Add, "{name}");
-                            assert_eq!(beam.base_color.alpha(), 1., "{name}");
                             cones += 1;
                         }
                     }

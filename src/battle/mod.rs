@@ -346,6 +346,11 @@ pub(crate) fn setup(
         .spawn((
             MatchCamera,
             Camera3d::default(),
+            // The second cone adds its color to the first, not just to the arena behind it.
+            bevy::pbr::ScreenSpaceTransmission {
+                steps: 2,
+                ..default()
+            },
             Camera {
                 is_active: false,
                 clear_color: ClearColorConfig::Custom(Color::BLACK),

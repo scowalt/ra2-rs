@@ -263,6 +263,7 @@ fn binary_light_maps_and_vertex_colors() {
         GmfDecoder.decode(&bytes).unwrap().model
     };
     let model = decode(texture("light.bmp", 5, 2), true);
+    assert!(!model.materials[&0].additive);
     let map = model.materials[&0]
         .self_illumination_texture
         .as_ref()
@@ -297,6 +298,7 @@ fn ascii_light_maps_and_vertex_colors() {
 *MATERIAL_SPECULAR 0xe5e5e5
 *MATERIAL_SHINE 0.1
 *MATERIAL_SHINESTRENGTH 0.65
+*MATERIAL_XP_TYPE Additive
 *TEXTURE_LIST
 {{
 *TEXTURE
@@ -347,6 +349,7 @@ fn ascii_light_maps_and_vertex_colors() {
         GmfDecoder.decode(text.as_bytes()).unwrap().model
     };
     let model = decode("Floor Light Map.bmp");
+    assert!(model.materials[&0].additive);
     let map = model.materials[&0]
         .self_illumination_texture
         .as_ref()

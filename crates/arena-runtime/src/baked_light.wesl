@@ -1,12 +1,13 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::{lights, view},
+    mesh_view_bindings::{lights, view, view_transmission_texture},
+    pbr_types::{STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD},
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     shadows::fetch_directional_shadow,
 };
-import bevy_render::color_operations::linear_to_srgb;
+import bevy_render::color_operations::{linear_to_srgb, srgb_to_linear};
 import arena_runtime::displayed::blended;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var light_map: texture_2d<f32>;
@@ -58,6 +59,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     pbr.material.base_color = blended(shown, color.a);
+    @if(VIEW_TRANSMISSION_TEXTURE) {
+        let mode = pbr.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        if mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
+            // Bevy adds linear light. Supply the difference that adds the displayed colors instead.
+            let behind = textureLoad(view_transmission_texture, vec2<i32>(in.position.xy), 0).rgb;
+            let sum = saturate(linear_to_srgb(behind) + shown * color.a);
+            pbr.material.base_color = vec4(srgb_to_linear(sum) - behind, 1.0);
+        }
+    }
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, pbr.material.base_color);
     return out;

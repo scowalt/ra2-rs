@@ -347,7 +347,11 @@ pub fn prepare_model(
                 base_color_texture: texture,
                 perceptual_roughness: settings.roughness,
                 alpha_mode: if alpha < 0.99 || glass {
-                    AlphaMode::Blend
+                    if material.additive {
+                        AlphaMode::Add
+                    } else {
+                        AlphaMode::Blend
+                    }
                 } else if alpha_mask {
                     // Perforated metal: solid pixels write depth and holes are
                     // discarded. Blending the whole part makes it look like glass.
