@@ -7,9 +7,10 @@ use arena_core::Material;
 use bevy::{
     asset::embedded_asset,
     camera::visibility::RenderLayers,
+    mesh::MeshVertexAttribute,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{AsBindGroup, ShaderType, VertexFormat},
     shader::{ShaderRef, load_shader_library},
 };
 
@@ -94,6 +95,10 @@ impl From<&Material> for Finish {
         })
     }
 }
+
+/// Authored normal length and a flag shared by the three corners of a vertex-lit face.
+pub const CORNER_LIGHT: MeshVertexAttribute =
+    MeshVertexAttribute::new("CornerLight", 0x5241324c, VertexFormat::Float32x2);
 
 pub type LampMaterial = ExtendedMaterial<StandardMaterial, LampLight>;
 
