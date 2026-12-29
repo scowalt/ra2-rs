@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
 };
@@ -36,6 +37,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.material.base_color,
     );
 
+    // The original turns off Direct3D's local viewer (58f39f): a highlight takes the camera's own
+    // direction at every point.
+    let to_viewer = view.world_from_view[2].xyz;
     var light = scene.finish.ambient;
     var highlight = vec3(0.0);
     for (var i = 0u; i < scene.count; i++) {
@@ -46,7 +50,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let facing = dot(pbr.N, to_lamp / distance);
         if facing > 0.0 {
             light += (*lamp).light * facing / fade;
-            let halfway = max(dot(pbr.N, normalize(to_lamp / distance + pbr.V)), 0.0);
+            let halfway = max(dot(pbr.N, normalize(to_lamp / distance + to_viewer)), 0.0);
             highlight += (*lamp).glare * scene.finish.highlight
                 * pow(halfway, scene.finish.power) / fade;
         }

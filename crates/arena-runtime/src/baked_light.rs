@@ -62,6 +62,7 @@ fn bake(
             // The material's own color is for lamps.
             base.base_color = Color::WHITE.with_alpha(base.base_color.alpha());
         }
+        crate::lamps::blend_as_displayed(&mut base);
         let material = baked.add(BakedMaterial {
             base,
             extension: light.clone(),
@@ -104,6 +105,6 @@ mod tests {
             .unwrap()
             .base;
         assert_eq!(base.base_color, Color::WHITE.with_alpha(0.5));
-        assert_eq!(base.alpha_mode, AlphaMode::Blend);
+        assert_eq!(base.alpha_mode, AlphaMode::Premultiplied);
     }
 }

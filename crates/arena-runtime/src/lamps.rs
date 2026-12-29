@@ -130,6 +130,13 @@ impl Plugin for LampPlugin {
     }
 }
 
+/// `displayed.wesl` returns premultiplied colors.
+pub(crate) fn blend_as_displayed(material: &mut StandardMaterial) {
+    if material.alpha_mode == AlphaMode::Blend {
+        material.alpha_mode = AlphaMode::Premultiplied;
+    }
+}
+
 fn light_meshes(
     mut commands: Commands,
     scenes: Query<(&Lamps, &RenderLayers)>,
@@ -150,14 +157,15 @@ fn light_meshes(
         let count = scene.len().min(MOST);
         lamps[..count].copy_from_slice(&scene[..count]);
         for (entity, material, on, finish) in &meshes {
-            let Some(base) = standard.get(material).filter(|m| !m.unlit) else {
+            let Some(mut base) = standard.get(material).filter(|m| !m.unlit).cloned() else {
                 continue;
             };
             if !on.intersects(layers) {
                 continue;
             }
+            blend_as_displayed(&mut base);
             let material = lit.add(LampMaterial {
-                base: base.clone(),
+                base,
                 extension: LampLight {
                     lamps: LampUniform {
                         lamps,
