@@ -3553,6 +3553,35 @@ fn jagged_knife_recovers_when_down_is_released_just_after_contact() {
     assert!(hit <= 144, "Jagged Knife missed the powered strike");
 }
 
+#[test]
+#[ignore = "requires the community Probophobia design"]
+fn probophobia_recovers_with_or_without_releasing_down_after_impact() {
+    let strike = |hold| {
+        check_key_release(
+            "Robot Designs/Probophobia.bot",
+            KeyCode::ArrowDown,
+            240,
+            hold,
+            17.,
+        )
+    };
+    let hit = strike(184);
+    assert!(hit <= 184, "released before the wall strike");
+    assert_eq!(strike(240), hit);
+}
+
+#[test]
+#[ignore = "requires stock Lil' Dog"]
+fn lil_dog_stays_upright_at_the_garage_wall() {
+    check_wall_impact("AI/Team11/Bot0.bot", 26., 240);
+}
+
+#[test]
+#[ignore = "requires the community PlasmaBox 2 design"]
+fn plasma_box_stays_upright_at_the_garage_wall() {
+    check_wall_impact("Robot Designs/PlasmaBox 2.bot", 20., 240);
+}
+
 fn check_key_release(path: &str, key: KeyCode, wait: usize, hold: usize, speed: f32) -> usize {
     let (mut app, robot) = native_garage(path);
     enable_player_input(&mut app);
