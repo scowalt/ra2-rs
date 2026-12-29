@@ -258,6 +258,152 @@ fn socket_rotation_matches_original_executable_measurement() {
 }
 
 #[test]
+fn saved_position_moves_a_part_along_the_robots_axes_on_a_turned_socket() {
+    use arena_core::{Quat, robot::MountPlacement};
+    use std::f32::consts::FRAC_PI_2;
+    // The original adds a part's saved XYZ in robot space (4de9c0-4dea94).
+    let socket = |id: &str, rotation, x| Attachment {
+        name: id.into(),
+        transform: Mat4::from_rotation_translation(rotation, Vec3::X * x),
+        properties: BTreeMap::from([("id".into(), id.into())]),
+    };
+    let mut robot = bot::decode(&fixture(12, 4)).unwrap();
+    let chassis = robot.chassis.model.clone().unwrap();
+    let mut part = chassis.clone();
+    part.attachments = vec![
+        socket("1", Quat::IDENTITY, 0.3),
+        socket("2", Quat::from_rotation_x(FRAC_PI_2), 1.0),
+    ];
+    let models: Vec<_> = [chassis, part.clone(), part.clone(), part]
+        .into_iter()
+        .map(|model| ResolvedComponent {
+            key: "part".into(),
+            model: Arc::new(model),
+            hidden: false,
+        })
+        .collect();
+    let mut assert_socket_positions = |mountings: [MountPlacement; 3], expected: [Vec3; 3]| {
+        for (i, mounting) in mountings.into_iter().enumerate() {
+            let component = &mut robot.components[i + 1];
+            component.parent = Some(i);
+            component.parent_mount = 2;
+            component.mounting = mounting;
+        }
+        let assembly = assembly::assemble(&robot, &models).unwrap();
+        for (part, expected) in assembly.parts[1..].iter().zip(expected) {
+            let actual = part.transform.transform_point3(Vec3::X * 0.3);
+            assert!(
+                actual.abs_diff_eq(expected, 0.00001),
+                "component {}: {actual}, expected {expected}",
+                part.component
+            );
+        }
+    };
+    let turned = MountPlacement {
+        rotation: Quat::from_rotation_y(FRAC_PI_2),
+        ..Default::default()
+    };
+    // The turned parent's socket is at (0, 0, -0.7) and faces up, so the axial offset lifts.
+    let child = MountPlacement {
+        twist: FRAC_PI_2,
+        offset: 0.1,
+        ..Default::default()
+    };
+    assert_socket_positions(
+        [turned, child, Default::default()],
+        [
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.1, -0.7),
+            Vec3::new(-0.7, 0.1, -0.7),
+        ],
+    );
+    assert_socket_positions(
+        [
+            turned,
+            MountPlacement {
+                position: Vec3::Y * -0.55,
+                ..child
+            },
+            MountPlacement {
+                position: Vec3::X * 0.2,
+                ..Default::default()
+            },
+        ],
+        [
+            Vec3::ZERO,
+            Vec3::new(0.0, -0.45, -0.7),
+            Vec3::new(-0.5, -0.45, -0.7),
+        ],
+    );
+}
+
+#[test]
+fn saved_offsets_follow_robot_axes_after_a_burst_motor_takes_its_start_angle() {
+    use arena_core::{JointKind, ModelJoint};
+    use ra2_formats::{components::ComponentDefinition, pose};
+
+    let mut robot = bot::decode(&fixture(12, 4)).unwrap();
+    robot.components[1].class = "BurstMotor".into();
+    robot.components[1].mounting = Default::default();
+    robot.components[1]
+        .settings
+        .insert("start_angle".into(), "1.2".into());
+    robot.components[2].parent = Some(1);
+    robot.components[2].parent_mount = 2;
+    robot.components[3].parent = Some(2);
+    let mut part = robot.chassis.model.clone().unwrap();
+    part.attachments.push(Attachment {
+        name: "input".into(),
+        transform: Mat4::IDENTITY,
+        properties: BTreeMap::from([("id".into(), "1".into())]),
+    });
+    let mut motor = part.clone();
+    motor.attachments.push(Attachment {
+        name: "output".into(),
+        transform: Mat4::from_translation(Vec3::Y),
+        properties: BTreeMap::from([("id".into(), "2".into()), ("host".into(), "arm".into())]),
+    });
+    motor.joints.push(ModelJoint {
+        name: "hinge".into(),
+        bodies: ["base".into(), "arm".into()],
+        pivot: Vec3::ZERO,
+        axis: Vec3::X,
+        kind: JointKind::Hinge {
+            limited: false,
+            friction: 0.,
+            limits: [0.; 2],
+        },
+    });
+    let models = [
+        robot.chassis.model.clone().unwrap(),
+        motor,
+        part.clone(),
+        part,
+    ]
+    .map(|model| ResolvedComponent {
+        key: "part".into(),
+        model: Arc::new(model),
+        hidden: false,
+    });
+    let definitions = models.each_ref().map(|_| ComponentDefinition::parse(""));
+    let offset = Vec3::Z * 0.63;
+    robot.components[2].mounting.position = offset;
+    let frozen = pose::freeze(&robot, &models, &definitions).unwrap();
+    let anchor = frozen.models[1].model.attachments[1]
+        .transform
+        .w_axis
+        .truncate();
+    assert!(!anchor.abs_diff_eq(Vec3::Y, 0.001));
+    for i in [2, 3] {
+        let actual = frozen.assembly.parts[i].transform.w_axis.truncate() - anchor;
+        assert!(
+            actual.abs_diff_eq(offset, 0.00001),
+            "part {i}: {actual}, expected {offset}"
+        );
+    }
+}
+
+#[test]
 fn cfz_roundtrip_bounds_and_case_insensitive_keys() {
     fn block(data: &[u8]) -> Vec<u8> {
         let mut encoder =

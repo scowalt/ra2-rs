@@ -325,6 +325,42 @@ pub fn body_frames(rig: &Rig) -> Result<Vec<Mat4>, String> {
     Ok(frames)
 }
 
+/// Assembly in the physics engine's unposed frames, its joints and their starting frames.
+pub fn initial_pose(
+    robot: &RobotDefinition,
+    models: &[ResolvedComponent],
+    definitions: &[ComponentDefinition],
+) -> Result<(RobotAssembly, Rig, Vec<Mat4>), String> {
+    let build = |assembly: RobotAssembly| {
+        let rig = mechanisms::build(robot, &assembly, models, definitions)?;
+        let frames = body_frames(&rig)?;
+        Ok((assembly, rig, frames))
+    };
+    let (assembly, rig, frames) = build(assembly::assemble(robot, models)?)?;
+    // The original sets a burst motor's start angle before mounting its children
+    // (4deb38, 4465e9). Express their robot-space offsets in the unposed body
+    // frame so the starting rotation places them on the robot's axes.
+    let needs_offset = |i: usize| {
+        let body = rig.component_bodies[i];
+        robot.components[i].mounting.position != Vec3::ZERO
+            && frames[body] != rig.bodies[body].frame
+    };
+    if !(1..models.len()).any(needs_offset) {
+        return Ok((assembly, rig, frames));
+    }
+    let adjusted = assembly::assemble_with_mounts(robot, models, |i| {
+        let mut mount = robot.components[i].mounting;
+        if needs_offset(i) {
+            let body = rig.component_bodies[i];
+            let unpose = rig.bodies[body].frame * frames[body].inverse();
+            mount.position = unpose.transform_vector3(mount.position);
+        }
+        mount
+    })?;
+    // Translations move descendant pivots but cannot change the rotations just solved.
+    build(adjusted)
+}
+
 pub fn freeze(
     robot: &RobotDefinition,
     models: &[ResolvedComponent],
@@ -352,9 +388,7 @@ pub fn freeze(
         })
         .collect();
     let models = &models;
-    let mut assembly = assembly::assemble(robot, models)?;
-    let rig = mechanisms::build(robot, &assembly, models, definitions)?;
-    let frames = body_frames(&rig)?;
+    let (mut assembly, rig, frames) = initial_pose(robot, models, definitions)?;
     let deltas: Vec<_> = frames
         .iter()
         .zip(&rig.bodies)
@@ -401,17 +435,12 @@ pub fn freeze(
         } else {
             source.key.clone()
         };
-        if !source.hidden {
-            for p in model
-                .objects
-                .iter()
-                .filter(|o| o.visible)
-                .flat_map(|o| o.positions())
-            {
-                let p = transform.transform_point3(p);
-                min = min.min(p);
-                max = max.max(p);
-            }
+        if !source.hidden
+            && let Some((lo, hi)) =
+                assembly::component_bounds(model.objects.iter().filter(|o| o.visible), transform)
+        {
+            min = min.min(lo);
+            max = max.max(hi);
         }
         assembly.parts[i].transform = transform;
         assembly.parts[i].model = key.clone();
@@ -467,6 +496,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_implausible_mesh_bounds_fall_back_to_drawn_triangles() {
+        use arena_core::editor::{Workshop, chassis};
+
+        let mut robot = Workshop::new().robot;
+        robot.chassis.bottom = chassis::rectangle(600., 700.);
+        robot.chassis.top = robot.chassis.bottom.clone();
+        chassis::rebuild(&mut robot.chassis).unwrap();
+        let model = robot.chassis.model.as_ref().unwrap();
+        let expected = model.bounds().unwrap();
+        let bounds = |extra: Vec3, referenced: bool| {
+            let mut model = model.clone();
+            let mesh = &mut model.objects[0];
+            if referenced {
+                mesh.faces[0].vertices[0] = mesh.vertices.len();
+            }
+            mesh.vertices.push(extra);
+            let part = ResolvedComponent {
+                key: "chassis".into(),
+                model: Arc::new(model),
+                hidden: false,
+            };
+            freeze(&robot, &[part], &[ComponentDefinition::parse("")])
+                .map(|frozen| frozen.assembly.bounds)
+        };
+        let outlier = Vec3::Y * 1.12e36;
+        assert_eq!(bounds(outlier, false).unwrap(), expected);
+        assert!(bounds(outlier, true).unwrap_err().contains("Implausible"));
+        assert_eq!(bounds(-Vec3::Y, false).unwrap().0.y, -1.);
     }
 
     fn model_with_master(frame: Mat4) -> Model {

@@ -4,7 +4,7 @@ use crate::{
     ImportReport, ImportedModel, SourceExtension, geometry, properties, reflect, right_handed,
 };
 use arena_core::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_COUNT: usize = 2_000_000;
 const MAX_DEPTH: usize = 64;
@@ -20,6 +20,8 @@ struct Reader<'a> {
     pos: usize,
     context: String,
     report: ImportReport,
+    /// A GMI can also have glow and other maps that `Material` does not retain.
+    untextured: BTreeSet<Vec<usize>>,
 }
 type Result<T> = std::result::Result<T, String>;
 
@@ -95,12 +97,15 @@ impl Reader<'_> {
             1.0 - if v.is_finite() { v } else { 0.0 },
         ))
     }
+    fn raw_indices(&mut self) -> Result<[usize; 3]> {
+        Ok([
+            self.u32()? as usize,
+            self.u32()? as usize,
+            self.u32()? as usize,
+        ])
+    }
     fn indices(&mut self, limit: usize) -> Result<[usize; 3]> {
-        let ids = [
-            self.u32()? as usize,
-            self.u32()? as usize,
-            self.u32()? as usize,
-        ];
+        let ids = self.raw_indices()?;
         if ids.iter().any(|i| *i >= limit) {
             return Err(self.error("Index outside vertex buffer"));
         }
@@ -153,10 +158,10 @@ impl Reader<'_> {
     }
     fn material_list(
         &mut self,
-        depth: usize,
+        path: &[usize],
         expected: Option<usize>,
     ) -> Result<BTreeMap<usize, Material>> {
-        if depth > MAX_DEPTH {
+        if path.len() > MAX_DEPTH {
             return Err(self.error("Material nesting too deep"));
         }
         let chunk = self.chunk(7)?;
@@ -168,6 +173,7 @@ impl Reader<'_> {
         // Meshes name a material by its place in the list. The original ignores the stored ID
         // (5c07f0, 5c0320), which some fan exports get wrong.
         for index in 0..count {
+            let path = [path, &[index]].concat();
             let c = self.chunk(8)?;
             self.u32()?;
             let name = self.string()?;
@@ -191,7 +197,7 @@ impl Reader<'_> {
             self.u32()?; // transparency type
             let texture_count = self.count(0)?;
             let textures = if texture_count > 0 {
-                self.textures(depth + 1)?
+                self.textures(path.len())?
             } else {
                 vec![]
             };
@@ -200,10 +206,13 @@ impl Reader<'_> {
             }
             let sub_count = self.count(0)?;
             let submaterials = if sub_count > 0 {
-                self.material_list(depth + 1, Some(sub_count))?
+                self.material_list(&path, Some(sub_count))?
             } else {
                 BTreeMap::new()
             };
+            if texture_count == 0 && sub_count == 0 {
+                self.untextured.insert(path);
+            }
             let texture = textures
                 .iter()
                 .find(|(kind, _)| *kind == 1)
@@ -300,8 +309,29 @@ impl Reader<'_> {
         }
         let mut uv_faces = vec![];
         if uv_count > 0 {
-            for _ in 0..face_count {
-                uv_faces.push(self.indices(uv_count)?);
+            // Plate6 edges use invalid UVs. The original reads them unchecked (5c28ec)
+            // but draws faces without maps in their diffuse color (5af048).
+            let mut repaired = 0;
+            for &(_, submaterial) in &indices {
+                let mut corners = self.raw_indices()?;
+                for corner in corners.iter_mut().filter(|i| **i >= uv_count) {
+                    let untextured = usize::try_from(material_id).is_ok_and(|id| {
+                        self.untextured.contains(&[id][..])
+                            || self.untextured.contains(&[id, submaterial][..])
+                    });
+                    if !untextured {
+                        return Err(self.error("Index outside vertex buffer"));
+                    }
+                    *corner = 0;
+                    repaired += 1;
+                }
+                uv_faces.push(corners);
+            }
+            if repaired > 0 {
+                self.report.warnings.push(format!(
+                    "Mesh {name}: {repaired} UV corners of untextured faces are outside the \
+                     coordinate buffer; replaced with index zero"
+                ));
             }
         }
         let additional = self.u32()?;
@@ -556,8 +586,8 @@ impl Reader<'_> {
             5 => {
                 self.string()?;
                 self.tm()?;
-                let target = self.string()?;
-                if !target.is_empty() {
+                // Whether a target transform follows (5c4a02).
+                if self.u32()? != 0 {
                     self.tm()?;
                 }
                 for _ in 0..3 {
@@ -678,6 +708,7 @@ pub fn decode(bytes: &[u8]) -> Result<ImportedModel> {
             format: "GMI v3",
             ..Default::default()
         },
+        untextured: BTreeSet::new(),
     };
     if r.take(3)? != b"GMI" || r.u32()? != 3 || r.u32()? != 1 {
         return Err(r.error("Unsupported GMI signature, version or model type"));
@@ -690,7 +721,7 @@ pub fn decode(bytes: &[u8]) -> Result<ImportedModel> {
         r.u32()?;
     } // frame range, speed, ticks, background and ambient colors
     r.finish(&c);
-    let materials = r.material_list(0, None)?;
+    let materials = r.material_list(&[], None)?;
     let mut model = Model {
         materials,
         ..Default::default()
@@ -727,6 +758,7 @@ pub(crate) fn angular_dashpots(report: &ImportReport) -> Result<Vec<crate::scene
             pos: 0,
             context: "angular dashpot".into(),
             report: ImportReport::default(),
+            untextured: BTreeSet::new(),
         };
         reader.chunk(49)?;
         reader.string()?;
@@ -748,11 +780,12 @@ pub(crate) fn omni_lights(report: &ImportReport) -> Result<Vec<crate::scene::Omn
             pos: 0,
             context: "light".into(),
             report: ImportReport::default(),
+            untextured: BTreeSet::new(),
         };
         reader.chunk(5)?;
         reader.string()?;
         let position = reader.tm()?.w_axis.truncate();
-        if !reader.string()?.is_empty() {
+        if reader.u32()? != 0 {
             continue; // Only spot and directional lights have a target.
         }
         let (kind, _shadows, lit) = (reader.u32()?, reader.u32()?, reader.u32()? != 0);
@@ -838,6 +871,7 @@ mod tests {
                 pos: 0,
                 context: String::new(),
                 report: Default::default(),
+                untextured: Default::default(),
             };
             let mesh = reader.mesh("panel".into(), None, Mat4::IDENTITY).unwrap();
             assert_eq!(mesh.faces[0].vertices, [0, 1, 2], "{normal}");
@@ -858,12 +892,23 @@ mod tests {
         out.extend_from_slice(payload);
     }
 
-    fn gmi_with_object_list(
-        declared_count: u32,
-        declared_length: Option<u32>,
-        attachments: usize,
-        trailing: &[u8],
-    ) -> Vec<u8> {
+    fn push_tm(out: &mut Vec<u8>, position: [f32; 3]) {
+        let mut tm = Vec::new();
+        push_str(&mut tm, "tm");
+        for v in [1f32, 0., 0., 0., 1., 0., 0., 0., 1.]
+            .iter()
+            .chain(&position)
+        {
+            tm.extend_from_slice(&v.to_le_bytes());
+        }
+        push_chunk(out, 17, &tm);
+    }
+
+    fn push_words(out: &mut Vec<u8>, words: &[u32]) {
+        out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+    }
+
+    fn gmi(materials: &[u8], objects: &[u8], declared_length: Option<u32>) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"GMI");
         for w in [3u32, 1, 0, 0] {
@@ -873,29 +918,202 @@ mod tests {
         push_str(&mut scene, "test");
         scene.extend_from_slice(&[0u8; 24]);
         push_chunk(&mut out, 1, &scene);
-        let mats = 0u32.to_le_bytes();
-        push_chunk(&mut out, 7, &mats);
+        push_chunk(&mut out, 7, materials);
+        let len = declared_length.unwrap_or(objects.len() as u32);
+        push_words(&mut out, &[18, 2, len]);
+        out.extend_from_slice(objects);
+        out
+    }
 
+    fn gmi_with_object_list(
+        declared_count: u32,
+        declared_length: Option<u32>,
+        attachments: usize,
+        trailing: &[u8],
+    ) -> Vec<u8> {
         let mut list = declared_count.to_le_bytes().to_vec();
         for i in 0..attachments {
             let mut att = Vec::new();
             push_str(&mut att, &format!("Point{i:02}"));
-            let mut tm = Vec::new();
-            push_str(&mut tm, "tm");
-            for v in [1f32, 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.] {
-                tm.extend_from_slice(&v.to_le_bytes());
-            }
-            push_chunk(&mut att, 17, &tm);
+            push_tm(&mut att, [0.; 3]);
             push_str(&mut att, "Type = Attach\nID = 1");
             push_chunk(&mut list, 21, &att);
         }
         list.extend_from_slice(trailing);
-        let len = declared_length.unwrap_or(list.len() as u32);
-        out.extend_from_slice(&18u32.to_le_bytes());
-        out.extend_from_slice(&2u32.to_le_bytes());
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&list);
-        out
+        gmi(&0u32.to_le_bytes(), &list, declared_length)
+    }
+
+    #[test]
+    fn a_light_with_a_target_is_read_and_is_not_an_omni_light() {
+        let mut list = 2u32.to_le_bytes().to_vec();
+        for (name, target, kind) in [("Spot01", true, 1u32), ("Omni01", false, 0)] {
+            let mut light = Vec::new();
+            push_str(&mut light, name);
+            push_tm(&mut light, [3., 7., -9.]);
+            push_words(&mut light, &[target as u32]);
+            if target {
+                push_tm(&mut light, [0., 0., 1.]);
+            }
+            push_words(&mut light, &[kind, 0, 1, 0x00ff_ffff]);
+            push_words(&mut light, &[1.5, 1., 148.9, 152.].map(f32::to_bits));
+            push_words(&mut light, &[0; 4]);
+            push_chunk(&mut list, 5, &light);
+        }
+        let decoded = decode(&gmi(&0u32.to_le_bytes(), &list, None)).unwrap();
+        assert_eq!(decoded.report.warnings, Vec::<String>::new());
+        assert_eq!(decoded.report.extensions.len(), 2);
+        assert_eq!(
+            omni_lights(&decoded.report).unwrap(),
+            [crate::scene::OmniLight {
+                position: Vec3::new(3., 7., 9.),
+                color: [1.; 3],
+                intensity: 1.5,
+            }]
+        );
+    }
+
+    fn push_material(list: &mut Vec<u8>, maps: &[u32], submaterials: &[&[u32]]) {
+        let mut material = vec![0; 4];
+        push_str(&mut material, "material");
+        push_str(&mut material, "Standard");
+        material.extend([0; 48]);
+        push_words(&mut material, &[maps.len() as u32]);
+        if !maps.is_empty() {
+            let mut textures = (maps.len() as u32).to_le_bytes().to_vec();
+            for &kind in maps {
+                let mut texture = Vec::new();
+                for text in ["map", "Bitmap", "plates.bmp"] {
+                    push_str(&mut texture, text);
+                }
+                push_words(&mut texture, &[0, kind]);
+                texture.extend([0; 68]);
+                push_chunk(&mut textures, 15, &texture);
+            }
+            push_chunk(&mut material, 14, &textures);
+        }
+        push_words(&mut material, &[submaterials.len() as u32]);
+        if !submaterials.is_empty() {
+            let mut children = (submaterials.len() as u32).to_le_bytes().to_vec();
+            for maps in submaterials {
+                push_material(&mut children, maps, &[]);
+            }
+            push_chunk(&mut material, 7, &children);
+        }
+        push_chunk(list, 8, &material);
+    }
+
+    struct Panel {
+        material: i32,
+        submaterial: u32,
+        vertices: [u32; 3],
+        primary: [u32; 3],
+        second: [u32; 3],
+    }
+
+    const PANEL: Panel = Panel {
+        material: 0,
+        submaterial: 1,
+        vertices: [0, 1, 2],
+        primary: [0, 1, 2],
+        second: [0, 1, 2],
+    };
+
+    fn decode_panel(panel: Panel) -> Result<ImportedModel> {
+        let mut materials = 4u32.to_le_bytes().to_vec();
+        const DIFFUSE: &[u32] = &[1];
+        const OPACITY: &[u32] = &[6];
+        const GLOW: &[u32] = &[5];
+        push_material(&mut materials, &[], &[DIFFUSE, &[], OPACITY, GLOW]);
+        push_material(&mut materials, &[], &[]);
+        push_material(&mut materials, DIFFUSE, &[]);
+        push_material(&mut materials, OPACITY, &[]);
+
+        let points = [[0.25f32, 0.5, 0.], [1., 0., 0.], [0., 1., 0.]].map(|p| p.map(f32::to_bits));
+        let mut mesh = Vec::new();
+        push_words(&mut mesh, &[0, 3, 1, 3, 0, panel.material as u32]);
+        push_words(&mut mesh, points.as_flattened());
+        push_words(&mut mesh, &panel.vertices);
+        push_words(&mut mesh, &[panel.submaterial]);
+        push_words(&mut mesh, points.as_flattened());
+        push_words(&mut mesh, &panel.primary);
+        push_words(&mut mesh, &[1, 1, 2, 3, 0, 1, 0, 0, 3, 1]);
+        push_words(&mut mesh, points.as_flattened());
+        push_words(&mut mesh, &panel.second);
+        push_words(&mut mesh, &[0; 12]);
+        push_words(&mut mesh, &[1]);
+
+        let mut object = Vec::new();
+        push_str(&mut object, "round");
+        push_str(&mut object, "");
+        object.push(1);
+        push_tm(&mut object, [0.; 3]);
+        push_chunk(&mut object, 16, &mesh);
+        let mut list = 1u32.to_le_bytes().to_vec();
+        push_chunk(&mut list, 2, &object);
+        decode(&gmi(&materials, &list, None))
+    }
+
+    #[test]
+    fn untextured_faces_may_have_primary_uv_corners_outside_the_buffer() {
+        // The edge submaterial, and a plain material, which ignores the face's submaterial.
+        for (material, submaterial) in [(0, 1), (1, 7)] {
+            let decoded = decode_panel(Panel {
+                material,
+                submaterial,
+                primary: [2, 3, u32::MAX],
+                ..PANEL
+            })
+            .unwrap();
+            let mesh = &decoded.model.objects[0];
+            assert_eq!(mesh.uv_channels[&1].faces, [[2, 0, 0]]);
+            assert_eq!(mesh.faces[0].uv, [[0., 0.], [0.25, 0.5], [0.25, 0.5]]);
+            let warnings = &decoded.report.warnings;
+            assert!(
+                warnings.len() == 1 && warnings[0].contains("round"),
+                "{warnings:?}"
+            );
+        }
+        assert!(decode_panel(PANEL).unwrap().report.warnings.is_empty());
+    }
+
+    #[test]
+    fn other_indices_outside_their_buffer_are_errors() {
+        for (material, submaterial) in [
+            (0, 0),
+            (0, 2),
+            (0, 3),
+            (0, 4),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (-1, 1),
+        ] {
+            let face = Panel {
+                material,
+                submaterial,
+                ..PANEL
+            };
+            assert!(decode_panel(face).is_ok(), "{material} {submaterial}");
+            let face = Panel {
+                material,
+                submaterial,
+                primary: [0, 1, 3],
+                ..PANEL
+            };
+            assert!(decode_panel(face).is_err(), "{material} {submaterial}");
+        }
+        for face in [
+            Panel {
+                vertices: [0, 1, 3],
+                ..PANEL
+            },
+            Panel {
+                second: [0, 1, 3],
+                ..PANEL
+            },
+        ] {
+            assert!(decode_panel(face).is_err());
+        }
     }
 
     #[test]
@@ -956,6 +1174,7 @@ mod tests {
             pos: 0,
             context: String::new(),
             report: Default::default(),
+            untextured: Default::default(),
         };
         let mesh = reader.mesh("armor".into(), None, Mat4::IDENTITY).unwrap();
         assert!(

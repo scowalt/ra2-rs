@@ -17,7 +17,7 @@ use bevy::{
     render::render_resource::TextureFormat,
 };
 pub(super) use mounts::MountGlyph;
-use ra2_formats::components::normalize;
+use ra2_formats::{assembly::component_bounds, components::normalize};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Resource)]
@@ -880,7 +880,8 @@ pub fn update(
                 &mut meshes,
                 &mut materials,
                 &mut images,
-            ) && let Some((min, max)) = template.model.bounds()
+            ) && let Some((min, max)) =
+                component_bounds(template.model.objects.iter(), Mat4::IDENTITY)
             {
                 let scale = 1.5 / (max - min).max_element().max(0.01);
                 let pose = Transform::from_translation(-(min + max) * 0.5 * scale)

@@ -4,7 +4,7 @@ use super::{catalog::Catalog, controls};
 use arena_core::{mechanism::*, robot::RobotDefinition};
 use bevy::prelude::*;
 use ra2_formats::{
-    assembly::{self, ResolvedComponent},
+    assembly::ResolvedComponent,
     components::{ComponentDefinition, normalize},
 };
 use std::sync::Arc;
@@ -40,9 +40,7 @@ impl Preview {
             });
             definitions.push(a.definition.clone());
         }
-        let assembly = assembly::assemble(robot, &models)?;
-        let mut rig = ra2_formats::mechanisms::build(robot, &assembly, &models, &definitions)?;
-        let rest = ra2_formats::pose::body_frames(&rig)?;
+        let (_, mut rig, rest) = ra2_formats::pose::initial_pose(robot, &models, &definitions)?;
         for j in &mut rig.joints {
             if j.kind == ActuatorKind::Burst {
                 j.start = 0.;

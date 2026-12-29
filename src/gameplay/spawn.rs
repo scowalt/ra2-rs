@@ -8,7 +8,7 @@ use arena_runtime::{
 };
 use bevy_rapier3d::rapier::dynamics::SpringCoefficients;
 use ra2_formats::{
-    assembly::{self, ResolvedComponent},
+    assembly::ResolvedComponent,
     components::{ComponentDefinition, normalize},
 };
 use std::{collections::BTreeSet, sync::Arc};
@@ -70,8 +70,7 @@ pub(crate) fn robot(
         });
         definitions.push(a.definition.clone());
     }
-    let assembly = assembly::assemble(robot, &models)?;
-    let mut rig = ra2_formats::mechanisms::build(robot, &assembly, &models, &definitions)?;
+    let (assembly, mut rig, rest) = ra2_formats::pose::initial_pose(robot, &models, &definitions)?;
     let mut placement = garage
         .placement
         .ok_or("Robot ground placement was not set")?;
@@ -79,7 +78,6 @@ pub(crate) fn robot(
     let placement = placement.to_matrix();
     let heading = garage.start_heading_override.unwrap_or(robot.heading);
     garage.origin = placement * Mat4::from_rotation_y(heading);
-    let rest = ra2_formats::pose::body_frames(&rig)?;
     for joint in &mut rig.joints {
         if joint.kind == ActuatorKind::Burst {
             // Native editor end pose is start_angle + stop_angle. Havok's
