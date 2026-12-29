@@ -18,8 +18,8 @@ import arena_runtime::displayed::blended;
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var light_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var light_map_sampler: sampler;
 
-// What a robot's shadow leaves of the brightness in the original.
-const SHADOW: f32 = 0.85;
+// The original blends 30% ambient grey over the floor in display space.
+const AMBIENT: f32 = 38.0 / 255.0;
 // The original draws no shadow where the light comes in flatter than this (4ee906).
 const GRAZING: f32 = 0.3;
 
@@ -63,7 +63,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             && ((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u
             && dot(pbr.world_normal, normalize(to_light)) > GRAZING {
             let lit = fetch_point_shadow(id, in.world_position, pbr.world_normal, in.position.xy);
-            shown *= mix(SHADOW, 1.0, lit);
+            shown = mix(shown, vec3(AMBIENT), 0.3 * (1.0 - lit));
         }
     }
 

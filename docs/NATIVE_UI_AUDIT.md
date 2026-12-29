@@ -124,8 +124,9 @@ longer ones, such as King B's hubs, which stay darker here.
 The Workshop and Test Robot do not use the ambient color or the highlights.
 
 `arena-runtime::baked_light` takes robots' shadows from the shadow map of a point light at the
-script's point. Arena objects without one of the script's triangles do not take them. Two things
-differ: all parts of a robot cast one, not only the chassis, and a shadow leaves 0.85 of the surface.
+script's point. Only the chassis casts a shadow in a match. We blend in 30% ambient grey, a fit to
+the colors measured on the floor. The edges can differ: the original clips each projected triangle
+to the receivers, while we filter the shadow map and match fixed objects to receivers as a whole.
 
 ## Явные отличия
 
