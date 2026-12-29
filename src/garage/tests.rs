@@ -3446,33 +3446,52 @@ fn jagged_knife_stays_upright_on_the_other_drive_pass() {
 #[test]
 #[ignore = "requires the community Flow design"]
 fn flow_stays_upright_when_the_driver_releases_up_before_impact() {
-    let (mut app, robot) = native_garage("Robot Designs/Flow.bot");
+    let hit = check_key_release("Robot Designs/Flow.bot", KeyCode::ArrowUp, 240, 195, 16.7);
+    assert!(hit > 195, "Flow hit the wall before release");
+}
+
+#[test]
+#[ignore = "requires the community Jagged Knife design"]
+fn jagged_knife_recovers_when_down_is_released_just_after_contact() {
+    let hit = check_key_release(
+        "Robot Designs/Jagged Knife.bot",
+        KeyCode::ArrowDown,
+        180,
+        144,
+        24.8,
+    );
+    assert!(hit <= 144, "Jagged Knife missed the powered strike");
+}
+
+fn check_key_release(path: &str, key: KeyCode, wait: usize, hold: usize, speed: f32) -> usize {
+    let (mut app, robot) = native_garage(path);
     enable_player_input(&mut app);
     app.update();
-    for _ in 0..240 {
+    for _ in 0..wait {
         app.update();
     }
     let drive = StraightDrive::new(&app, &robot);
     fn keys(app: &mut App) -> Mut<'_, ButtonInput<KeyCode>> {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>()
     }
-    keys(&mut app).press(KeyCode::ArrowUp);
+    keys(&mut app).press(key);
     let mut peak = 0_f32;
     let mut impact = None;
-    for tick in 0..195 + 240 {
-        if tick == 195 {
-            keys(&mut app).release(KeyCode::ArrowUp);
+    for tick in 0..hold + 240 {
+        if tick == hold {
+            keys(&mut app).release(key);
         }
         let approach = drive.approach(&app);
         app.update();
         keys(&mut app).clear();
         if impact.is_none() && hitting_garage_wall(&app) {
-            assert!(tick >= 195, "Flow hit the wall before release");
-            impact = Some(approach);
+            impact = Some((tick + 1, approach));
         }
         peak = peak.max(drive.tilt(&app));
     }
-    drive.check_impact(&app, impact, 16.7, peak);
+    let (tick, approach) = impact.unwrap_or_else(|| panic!("{path} missed the wall"));
+    drive.check_impact(&app, Some(approach), speed, peak);
+    tick
 }
 
 fn check_wall_recovery(cases: &[(&str, f32)]) {
