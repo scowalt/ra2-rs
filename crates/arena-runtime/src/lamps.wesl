@@ -6,6 +6,7 @@ import bevy_pbr::render::{
 };
 import bevy_render::color_operations::linear_to_srgb;
 import arena_runtime::displayed::{blended, blended_over};
+import arena_runtime::reflection::shine;
 import arena_runtime::robot_shadow::shaded;
 
 struct Lamp {
@@ -26,6 +27,7 @@ struct Lamps {
     finish: Finish,
     color: vec3<f32>,
     count: u32,
+    has_reflection: u32,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> scene: Lamps;
@@ -58,7 +60,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
     }
 
-    let surface = linear_to_srgb(color.rgb) * min(light, vec3(1.0)) + highlight;
+    var surface = linear_to_srgb(color.rgb) * min(light, vec3(1.0)) + highlight;
+    if scene.has_reflection != 0u {
+        surface += shine(in.world_normal, pbr.material.flags);
+    }
     let shown = shaded(pbr, min(surface, vec3(1.0)));
     pbr.material.base_color = blended(shown, color.a);
     @if(VIEW_TRANSMISSION_TEXTURE)

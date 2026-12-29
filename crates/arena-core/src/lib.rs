@@ -53,6 +53,8 @@ pub struct Material {
     pub opacity_texture: Option<Texture>,
     /// Baked light, usually on UV channel 2.
     pub self_illumination_texture: Option<Texture>,
+    /// Added to the lit surface using the normal in camera space, not a mesh UV channel.
+    pub reflection_texture: Option<Texture>,
     pub highlight: Option<Highlight>,
     pub submaterials: BTreeMap<usize, Material>,
 }
@@ -214,6 +216,7 @@ impl Model {
                     &material.texture,
                     &material.opacity_texture,
                     &material.self_illumination_texture,
+                    &material.reflection_texture,
                 ]
                 .iter()
                 .all(|t| {

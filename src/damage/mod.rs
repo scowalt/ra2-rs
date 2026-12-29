@@ -334,6 +334,7 @@ pub fn run(options: Options) -> Result<(), String> {
         }))
         .add_plugins((
             crate::shutdown::ShutdownPlugin,
+            arena_runtime::reflection::ReflectionPlugin,
             FrameTimeDiagnosticsPlugin::new(120),
         ))
         .add_observer(ui::activate)

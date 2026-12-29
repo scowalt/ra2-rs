@@ -3,6 +3,7 @@ use crate::{
     baked_light::BakedLight,
     content::{TextureSource, texture_name},
     lamps::{self, Finish, Lamp},
+    reflection::ReflectionMap,
 };
 use arena_core::{Material, Model, Object, Texture};
 use bevy::{
@@ -177,6 +178,7 @@ struct Part {
     transform: Mat4,
     baked: Option<BakedLight>,
     finish: Finish,
+    reflection: ReflectionMap,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     glass: bool,
@@ -235,6 +237,7 @@ impl PreparedModel {
                 bevy::camera::visibility::RenderLayers::layer(layer),
                 ChildOf(root),
                 part.finish,
+                part.reflection.clone(),
             ));
             if part.glass {
                 entity.insert(NotShadowCaster);
@@ -324,6 +327,19 @@ pub fn prepare_model(
             let light_map = (material.self_illumination_texture.as_ref())
                 .filter(|_| settings.baked_light)
                 .and_then(|map| load(map).map(|image| (map, image)));
+            let reflection = material
+                .reflection_texture
+                .as_ref()
+                .filter(|_| !settings.baked_light)
+                .and_then(load)
+                .filter(|map| {
+                    // Non-power-of-two images share an atlas (5a8e1d, 5cb81d). The original's
+                    // camera normals miss their rectangle, as on Summit's 180×180 dome map.
+                    // Keep the dark result without sampling unrelated images from that atlas.
+                    images.get(map).is_some_and(|image| {
+                        image.width().is_power_of_two() && image.height().is_power_of_two()
+                    })
+                });
             let automatic = matches!(settings.glass, Glass::Automatic);
             let glass = pane.is_some()
                 || (automatic
@@ -363,7 +379,10 @@ pub fn prepare_model(
                 ..default()
             };
             let clear = pane.is_some() || (automatic && surface.alpha_mode == AlphaMode::Blend);
-            handles.insert((id, sub), (materials.add(surface), clear, light_map));
+            handles.insert(
+                (id, sub),
+                (materials.add(surface), clear, light_map, reflection),
+            );
         }
     }
     let mut parts = vec![];
@@ -387,7 +406,7 @@ pub fn prepare_model(
         for (sub, faces) in groups {
             let mat = material.submaterials.get(&sub).unwrap_or(material);
             let key = (object.material, sub);
-            let (surface, glass, light_map) = &handles[&key];
+            let (surface, glass, light_map, reflection) = &handles[&key];
             let mut handle = surface;
             let mut positions = vec![];
             let mut normals = vec![];
@@ -400,6 +419,7 @@ pub fn prepare_model(
                     && light_map.is_none()
                     && baked_colors.is_none()
                     && mat.highlight.is_none()
+                    && reflection.is_none()
             });
             let tint = Vec3::from_array(if mat.texture.is_some() {
                 [1.; 3]
@@ -458,6 +478,9 @@ pub fn prepare_model(
                 name: format!("{} / {}", object.name, mat.name),
                 transform: object.transform,
                 finish: mat.into(),
+                reflection: ReflectionMap {
+                    image: reflection.clone(),
+                },
                 baked: (light_map.is_some() || !colors.is_empty()).then(|| BakedLight {
                     light_map: light_map.as_ref().map(|(_, image)| image.clone()),
                 }),

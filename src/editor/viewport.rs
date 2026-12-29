@@ -8,6 +8,7 @@ use crate::{
 use arena_core::{Model, robot::RobotAssembly};
 use arena_runtime::{
     content::{FileTextures, RobotTextures, TextureBytes, TextureSource},
+    reflection::ReflectedPaint,
     render::{self, PreparedModel, RenderSettings, TextureCache},
 };
 use bevy::{
@@ -94,14 +95,15 @@ pub(super) fn highlight_selection(
     editor: Res<Editor>,
     mut surfaces: Query<(
         &mut SelectableSurface,
-        &mut MeshMaterial3d<StandardMaterial>,
+        AnyOf<(&mut MeshMaterial3d<StandardMaterial>, &mut ReflectedPaint)>,
     )>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let selected = editor
         .selected
         .filter(|_| editor.mode == Mode::Components && editor.pending.is_none());
-    for (mut part, mut material) in &mut surfaces {
+    for (mut part, (plain, reflected)) in &mut surfaces {
+        let mut material = plain.unwrap_or_else(|| reflected.unwrap().map_unchanged(|p| &mut p.0));
         if selected == Some(part.index) {
             if part.highlighted.is_none()
                 && let Some(mut tint) = materials.get(&part.original).cloned()

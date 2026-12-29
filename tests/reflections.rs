@@ -70,6 +70,7 @@ impl TextureSource for Maps {
     fn read(&self, file: &str) -> Result<TextureBytes, String> {
         let pixels = match file {
             "metal.bmp" => vec![128, 0, 0, 255],
+            "packed.bmp" => [0, 255, 0, 255].repeat(3),
             "shine.bmp" => [[64, 64, 0, 255].repeat(2), [64, 192, 0, 255].repeat(2)].concat(),
             _ => return Err(format!("Missing {file}")),
         };
@@ -147,8 +148,13 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
              mut materials: ResMut<Assets<StandardMaterial>>,
              mut images: ResMut<Assets<Image>>| {
                 let mut cache = TextureCache::default();
-                let mut panel = panel("shine.bmp");
-                for layer in [1, 2, 3] {
+                for (layer, file) in [
+                    (1, "shine.bmp"),
+                    (2, "shine.bmp"),
+                    (3, "shine.bmp"),
+                    (4, "packed.bmp"),
+                ] {
+                    let mut panel = panel(file);
                     if layer == 3 {
                         panel.materials.get_mut(&0).unwrap().texture = None;
                     }
@@ -190,6 +196,7 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
             RenderTarget::Image(target.clone().into()),
             RenderLayers::layer(1),
             Tonemapping::None,
+            bevy::core_pipeline::tonemapping::DebandDither::Disabled,
             Transform::from_xyz(0., 0., 4.),
         ))
         .id();
@@ -199,9 +206,13 @@ fn reflection_tracks_the_camera_in_workshop_and_battle() {
     }
     // At normal.x = ±0.25 the wrapped map and the centered (no diffuse) map
     // give opposite halves of the bitmap, as on the drum in the original.
-    for layer in [1, 2, 3] {
-        for (x, green) in [(-1., 64.), (1., 192.)] {
-            let green = if layer == 3 { 256. - green } else { green };
+    for (layer, greens) in [
+        (1, [64., 192.]),
+        (2, [64., 192.]),
+        (3, [192., 64.]),
+        (4, [0., 0.]), // A packed map is not a standalone reflection.
+    ] {
+        for (x, green) in [-1., 1.].into_iter().zip(greens) {
             app.world_mut().entity_mut(camera).insert((
                 Transform::from_xyz(x, 0., 15_f32.sqrt()).looking_at(Vec3::ZERO, Vec3::Y),
                 RenderLayers::layer(layer),

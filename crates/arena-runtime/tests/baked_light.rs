@@ -54,6 +54,7 @@ fn triangle(light_map: Option<&str>, colors: Option<VertexColors>) -> Model {
                 texture: None,
                 opacity_texture: None,
                 self_illumination_texture: light_map.map(|file| texture(file, 2)),
+                reflection_texture: None,
                 highlight: None,
                 submaterials: BTreeMap::new(),
             },

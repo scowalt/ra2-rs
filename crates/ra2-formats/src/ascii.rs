@@ -153,6 +153,7 @@ fn materials(node: Option<&Node>) -> BTreeMap<usize, Material> {
                     additive: n.value("*MATERIAL_XP_TYPE") == "Additive",
                     texture: texture("*MAP_DIFFUSE"),
                     self_illumination_texture: texture("*MAP_SELFILLUM").filter(has_file),
+                    reflection_texture: texture("*MAP_REFLECT").filter(has_file),
                     opacity_texture: n
                         .child("*TEXTURE_LIST")
                         .and_then(|l| {

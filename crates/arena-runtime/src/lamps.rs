@@ -3,6 +3,7 @@
 //! says so, and then by its own formula. Bevy's point lights always fade with the square of the
 //! distance. The original also mixes light and color as they are displayed, so half the light is
 //! half the shown color.
+use crate::reflection::{ReflectionMap, ReflectionPlugin};
 use arena_core::Material;
 use bevy::{
     asset::embedded_asset,
@@ -101,6 +102,9 @@ pub type LampMaterial = ExtendedMaterial<StandardMaterial, LampLight>;
 pub struct LampLight {
     #[uniform(100)]
     lamps: LampUniform,
+    #[texture(101)]
+    #[sampler(102)]
+    reflection: Option<Handle<Image>>,
 }
 
 #[derive(ShaderType, Clone, Debug)]
@@ -109,6 +113,7 @@ struct LampUniform {
     finish: Finish,
     color: Vec3,
     count: u32,
+    has_reflection: u32,
 }
 
 impl MaterialExtension for LampLight {
@@ -126,6 +131,7 @@ impl Plugin for LampPlugin {
         embedded_asset!(app, "lamps.wesl");
         app.add_plugins((
             crate::baked_light::BakedLightPlugin,
+            ReflectionPlugin,
             MaterialPlugin::<LampMaterial>::default(),
         ))
         .add_systems(PostUpdate, light_meshes);
@@ -142,7 +148,7 @@ pub(crate) fn blend_as_displayed(material: &mut StandardMaterial) {
     }
 }
 
-fn light_meshes(
+pub(crate) fn light_meshes(
     mut commands: Commands,
     scenes: Query<(&Lamps, &RenderLayers)>,
     meshes: Query<
@@ -151,6 +157,7 @@ fn light_meshes(
             &MeshMaterial3d<StandardMaterial>,
             &RenderLayers,
             Option<&Finish>,
+            Option<&ReflectionMap>,
         ),
         Without<crate::baked_light::BakedLight>,
     >,
@@ -161,7 +168,7 @@ fn light_meshes(
         let mut lamps = [Lamp::default(); MOST];
         let count = scene.len().min(MOST);
         lamps[..count].copy_from_slice(&scene[..count]);
-        for (entity, material, on, finish) in &meshes {
+        for (entity, material, on, finish, map) in &meshes {
             let Some(mut base) = standard.get(material).filter(|m| !m.unlit).cloned() else {
                 continue;
             };
@@ -172,6 +179,7 @@ fn light_meshes(
             // The material's own color dims the light before the sum is cut off at white.
             let color = base.base_color.to_srgba();
             base.base_color = Color::WHITE.with_alpha(color.alpha);
+            let reflection = map.and_then(|map| map.image.clone());
             let material = lit.add(LampMaterial {
                 base,
                 extension: LampLight {
@@ -180,7 +188,9 @@ fn light_meshes(
                         finish: finish.copied().unwrap_or_default(),
                         color: color.to_vec3(),
                         count: count as u32,
+                        has_reflection: reflection.is_some() as u32,
                     },
+                    reflection,
                 },
             });
             commands
