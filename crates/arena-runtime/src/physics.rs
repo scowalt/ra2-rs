@@ -236,6 +236,9 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryCont
             let leaning = std::mem::take(&mut manifold.points);
             DefaultQueryDispatcher
                 .contact_manifold_convex_convex(pos12, a, b, on_a, on_b, prediction, manifold)?;
+            // The rim can be in range while the face behind it is not. A point clipped
+            // against that face must not turn a rising part's near miss into a wall hit.
+            manifold.points.retain(|point| point.dist <= prediction);
             manifold.match_contacts(&leaning);
         }
         let known = manifold.points.iter().map(|p| p.dist);
