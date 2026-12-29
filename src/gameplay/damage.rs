@@ -77,6 +77,17 @@ pub(crate) struct Supply {
     pub air: f32,
     pub air_rate: f32,
 }
+
+const MIN_CONTACT_DAMAGE: f32 = 10.;
+
+#[derive(Clone, Copy)]
+enum ContactState {
+    // Rapier can report a spinner before it reaches the wall. Its spark
+    // must not consume the first damaging strike against that surface.
+    SpinnerGlance,
+    Spent,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub health: Health,
@@ -99,7 +110,7 @@ pub(crate) struct State {
     pub plastic_hull: bool,
     pub detached_roots: Vec<usize>,
     before: BTreeMap<Entity, ImpactBody>,
-    touching: BTreeSet<(Entity, [i8; 3])>,
+    touching: BTreeMap<(Entity, [i8; 3]), ContactState>,
     assembly: ImpactBody,
     age: f32,
     pub view: Mat4,
@@ -319,7 +330,8 @@ pub(crate) fn contacts(
         };
         let dt = crate::STEP as f32;
         garage.damage.age += dt;
-        let mut touching = BTreeSet::new();
+        let armed = garage.damage.age >= 0.6;
+        let mut touching = BTreeMap::new();
         // One physical impact against one surface, independent of the number of
         // wheels, compound children, contact points and arena triangles involved.
         let mut hits = BTreeMap::<(Entity, [i8; 3]), Hit>::new();
@@ -389,7 +401,7 @@ pub(crate) fn contacts(
                         // Free spinners strike independently. Use the disc's
                         // inertia (45a5a0) and the arena's material response.
                         // Locked arms and wheels still brake the whole assembly.
-                        let (strength, calibration) =
+                        let (strength, calibration, speculative_spinner) =
                             if garage.damage.bodies[body].spinner_friction.is_some()
                                 && n.y.abs() <= 0.4
                                 && let Ok((RigidBody::Fixed, shape)) = scenery.get(other)
@@ -400,9 +412,10 @@ pub(crate) fn contacts(
                                 (
                                     impact_damage(speed, inverse, 1.),
                                     crate::config::GarageConfig::default().impact_damage_scale,
+                                    contact.dist() > 0.,
                                 )
                             } else {
-                                (strength, 0.1)
+                                (strength, 0.1, false)
                             };
                         let outward = if entity == a { n } else { -n };
                         let other_velocity = if entity == a { velocity_b } else { velocity_a };
@@ -425,8 +438,32 @@ pub(crate) fn contacts(
                         // Floor and walls share one collider in the original garage.
                         let sector = outward.to_array().map(|v| (v * 4.).round() as i8);
                         let key = (sources.get(&other).copied().unwrap_or(other), sector);
-                        touching.insert(key);
-                        if amount > 0.5 && !garage.damage.touching.contains(&key) {
+                        let previous = garage.damage.touching.get(&key).copied();
+                        let state = touching
+                            .entry(key)
+                            .or_insert(previous.unwrap_or(ContactState::Spent));
+                        let eligible = match previous {
+                            None => amount > 0.5,
+                            Some(ContactState::SpinnerGlance) => amount >= MIN_CONTACT_DAMAGE,
+                            Some(ContactState::Spent) => false,
+                        };
+                        if armed && eligible {
+                            let glance = speculative_spinner && amount < MIN_CONTACT_DAMAGE;
+                            let slot = hits.entry(key);
+                            if let Entry::Occupied(best) = &slot
+                                && best.get().amount >= amount
+                            {
+                                // A real contact wins a tie with a speculative one.
+                                if best.get().amount == amount && !glance {
+                                    *state = ContactState::Spent;
+                                }
+                                continue;
+                            }
+                            *state = if glance {
+                                ContactState::SpinnerGlance
+                            } else {
+                                ContactState::Spent
+                            };
                             let credited = if initiators[usize::from(entity == a)] {
                                 key.0
                             } else {
@@ -439,7 +476,8 @@ pub(crate) fn contacts(
                                 point: p,
                                 outward,
                                 credited,
-                                sparks: solid.profile.material != ContactMaterial::Rubber
+                                sparks: previous.is_none()
+                                    && solid.profile.material != ContactMaterial::Rubber
                                     && opponent.material != ContactMaterial::Rubber,
                                 debris: solid.profile.material.into(),
                                 mark: (solid.component == 0).then(|| {
@@ -447,22 +485,14 @@ pub(crate) fn contacts(
                                     Mark::from_contact(opponent.piercing, speed, sliding)
                                 }),
                             };
-                            match hits.entry(key) {
-                                Entry::Vacant(slot) => {
-                                    slot.insert(candidate);
-                                }
-                                Entry::Occupied(mut slot) if amount > slot.get().amount => {
-                                    slot.insert(candidate);
-                                }
-                                Entry::Occupied(_) => {}
-                            }
+                            slot.insert_entry(candidate);
                         }
                     }
                 }
             }
         }
         garage.damage.touching = touching;
-        if garage.damage.age < 0.6 {
+        if !armed {
             continue;
         }
         let to_chassis = garage
@@ -535,7 +565,7 @@ pub(crate) fn contacts(
             let received = garage.damage.health.received;
             // Native 45f2b0 changes the hit component's HP. A mount transmits
             // physical impulse, not an invented 50% damage tax to the chassis.
-            let event = if amount >= 10. {
+            let event = if amount >= MIN_CONTACT_DAMAGE {
                 let source = source_ids.get(&credited).copied();
                 garage
                     .damage
