@@ -107,6 +107,7 @@ pub struct LampLight {
 struct LampUniform {
     lamps: [Lamp; MOST],
     finish: Finish,
+    color: Vec3,
     count: u32,
 }
 
@@ -134,6 +135,11 @@ impl Plugin for LampPlugin {
 pub(crate) fn blend_as_displayed(material: &mut StandardMaterial) {
     if material.alpha_mode == AlphaMode::Blend {
         material.alpha_mode = AlphaMode::Premultiplied;
+        // Bevy then draws it before all other blended things, with a copy of what lies behind it.
+        // A pane in front of the arena has to wait for the sparks.
+        if material.depth_bias <= 0. {
+            material.specular_transmission = 1.;
+        }
     }
 }
 
@@ -164,12 +170,16 @@ fn light_meshes(
                 continue;
             }
             blend_as_displayed(&mut base);
+            // The material's own color dims the light before the sum is cut off at white.
+            let color = base.base_color.to_srgba();
+            base.base_color = Color::WHITE.with_alpha(color.alpha);
             let material = lit.add(LampMaterial {
                 base,
                 extension: LampLight {
                     lamps: LampUniform {
                         lamps,
                         finish: finish.copied().unwrap_or_default(),
+                        color: color.to_vec3(),
                         count: count as u32,
                     },
                 },
@@ -224,6 +234,29 @@ mod tests {
     }
 
     #[test]
+    fn robot_glass_is_drawn_over_a_copy_of_the_scene_and_front_panes_wait_for_the_sparks() {
+        let blended = |alpha_mode, depth_bias| {
+            let mut material = StandardMaterial {
+                alpha_mode,
+                depth_bias,
+                ..default()
+            };
+            blend_as_displayed(&mut material);
+            (material.alpha_mode, material.specular_transmission)
+        };
+        assert_eq!(
+            blended(AlphaMode::Blend, 0.),
+            (AlphaMode::Premultiplied, 1.)
+        );
+        assert_eq!(
+            blended(AlphaMode::Blend, 200.),
+            (AlphaMode::Premultiplied, 0.)
+        );
+        assert_eq!(blended(AlphaMode::Opaque, 0.), (AlphaMode::Opaque, 0.));
+        assert_eq!(blended(AlphaMode::Add, 0.), (AlphaMode::Add, 0.));
+    }
+
+    #[test]
     fn lamps_take_over_their_own_scene_and_leave_flames_alone() {
         let mut app = App::new();
         app.init_resource::<Assets<StandardMaterial>>()
@@ -237,7 +270,11 @@ mod tests {
         let mut mesh = |unlit, layer| {
             let material = world
                 .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial { unlit, ..default() });
+                .add(StandardMaterial {
+                    base_color: Color::srgba(0.2, 0.4, 0.6, 0.5),
+                    unlit,
+                    ..default()
+                });
             world
                 .spawn((MeshMaterial3d(material), RenderLayers::layer(layer)))
                 .id()
@@ -249,7 +286,10 @@ mod tests {
         assert!(old(robot).is_none() && old(flame).is_some() && old(workshop).is_some());
         assert!(lit(flame).is_none() && lit(workshop).is_none());
         let materials = app.world().resource::<Assets<LampMaterial>>();
-        let lamps = &materials.get(lit(robot).unwrap()).unwrap().extension.lamps;
+        let robot = materials.get(lit(robot).unwrap()).unwrap();
+        assert_eq!(robot.base.base_color, Color::WHITE.with_alpha(0.5));
+        let lamps = &robot.extension.lamps;
+        assert_eq!(lamps.color, Vec3::new(0.2, 0.4, 0.6), "dims the light");
         assert_eq!(lamps.count, 1);
         assert_eq!(lamps.lamps[0].position, Vec3::Y);
     }

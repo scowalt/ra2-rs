@@ -124,7 +124,6 @@ mod tests {
     #[test]
     fn a_baked_mesh_leaves_the_lamps_and_keeps_its_transparency() {
         let base = baked_surface(AlphaMode::Blend);
-        assert_eq!(base.specular_transmission, 0.);
         assert_eq!(base.base_color, Color::WHITE.with_alpha(0.5));
         assert_eq!(base.alpha_mode, AlphaMode::Premultiplied);
     }
