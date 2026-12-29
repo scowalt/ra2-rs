@@ -32,7 +32,9 @@ fn shaded(pbr: PbrInput, shown: vec3<f32>) -> vec3<f32> {
         if ((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u
             && dot(pbr.world_normal, normalize(to_light)) > GRAZING {
             let lit = fetch_point_shadow(id, position, pbr.world_normal, xy);
-            return mix(shown, vec3(SHADOW_GREY), SHADOW_OPACITY * (1.0 - lit));
+            // The original projects solid triangles (4eec50).
+            let opacity = select(0.0, SHADOW_OPACITY, lit <= 0.5);
+            return mix(shown, vec3(SHADOW_GREY), opacity);
         }
     }
     return shown;

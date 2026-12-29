@@ -119,14 +119,20 @@ Matches use the arena's own lights. `arena-runtime::lamps` lights robots and mov
 shader. What never moves gets its light once, at each vertex, as Direct3D computes it. Both mix light
 and color as displayed. The screen adds up linear light, so glass that the lamps light reads what lies
 behind it and blends that as displayed. Baked glass, a pane in front of the arena and glass behind
-other glass only come close. We bring all normals to length 1. A third of the community meshes have
-longer ones, such as King B's hubs, which stay darker here.
+other glass only come close.
+
+The lamps use the lengths of the corner normals in the file. In a Bridge of Doom match in the
+original, shortening the long normals of `kingb_hub.gmf` to length 1 darkened the wheel rims.
+With a white texture and the lamps aimed straight at a hub, shortening them made no difference.
+We cap each lamp's angle factor at 1 and interpolate the light across each affected triangle.
+Triangles with unit normals still get their light per pixel on moving parts.
 The Workshop and Test Robot do not use the ambient color or the highlights.
 
 `arena-runtime::baked_light` takes robots' shadows from the shadow map of a point light at the
 script's point. Only the chassis casts a shadow in a match. We blend in 30% ambient grey, a fit to
 the colors measured on the floor. The edges can differ: the original clips each projected triangle
-to the receivers, while we filter the shadow map and match whole objects to receivers. FlexTop's
+to the receivers (`0x4eec50`). We match whole objects to receivers and apply the full shadow where
+at least half the filtered sample is in shadow. This leaves small steps along diagonal edges. FlexTop's
 `SetShadowPrimitive("floor_collision")` attaches the receivers to the rocking floor.
 
 ## Явные отличия

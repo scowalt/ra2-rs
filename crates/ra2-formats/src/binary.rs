@@ -389,7 +389,7 @@ impl Reader<'_> {
             // The original lights a mesh by these as they are stored, even where a fan's exporter
             // left them with Y and Z swapped. King B's top is lit as if it faced sideways.
             let corners = [self.vector()?, self.vector()?, self.vector()?];
-            let normals = corners.map(|n| reflect(n).normalize_or_zero());
+            let normals = corners.map(reflect);
             let uv = uv_faces
                 .get(i)
                 .map_or([[0.0; 2]; 3], |f| f.map(|j| uv_vertices[j].to_array()));
@@ -1122,9 +1122,9 @@ mod tests {
     }
 
     /// The original's vertex buffers hold King B's normals as its file does, with Y and Z swapped.
-    /// Its top is lit from the side, and brighter in some directions than in others.
+    /// Its top is lit from the side. Its hubs have corner normals of length 2.72271.
     #[test]
-    fn normals_keep_the_direction_in_the_file() {
+    fn normals_keep_the_direction_and_length_in_the_file() {
         let points = [Vec3::ZERO, Vec3::X, Vec3::Z];
         let mut words = vec![16u32, 2, 0, 0, 3, 1, 0, 0, 0];
         for point in points {
@@ -1132,7 +1132,7 @@ mod tests {
         }
         words.extend([0, 1, 2, 0]);
         words.push(0); // no additional UV channels
-        for normal in [Vec3::Z, Vec3::NEG_Z, Vec3::NEG_Z, Vec3::NEG_Z] {
+        for normal in [Vec3::Z, Vec3::NEG_Z, Vec3::Y * 2.72271, Vec3::NEG_Z * 0.5] {
             words.extend(normal.to_array().map(f32::to_bits));
         }
         words.push(1);
@@ -1150,7 +1150,10 @@ mod tests {
         };
         let mesh = reader.mesh("lid".into(), None, Mat4::IDENTITY).unwrap();
         assert_eq!(mesh.faces[0].vertices, [0, 1, 2]);
-        assert_eq!(mesh.faces[0].normals, [Vec3::Z; 3]);
+        assert_eq!(
+            mesh.faces[0].normals,
+            [Vec3::Z, Vec3::Y * 2.72271, Vec3::Z * 0.5]
+        );
         assert_eq!(reader.report.warnings, Vec::<String>::new());
     }
 }
