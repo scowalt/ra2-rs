@@ -48,10 +48,9 @@ fn texture(file: &str, kind: u32, channel: u32) -> Vec<u8> {
     chunk(15, 4, out)
 }
 fn fixture() -> Vec<u8> {
-    fixture_with(&[texture("fixture.bmp", 1, 1)], false)
+    fixture_with(&[texture("fixture.bmp", 1, 1)], false, 1)
 }
-/// Textures of the material, and whether the mesh has colors.
-fn fixture_with(maps: &[Vec<u8>], colors: bool) -> Vec<u8> {
+fn fixture_with(maps: &[Vec<u8>], colors: bool, transparency_type: u32) -> Vec<u8> {
     let mut out = b"GMI".to_vec();
     for n in [3, 1, 0, 15] {
         int(&mut out, n);
@@ -81,7 +80,7 @@ fn fixture_with(maps: &[Vec<u8>], colors: bool) -> Vec<u8> {
     float(&mut material, 0.0);
     float(&mut material, 0.0);
     int(&mut material, 0);
-    int(&mut material, 1);
+    int(&mut material, transparency_type);
     int(&mut material, maps.len() as u32);
     material.extend(chunk(14, 2, textures));
     int(&mut material, 0);
@@ -210,6 +209,7 @@ fn a_self_illumination_map_is_kept_beside_the_diffuse_and_opacity_maps() {
             texture("glassgrid_darker.tga", 6, 1),
         ],
         false,
+        1,
     );
     let model = GmfDecoder.decode(&bytes).unwrap().model;
     let glass = &model.materials[&0];
@@ -238,7 +238,7 @@ fn a_mesh_can_turn_back_face_culling_off() {
 
 #[test]
 fn every_truncated_prefix_fails_without_panicking() {
-    let bytes = fixture_with(&[texture("light.bmp", 5, 2)], true);
+    let bytes = fixture_with(&[texture("light.bmp", 5, 2)], true, 1);
     for end in 0..bytes.len() {
         assert!(
             GmfDecoder.decode(&bytes[..end]).is_err(),
@@ -257,13 +257,21 @@ fn assert_hazard_cover(material: &arena_core::Material) {
 }
 
 #[test]
+fn binary_transparency_type_distinguishes_beams_from_glass() {
+    for kind in [1, 3] {
+        let bytes = fixture_with(&[texture("fixture.bmp", 1, 1)], true, kind);
+        let model = GmfDecoder.decode(&bytes).unwrap().model;
+        assert_eq!(model.materials[&0].additive, kind == 3);
+    }
+}
+
+#[test]
 fn binary_light_maps_and_vertex_colors() {
     let decode = |map, colors| {
-        let bytes = fixture_with(&[map], colors);
+        let bytes = fixture_with(&[map], colors, 1);
         GmfDecoder.decode(&bytes).unwrap().model
     };
     let model = decode(texture("light.bmp", 5, 2), true);
-    assert!(!model.materials[&0].additive);
     let map = model.materials[&0]
         .self_illumination_texture
         .as_ref()
