@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod texture_tests;
+
 use arena_core::robot::RobotDefinition;
 use std::{
     path::{Path, PathBuf},
