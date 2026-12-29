@@ -3390,6 +3390,48 @@ fn garage_lighting_does_not_flip_robots_at_the_wall() {
 }
 
 #[test]
+#[ignore = "requires the community Black Hole and Nuts designs"]
+fn a_coasting_disc_takes_wall_damage_but_nuts_at_the_same_speed_does_not() {
+    for (name, disc) in [("Nuts", false), ("Black Hole", true)] {
+        let (mut app, robot) = native_garage(&format!("Robot Designs/{name}.bot"));
+        app.update();
+        for _ in 0..240 {
+            app.update();
+        }
+        let mut drive = StraightDrive::new(&app, &robot);
+        for _ in 0..240 {
+            drive.step(&mut app);
+        }
+        assert!(!hitting_garage_wall(&app));
+        press_native_keys(&mut app, &robot, &[]);
+        let mut hit = None;
+        for _ in 0..120 {
+            let approach = drive.approach(&app);
+            app.update();
+            if hit.is_none() && hitting_garage_wall(&app) {
+                hit = Some(approach);
+            }
+        }
+        let speed = hit.unwrap_or_else(|| panic!("{name} missed the wall"));
+        let health = &app.world().resource::<Garage>().damage.health;
+        println!(
+            "{name}: hit at {speed:.2} m/s, took {:.2} HP",
+            health.received
+        );
+        assert!((6.5..7.5).contains(&speed), "{name} hit at {speed} m/s");
+        if disc {
+            assert!(
+                health.parts[5].current < health.parts[5].maximum,
+                "disc took no damage"
+            );
+            assert_eq!(health.parts[0].current, health.parts[0].maximum);
+        } else {
+            assert_eq!(health.received, 0.);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires the community Spawn Again design"]
 fn spawn_again_stays_upright_after_a_longer_wait() {
     check_wall_impact("Robot Designs/Spawn Again.bot", 16.5, 360);
