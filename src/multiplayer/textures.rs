@@ -23,9 +23,14 @@ const MAX_SIDE: u32 = 4096;
 /// Downloads kept after a lobby closes, so that the next one with the same friends is quick.
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
+struct RobotPaint {
+    images: Vec<TextureRef>,
+    local: BTreeMap<Digest, Arc<[u8]>>,
+}
+
 #[derive(Default)]
 pub(super) struct Textures {
-    robots: BTreeMap<u8, Vec<TextureRef>>,
+    robots: BTreeMap<u8, RobotPaint>,
     downloads: Vec<(Digest, Arc<[u8]>)>,
 }
 impl Textures {
@@ -37,9 +42,7 @@ impl Textures {
         catalog: &Catalog,
     ) -> Vec<(Digest, Arc<[u8]>)> {
         let mut found = BTreeMap::new();
-        // Announcements can arrive before the BOT. Try the listed models in order;
-        // only a matching digest can save a download.
-        let files = RobotTextures::new(textures.iter().map(|t| {
+        let announced_models = RobotTextures::new(textures.iter().map(|t| {
             catalog
                 .components
                 .get(&t.component)
@@ -51,20 +54,38 @@ impl Textures {
             }
             let own_file = || {
                 let model = &catalog.components.get(&t.component)?.source;
-                let bytes = files.for_model(i, model).read(&t.file).ok()?.bytes;
+                let bytes = announced_models
+                    .for_model(i, model)
+                    .read(&t.file)
+                    .ok()?
+                    .bytes;
                 (blake3::hash(&bytes) == t.digest).then(|| bytes.into())
             };
             if let Some(bytes) = self.download(&t.digest).or_else(own_file) {
                 found.insert(t.digest, bytes);
             }
         }
-        self.robots.insert(slot, textures);
-        found.into_iter().collect()
+        let available = found
+            .iter()
+            .map(|(&digest, bytes)| (digest, bytes.clone()))
+            .collect();
+        self.robots.insert(
+            slot,
+            RobotPaint {
+                images: textures,
+                local: found,
+            },
+        );
+        available
     }
     pub fn store(&mut self, digest: Digest, bytes: Arc<[u8]>) {
         self.downloads.retain(|(d, _)| *d != digest);
         self.downloads.push((digest, bytes));
-        let used = self.robots.values().flatten().map(|t| t.digest);
+        let used = self
+            .robots
+            .values()
+            .flat_map(|p| &p.images)
+            .map(|t| t.digest);
         let used = used.collect::<BTreeSet<_>>();
         let mut total = self.downloads.iter().map(|(_, b)| b.len()).sum::<usize>();
         self.downloads.retain(|(d, bytes)| {
@@ -78,12 +99,19 @@ impl Textures {
     pub fn retain_slots(&mut self, keep: impl Fn(u8) -> bool) {
         self.robots.retain(|slot, _| keep(*slot));
     }
-    /// Images that replace this machine's own files when it draws the robot in `slot`.
-    pub fn overrides(&self, slot: u8) -> TextureOverrides {
-        let robot = self.robots.get(&slot).into_iter().flatten();
-        robot
+    pub fn for_match(&self, slot: u8) -> TextureOverrides {
+        let Some(paint) = self.robots.get(&slot) else {
+            return TextureOverrides::new();
+        };
+        paint
+            .images
+            .iter()
             .filter_map(|t| {
-                let bytes = self.download(&t.digest)?;
+                let bytes = paint
+                    .local
+                    .get(&t.digest)
+                    .cloned()
+                    .or_else(|| self.download(&t.digest))?;
                 if let Err(e) = check(&t.file, &bytes) {
                     warn!("Ignored a received texture {}: {e}", t.file);
                     return None;
@@ -239,7 +267,7 @@ mod tests {
             files: robots::textures(&robot, &catalog)
                 .for_model(2, &catalog.components[&arm.component].source),
             component: &arm.component,
-            overrides: &peer.overrides(1),
+            overrides: &peer.for_match(1),
         };
         let shown = source.read(&arm.file).unwrap();
         std::fs::remove_dir_all(catalog.root).unwrap();
@@ -305,10 +333,14 @@ mod tests {
             assert_eq!(too_large, Vec::<String>::new(), "{}", entry.robot.name);
             let content = paint.iter().map(|(t, _)| t.digest).collect::<BTreeSet<_>>();
             images += content.len();
-            let list = paint.into_iter().map(|(t, _)| t).collect();
+            let list = paint.iter().map(|(t, _)| t.clone()).collect();
             let found = t.declare(1, list, &catalog);
             assert_eq!(found.len(), content.len(), "{}", entry.robot.name);
-            assert!(t.overrides(1).is_empty());
+            assert!(t.downloads.is_empty());
+            let shown = t.for_match(1);
+            for (image, bytes) in paint {
+                assert_eq!(shown[&(image.component, image.file)], bytes);
+            }
         }
         assert!(images > 50, "only {images} component images");
     }
@@ -345,9 +377,9 @@ mod tests {
             t.store(*blake3::hash(bytes).as_bytes(), bytes.clone().into());
         }
         let key = ("components/axe.txt".to_string(), "a.bmp".to_string());
-        assert_eq!(&*t.overrides(1)[&key], &red[..]);
-        assert_eq!(&*t.overrides(2)[&key], &blue[..]);
-        assert!(t.overrides(3).is_empty());
+        assert_eq!(&*t.for_match(1)[&key], &red[..]);
+        assert_eq!(&*t.for_match(2)[&key], &blue[..]);
+        assert!(t.for_match(3).is_empty());
 
         // A new lobby with the same robot finds the image without a download.
         t.retain_slots(|_| false);
@@ -358,6 +390,10 @@ mod tests {
         }
         let total = t.downloads.iter().map(|(_, b)| b.len()).sum::<usize>();
         assert!(total <= CACHE_BYTES);
-        assert_eq!(t.overrides(1).len(), 1, "an image in use was dropped");
+        assert!(
+            t.download(blake3::hash(&red).as_bytes()).is_some(),
+            "an image in use was dropped"
+        );
+        assert_eq!(&*t.for_match(1)[&key], &red[..]);
     }
 }
