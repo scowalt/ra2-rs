@@ -606,11 +606,10 @@ pub(crate) fn contacts(
                     && garage.damage.bodies[rig.joints[motor.0].child]
                         .wheels
                         .is_empty(),
-                // When CCD stops the chassis, every attached wheel can run
-                // on, even if only the leading pair crosses the wall.
+                // CCD can stop the chassis inside the contact recycle distance
+                // while the wheels run on. The hinge gap still needs recovery.
                 parent: impact.blocked.contains(&joint.parent)
-                    && (impact.overrun
-                        || (refreshed && !impact.impulses.contains_key(&joint.parent))),
+                    && (impact.overrun || !impact.impulses.contains_key(&joint.parent)),
             };
             if !collision.child
                 && !collision.parent
