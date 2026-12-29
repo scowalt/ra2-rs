@@ -409,7 +409,7 @@ const CUSTOM_PAINT: [u8; 4] = [255, 0, 255, 255];
 fn painted_parts(world: &mut World) -> BTreeMap<u32, (usize, usize)> {
     let mut parts: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
     let drawn = world
-        .query::<(Entity, &MeshMaterial3d<StandardMaterial>)>()
+        .query::<(Entity, &MeshMaterial3d<arena_runtime::lamps::LampMaterial>)>()
         .iter(world)
         .map(|(e, m)| (e, m.0.clone()))
         .collect::<Vec<_>>();
@@ -422,8 +422,9 @@ fn painted_parts(world: &mut World) -> BTreeMap<u32, (usize, usize)> {
             continue;
         };
         let count = parts.entry(owner.0).or_default();
-        let materials = world.resource::<Assets<StandardMaterial>>();
-        let texture = materials.get(&material).unwrap().base_color_texture.clone();
+        let materials = world.resource::<Assets<arena_runtime::lamps::LampMaterial>>();
+        let base = &materials.get(&material).unwrap().base;
+        let texture = base.base_color_texture.clone();
         let images = world.resource::<Assets<Image>>();
         let pixels = texture.and_then(|t| images.get(&t)?.data.clone());
         count.0 += 1;

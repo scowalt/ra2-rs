@@ -1,7 +1,7 @@
 //! ASCII GMA v3 decoder. Local geometry and absolute model transforms remain separate.
 use std::collections::BTreeMap;
 
-use crate::{geometry, properties, right_handed};
+use crate::{geometry, has_file, properties, right_handed};
 use arena_core::*;
 
 #[derive(Debug)]
@@ -116,12 +116,15 @@ fn materials(node: Option<&Node>) -> BTreeMap<usize, Material> {
         .filter(|n| n.key == "*MATERIAL")
         .map(|n| {
             // Max's color integers are COLORREF: low byte = red.
-            let color =
-                u32::from_str_radix(n.value("*MATERIAL_DIFFUSE").trim_start_matches("0x"), 16)
-                    .unwrap_or(0xcccccc);
-            let texture = |kind: &str| {
+            let color = |field, default| {
+                let color = u32::from_str_radix(n.value(field).trim_start_matches("0x"), 16)
+                    .unwrap_or(default);
+                [color, color >> 8, color >> 16].map(|c| (c & 255) as f32 / 255.0)
+            };
+            let strength = n.number("*MATERIAL_SHINESTRENGTH", 0.0);
+            let texture = |slot| {
                 n.child("*TEXTURE_LIST")
-                    .and_then(|list| list.children.iter().find(|n| n.child(kind).is_some()))
+                    .and_then(|list| list.children.iter().find(|t| t.child(slot).is_some()))
                     .map(|t| Texture {
                         file: t.value("*BITMAP").to_string(),
                         scale: Vec2::new(
@@ -140,14 +143,15 @@ fn materials(node: Option<&Node>) -> BTreeMap<usize, Material> {
                 n.number("*MATERIAL_REF_NO", 0.0) as usize,
                 Material {
                     name: n.value("*MATERIAL_NAME").into(),
-                    color: [
-                        (color & 255) as f32 / 255.0,
-                        ((color >> 8) & 255) as f32 / 255.0,
-                        ((color >> 16) & 255) as f32 / 255.0,
-                    ],
+                    color: color("*MATERIAL_DIFFUSE", 0xcccccc),
+                    ambient: color("*MATERIAL_AMBIENT", 0xcccccc),
+                    highlight: Highlight::new(
+                        color("*MATERIAL_SPECULAR", 0).map(|c| c * strength),
+                        n.number("*MATERIAL_SHINE", 0.0) * 100.0,
+                    ),
                     alpha: 1.0 - n.number("*MATERIAL_TRANSPARENCY", 0.0).clamp(0.0, 1.0),
                     texture: texture("*MAP_DIFFUSE"),
-                    self_illumination_texture: texture("*MAP_SELFILLUM"),
+                    self_illumination_texture: texture("*MAP_SELFILLUM").filter(has_file),
                     opacity_texture: n
                         .child("*TEXTURE_LIST")
                         .and_then(|l| {
@@ -315,6 +319,34 @@ fn object(node: &Node) -> Result<Option<Object>, String> {
         }
         uv_channels.insert(id, UvChannel { vertices, faces });
     }
+    let mut colors = None;
+    if let Some(list) = mesh.child("*MESH_CVERTLIST") {
+        let mut vertices = vec![];
+        for v in &list.children {
+            let data = numbers::<f32>(&v.value)?;
+            if data.len() != 4 || data[0] as usize != vertices.len() {
+                return Err("Invalid vertex color".into());
+            }
+            vertices.push([data[1], data[2], data[3]]);
+        }
+        let mut corners = vec![];
+        for f in mesh
+            .child("*MESH_CFACELIST")
+            .map_or(&[][..], |list| &list.children)
+        {
+            let data = numbers::<usize>(&f.value)?;
+            if data.len() != 4 || data[1..].iter().any(|i| *i >= vertices.len()) {
+                return Err("Invalid vertex color face".into());
+            }
+            corners.push([data[1], data[2], data[3]]);
+        }
+        if !vertices.is_empty() {
+            colors = Some(VertexColors {
+                vertices,
+                faces: corners,
+            });
+        }
+    }
     Ok(Some(Object {
         name: node.value("*NODE_NAME").into(),
         visible: true,
@@ -325,6 +357,7 @@ fn object(node: &Node) -> Result<Option<Object>, String> {
         },
         transform: right_handed(transform),
         uv_channels,
+        colors,
         vertices: positions,
         faces,
         material: mesh.number("*MATERIAL_REF", 0.0).max(0.0) as usize,

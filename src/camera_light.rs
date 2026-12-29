@@ -13,7 +13,7 @@ const FULL_LIGHT: f32 = 1000. * std::f32::consts::PI;
 #[derive(Component)]
 pub(crate) struct CameraLight;
 
-pub(crate) fn camera_light(layer: usize) -> impl Bundle {
+pub(crate) fn camera_light(layers: &[usize]) -> impl Bundle {
     (
         CameraLight,
         // A directional light, because Bevy's point lights fade with distance.
@@ -23,7 +23,7 @@ pub(crate) fn camera_light(layer: usize) -> impl Bundle {
             ..default()
         },
         Transform::default(),
-        RenderLayers::layer(layer),
+        RenderLayers::from_layers(layers),
     )
 }
 
@@ -36,6 +36,7 @@ mod tests {
     const WORKSHOP: usize = 7;
     const PREVIEW: usize = 8;
     const TEST_ROBOT: usize = 9;
+    const OBSTACLES: usize = garage::ARENA_LAYER;
 
     /// The Workshop, its component preview and Test Robot as the game sets them up.
     fn app() -> App {
@@ -63,10 +64,12 @@ mod tests {
         app.update();
         let world = app.world_mut();
         world
-            .query_filtered::<(&GlobalTransform, &RenderLayers), With<DirectionalLight>>()
+            .query::<(&GlobalTransform, &RenderLayers, &DirectionalLight)>()
             .iter(world)
-            .filter(|(_, layers)| layers.intersects(&RenderLayers::layer(layer)))
-            .map(|(pose, _)| pose.forward().as_vec3())
+            .filter(|(_, layers, _)| layers.intersects(&RenderLayers::layer(layer)))
+            // The one that only casts the robots' shadows gives no light.
+            .filter(|(.., light)| light.illuminance > 0.)
+            .map(|(pose, ..)| pose.forward().as_vec3())
             .collect()
     }
 
@@ -96,6 +99,7 @@ mod tests {
             1,
             "{second:?}"
         );
+        assert_eq!(lights(&mut app, OBSTACLES, Vec3::X), second);
         // The Workshop's cameras do not move any light in the arena.
         lights(&mut app, WORKSHOP, Vec3::NEG_X);
         assert_eq!(lights(&mut app, TEST_ROBOT, Vec3::X), second);
@@ -121,6 +125,10 @@ mod tests {
                 .collect()
         };
         assert_eq!(shadows(world, true), [false; 3]);
-        assert_eq!(shadows(world, false), [true], "the arena's light");
+        assert_eq!(
+            shadows(world, false),
+            [true; 2],
+            "the arena's light, and the one for shadows on baked surfaces"
+        );
     }
 }

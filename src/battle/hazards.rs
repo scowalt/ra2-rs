@@ -567,6 +567,7 @@ mod tests {
             faces,
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         };
         let face = |vertices| Face {
             vertices,

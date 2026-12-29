@@ -76,6 +76,7 @@ mod tests {
             },
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         }
     }
     #[test]
@@ -127,12 +128,14 @@ pub fn angular_dashpots(report: &crate::ImportReport) -> Result<Vec<AngularDashp
     crate::binary::angular_dashpots(report)
 }
 
-/// A lit omnidirectional light of the scene. Attenuation, which few scenes use, is not read.
+/// A lit omnidirectional light of the scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OmniLight {
     pub position: Vec3,
     pub color: [f32; 3],
     pub intensity: f32,
+    /// How far the light goes, if it fades with distance at all.
+    pub end: Option<f32>,
 }
 pub fn omni_lights(report: &crate::ImportReport) -> Result<Vec<OmniLight>, String> {
     crate::binary::omni_lights(report)

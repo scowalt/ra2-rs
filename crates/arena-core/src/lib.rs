@@ -24,10 +24,27 @@ pub struct Texture {
     pub channel: u32,
 }
 
+/// The bright spot that a lamp makes on a surface, added to its texture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Highlight {
+    pub color: [f32; 3],
+    /// The higher, the smaller the spot.
+    pub power: f32,
+}
+
+impl Highlight {
+    /// `None` for a surface without one.
+    pub fn new(color: [f32; 3], power: f32) -> Option<Self> {
+        (color.iter().any(|c| *c > 0.) && power > 0.).then_some(Self { color, power })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Material {
     pub name: String,
     pub color: [f32; 3],
+    /// How much of the light that is everywhere it gives back.
+    pub ambient: [f32; 3],
     pub alpha: f32,
     /// Stored in the file, but the original ignores it. See [`Object::double_sided`].
     pub two_sided: bool,
@@ -35,6 +52,7 @@ pub struct Material {
     pub opacity_texture: Option<Texture>,
     /// Baked light, usually on UV channel 2.
     pub self_illumination_texture: Option<Texture>,
+    pub highlight: Option<Highlight>,
     pub submaterials: BTreeMap<usize, Material>,
 }
 
@@ -49,6 +67,13 @@ pub struct Face {
 #[derive(Clone, Debug)]
 pub struct UvChannel {
     pub vertices: Vec<Vec2>,
+    pub faces: Vec<[usize; 3]>,
+}
+
+/// Light baked into the mesh. Colors are sRGB and have their own indices, like a UV channel.
+#[derive(Clone, Debug)]
+pub struct VertexColors {
+    pub vertices: Vec<[f32; 3]>,
     pub faces: Vec<[usize; 3]>,
 }
 
@@ -67,6 +92,7 @@ pub struct Object {
     pub faces: Vec<Face>,
     pub material: usize,
     pub uv_channels: BTreeMap<u32, UvChannel>,
+    pub colors: Option<VertexColors>,
 }
 
 impl Object {
@@ -176,8 +202,13 @@ impl Model {
     /// Used at the import boundary, before data reaches a renderer or physics engine.
     pub fn validate(&self) -> Result<(), String> {
         fn material_valid(material: &Material) -> bool {
-            material.color.iter().all(|v| v.is_finite())
+            (material.color.iter())
+                .chain(&material.ambient)
+                .all(|v| v.is_finite())
                 && material.alpha.is_finite()
+                && material
+                    .highlight
+                    .is_none_or(|h| h.color.iter().all(|v| v.is_finite()) && h.power.is_finite())
                 && [
                     &material.texture,
                     &material.opacity_texture,
@@ -208,6 +239,17 @@ impl Model {
                 {
                     return Err(format!("Invalid UV channel in {}", object.name));
                 }
+            }
+            if let Some(colors) = &object.colors
+                && (colors.faces.len() != object.faces.len()
+                    || colors.vertices.iter().flatten().any(|v| !v.is_finite())
+                    || colors
+                        .faces
+                        .iter()
+                        .flatten()
+                        .any(|i| *i >= colors.vertices.len()))
+            {
+                return Err(format!("Invalid vertex colors in {}", object.name));
             }
             for face in &object.faces {
                 if face.vertices.iter().any(|i| *i >= object.vertices.len()) {

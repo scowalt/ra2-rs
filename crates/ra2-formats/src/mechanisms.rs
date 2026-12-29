@@ -508,6 +508,7 @@ mod tests {
             faces: vec![],
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         }
     }
     fn body(name: &str, mass: f32, disabled: bool) -> Body {

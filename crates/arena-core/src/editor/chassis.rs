@@ -241,11 +241,13 @@ pub fn rebuild(chassis: &mut Chassis) -> Result<(), String> {
     let material = Material {
         name: "Chassis paint".into(),
         color: [0.65; 3],
+        ambient: [1.0; 3],
         alpha: 1.0,
         two_sided: false,
         texture: Some(texture),
         opacity_texture: None,
         self_illumination_texture: None,
+        highlight: None,
         submaterials: BTreeMap::new(),
     };
     let model = Model {
@@ -260,6 +262,7 @@ pub fn rebuild(chassis: &mut Chassis) -> Result<(), String> {
             faces,
             material: 0,
             uv_channels: BTreeMap::new(),
+            colors: None,
         }],
         ..Default::default()
     };

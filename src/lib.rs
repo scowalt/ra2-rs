@@ -174,7 +174,7 @@ pub fn run(options: Options) {
         exhibition::ExhibitionPlugin,
         gamepad::GamepadPlugin,
     ));
-    app.add_plugins(effects::EffectsPlugin);
+    app.add_plugins((effects::EffectsPlugin, arena_runtime::lamps::LampPlugin));
     app.add_plugins(plugins::PluginLayer);
     #[cfg(mobile)]
     app.add_plugins(touch::TouchPlugin);
