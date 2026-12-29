@@ -3,10 +3,10 @@ use arena_core::{Model, device::DeviceKind};
 use bevy::prelude::*;
 use ra2_formats::{
     ModelImporters,
-    components::{ComponentCatalog, ComponentDefinition, normalize},
+    components::{ComponentDefinition, normalize},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -115,23 +115,20 @@ impl Catalog {
             &std::fs::read(root.join("Components.cfz")).map_err(|e| e.to_string())?,
         )?;
         let native_names = archive.names;
-        let mut definitions = ComponentCatalog::from_cfz(
-            &std::fs::read(root.join("Components.cfz")).map_err(|e| e.to_string())?,
-        )?;
+        let mut definitions = archive.files;
         for (key, path) in &index {
-            if key.starts_with("components/") && key.ends_with(".txt") {
-                definitions.definitions.insert(
-                    key.clone(),
-                    ComponentDefinition::parse(&String::from_utf8_lossy(
-                        &std::fs::read(path).map_err(|e| e.to_string())?,
-                    )),
-                );
+            if key.starts_with("components/")
+                && key.ends_with(".txt")
+                && let Entry::Vacant(entry) = definitions.entry(key.clone())
+            {
+                entry.insert(std::fs::read(path).map_err(|e| e.to_string())?);
             }
         }
         let mut models = BTreeMap::<String, Arc<Model>>::new();
         let mut components = BTreeMap::new();
         let decoder = ModelImporters::with_ra2();
-        for (key, definition) in definitions.definitions {
+        for (key, bytes) in definitions {
+            let definition = ComponentDefinition::parse(&String::from_utf8_lossy(&bytes));
             if definition.value("model").is_empty() {
                 continue;
             }
