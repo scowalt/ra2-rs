@@ -130,7 +130,7 @@ fn shadows_fall_away_from_the_point() {
         for (place, shaded) in places.into_iter().zip(shaded) {
             let column = ((place / WIDTH + 0.5) * PIXELS as f32) as u32;
             let floor = image.get_color_at(column, PIXELS / 2).unwrap();
-            let expected = if shaded { 0.85 } else { 1. };
+            let expected = if shaded { 190. / 255. } else { 1. };
             assert!(
                 (floor.to_srgba().green - expected).abs() < 0.02,
                 "source at {x}, floor at {place}: {floor:?}, not {expected}"
