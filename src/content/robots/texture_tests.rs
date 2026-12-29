@@ -1,6 +1,6 @@
 use crate::{
     editor::{
-        Editor,
+        Editor, Mode,
         catalog::{Catalog, ComponentAsset},
         viewport,
     },
@@ -92,9 +92,7 @@ fn pixel(world: &mut World, part: &str) -> Option<[u8; 4]> {
     Some(image.data.as_ref().unwrap()[..4].try_into().unwrap())
 }
 
-#[test]
-fn workshop_searches_earlier_maps_in_each_robots_component_order() {
-    let (mut robot, catalog) = robot("workshop-maps");
+fn workshop(catalog: Catalog) -> World {
     let mut world = World::new();
     world.init_resource::<Assets<Mesh>>();
     world.init_resource::<Assets<StandardMaterial>>();
@@ -115,6 +113,31 @@ fn workshop_searches_earlier_maps_in_each_robots_component_order() {
         back: Page::Main,
     });
     world.run_system_once(viewport::setup).unwrap();
+    world
+}
+
+#[test]
+fn the_component_preview_uses_only_the_open_robots_maps() {
+    let (mut robot, catalog) = robot("preview-maps");
+    let mut world = workshop(catalog);
+    let mut editor = world.resource_mut::<Editor>();
+    editor.mode = Mode::Components;
+    editor.component = "components/arm.txt".into();
+    let mut observed = Vec::new();
+    for _ in 0..2 {
+        robot.components.pop();
+        world.resource_mut::<Editor>().document.load(robot.clone());
+        world.run_system_once(viewport::update).unwrap();
+        observed.push(pixel(&mut world, "arm /"));
+    }
+    fs::remove_dir_all(&world.resource::<Catalog>().root).unwrap();
+    assert_eq!(observed, [Some(GREEN), Some(MAGENTA)]);
+}
+
+#[test]
+fn workshop_searches_earlier_maps_in_each_robots_component_order() {
+    let (mut robot, catalog) = robot("workshop-maps");
+    let mut world = workshop(catalog);
     let mut observed = Vec::new();
     for _ in 0..2 {
         world.resource_mut::<Editor>().document.load(robot.clone());
