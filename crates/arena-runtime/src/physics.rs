@@ -779,6 +779,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rim_can_touch_flush_parts_but_not_one_just_inside_the_hull() {
+        let platform = platform(2., 0.3);
+        let mesh = platform.raw.as_trimesh().unwrap();
+        let face = 0;
+        let normal = (mesh.triangle(face).normal().unwrap() + Vec3::X * 0.3).normalize();
+        for (inset, exposed) in [(0., true), (0.000225, false), (-0.000225, true)] {
+            let robot = Collider::compound(vec![
+                (Vec3::Y * 0.2, Quat::IDENTITY, Collider::cuboid(1., 0.2, 1.)),
+                (
+                    Vec3::Y * (0.1 + inset),
+                    Quat::IDENTITY,
+                    Collider::cuboid(0.1, 0.1, 0.1),
+                ),
+            ]);
+            let mut contact = Manifold::with_data(1, face, default());
+            contact.local_n1 = -normal;
+            contact.local_n2 = normal;
+            let unknown = PackedFeatureId::UNKNOWN;
+            contact.points.push(TrackedContact::new(
+                Vec3::new(-0.1, -0.1, 0.),
+                Vec3::ZERO,
+                unknown,
+                unknown,
+                0.005,
+            ));
+            keep_outside(
+                robot.raw.as_compound().unwrap(),
+                mesh,
+                true,
+                std::slice::from_mut(&mut contact),
+            );
+            assert_eq!(!contact.points.is_empty(), exposed, "inset {inset} m");
+        }
+    }
+
     /// A motor 7 mm above the underside of the hull, and a skid that reaches 5 mm below it, over
     /// the edge of a platform.
     #[test]
