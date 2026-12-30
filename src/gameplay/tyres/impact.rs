@@ -88,16 +88,30 @@ impl Impact {
         }
         // The leading edge can spin a recessed point away from the wall
         // even while the center of mass keeps approaching.
-        let first = resolve(&near, velocity, mass, friction, solver);
-        let after = Velocity {
-            linear: velocity.linear + mass.effective_inv_mass * first.impulse,
-            angular: velocity.angular + mass.effective_world_inv_inertia * first.torque_impulse,
+        let after = |j: ExternalImpulse| Velocity {
+            linear: velocity.linear + mass.effective_inv_mass * j.impulse,
+            angular: velocity.angular + mass.effective_world_inv_inertia * j.torque_impulse,
         };
-        extra.retain(|p| p.reaches_wall(after, mass.center_of_mass, slop));
-        if !extra.is_empty() {
-            *self.impulses.entry(entity).or_default() +=
-                resolve(&extra, after, mass, friction, solver);
+        let hit = |points: &[Point], v| resolve(points, v, mass, friction, solver);
+        let first = after(hit(&near, velocity));
+        extra.retain(|p| p.reaches_wall(first, mass.center_of_mass, slop));
+        if extra.is_empty() {
+            return;
         }
+        // Rapier solves the leading edge after this impulse, so each hit
+        // changes the other. Start with what stops the recessed points now.
+        // A leading edge that swings them in faster leaves that extra speed
+        // for their own contact on the next step.
+        let mut trailing = hit(&extra, velocity);
+        for _ in 0..solver.num_solver_iterations + spawn::EXTRA_SOLVER_ITERATIONS {
+            let leading = hit(&near, after(trailing));
+            let next = hit(&extra, after(leading));
+            if next.impulse.length_squared() >= trailing.impulse.length_squared() {
+                break;
+            }
+            trailing = next;
+        }
+        *self.impulses.entry(entity).or_default() += trailing;
     }
 }
 
