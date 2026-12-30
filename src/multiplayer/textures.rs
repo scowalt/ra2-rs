@@ -6,7 +6,7 @@ use arena_net::{
     textures::{Paint, TextureRef, validate},
 };
 use arena_runtime::content::{
-    FileTextures, TextureOverrides, TextureSource, texture_extension, texture_name,
+    RobotTextures, TextureOverrides, TextureSource, texture_extension, texture_name,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -23,9 +23,14 @@ const MAX_SIDE: u32 = 4096;
 /// Downloads kept after a lobby closes, so that the next one with the same friends is quick.
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
+struct RobotPaint {
+    images: Vec<TextureRef>,
+    local: BTreeMap<Digest, Arc<[u8]>>,
+}
+
 #[derive(Default)]
 pub(super) struct Textures {
-    robots: BTreeMap<u8, Vec<TextureRef>>,
+    robots: BTreeMap<u8, RobotPaint>,
     downloads: Vec<(Digest, Arc<[u8]>)>,
 }
 impl Textures {
@@ -37,21 +42,50 @@ impl Textures {
         catalog: &Catalog,
     ) -> Vec<(Digest, Arc<[u8]>)> {
         let mut found = BTreeMap::new();
-        for t in &textures {
+        let announced_models = RobotTextures::new(textures.iter().map(|t| {
+            catalog
+                .components
+                .get(&t.component)
+                .map(|a| a.source.as_path())
+        }));
+        for (i, t) in textures.iter().enumerate() {
             if found.contains_key(&t.digest) {
                 continue;
             }
-            if let Some(bytes) = self.download(&t.digest).or_else(|| own_file(t, catalog)) {
+            let own_file = || {
+                let model = &catalog.components.get(&t.component)?.source;
+                let bytes = announced_models
+                    .for_model(i, model)
+                    .read(&t.file)
+                    .ok()?
+                    .bytes;
+                (blake3::hash(&bytes) == t.digest).then(|| bytes.into())
+            };
+            if let Some(bytes) = self.download(&t.digest).or_else(own_file) {
                 found.insert(t.digest, bytes);
             }
         }
-        self.robots.insert(slot, textures);
-        found.into_iter().collect()
+        let available = found
+            .iter()
+            .map(|(&digest, bytes)| (digest, bytes.clone()))
+            .collect();
+        self.robots.insert(
+            slot,
+            RobotPaint {
+                images: textures,
+                local: found,
+            },
+        );
+        available
     }
     pub fn store(&mut self, digest: Digest, bytes: Arc<[u8]>) {
         self.downloads.retain(|(d, _)| *d != digest);
         self.downloads.push((digest, bytes));
-        let used = self.robots.values().flatten().map(|t| t.digest);
+        let used = self
+            .robots
+            .values()
+            .flat_map(|p| &p.images)
+            .map(|t| t.digest);
         let used = used.collect::<BTreeSet<_>>();
         let mut total = self.downloads.iter().map(|(_, b)| b.len()).sum::<usize>();
         self.downloads.retain(|(d, bytes)| {
@@ -65,12 +99,19 @@ impl Textures {
     pub fn retain_slots(&mut self, keep: impl Fn(u8) -> bool) {
         self.robots.retain(|slot, _| keep(*slot));
     }
-    /// Images that replace this machine's own files when it draws the robot in `slot`.
-    pub fn overrides(&self, slot: u8) -> TextureOverrides {
-        let robot = self.robots.get(&slot).into_iter().flatten();
-        robot
+    pub fn for_match(&self, slot: u8) -> TextureOverrides {
+        let Some(paint) = self.robots.get(&slot) else {
+            return TextureOverrides::new();
+        };
+        paint
+            .images
+            .iter()
             .filter_map(|t| {
-                let bytes = self.download(&t.digest)?;
+                let bytes = paint
+                    .local
+                    .get(&t.digest)
+                    .cloned()
+                    .or_else(|| self.download(&t.digest))?;
                 if let Err(e) = check(&t.file, &bytes) {
                     warn!("Ignored a received texture {}: {e}", t.file);
                     return None;
@@ -97,19 +138,22 @@ pub(super) fn collect(
     let mut textures: Vec<TextureRef> = vec![];
     let mut content = vec![];
     let mut too_large = vec![];
-    for component in robot.components.iter().filter(|c| c.class != "SmartZone") {
+    let sources = crate::content::robots::textures(robot, catalog);
+    for (i, component) in robot.components.iter().enumerate() {
+        if component.class == "SmartZone" {
+            continue;
+        }
         let key = ra2_formats::components::normalize(&component.definition);
         let Some(asset) = catalog.components.get(&key) else {
             continue;
         };
-        let Some(files) = asset.source.parent().map(FileTextures::new) else {
-            continue;
-        };
-        let materials = asset.model.materials.values();
-        for material in materials.flat_map(|m| std::iter::once(m).chain(m.submaterials.values())) {
-            let Some(texture) = &material.texture else {
-                continue;
-            };
+        let files = sources.for_model(i, &asset.source);
+        let materials = asset
+            .model
+            .materials
+            .values()
+            .flat_map(|m| std::iter::once(m).chain(m.submaterials.values()));
+        for texture in materials.flat_map(|m| m.texture.iter().chain(&m.reflection_texture)) {
             let file = texture_name(&texture.file);
             if !seen.insert((key.clone(), file.clone())) {
                 continue;
@@ -135,12 +179,6 @@ pub(super) fn collect(
         }
     }
     (textures.into_iter().zip(content).collect(), too_large)
-}
-
-fn own_file(t: &TextureRef, catalog: &Catalog) -> Option<Arc<[u8]>> {
-    let folder = catalog.components.get(&t.component)?.source.parent()?;
-    let bytes = FileTextures::new(folder).read(&t.file).ok()?.bytes;
-    (blake3::hash(&bytes) == t.digest).then(|| bytes.into())
 }
 
 /// Reads the size before decoding: a small file can claim an enormous image.
@@ -212,6 +250,78 @@ mod tests {
     }
 
     #[test]
+    fn an_extra_local_map_does_not_hide_the_verified_owners_paint() {
+        use crate::content::robots;
+        use arena_runtime::content::ComponentTextures;
+        let (robot, catalog) = robots::texture_tests::robot("peer-maps");
+        let extra = catalog.root.join("bar/maps/steel.bmp");
+        std::fs::remove_file(&extra).unwrap();
+        let (paint, _) = collect(&robot, &catalog);
+        assert_eq!(paint.len(), 1);
+        let (arm, expected) = paint.into_iter().next().unwrap();
+        std::fs::write(extra, bmp(1, [0, 255, 0])).unwrap();
+        let mut peer = Textures::default();
+        let found = peer.declare(1, vec![arm.clone()], &catalog);
+        assert_eq!(found.len(), 1, "an identical copy is available locally");
+        let source = ComponentTextures {
+            files: robots::textures(&robot, &catalog)
+                .for_model(2, &catalog.components[&arm.component].source),
+            component: &arm.component,
+            overrides: &peer.for_match(1),
+        };
+        let shown = source.read(&arm.file).unwrap();
+        std::fs::remove_dir_all(catalog.root).unwrap();
+        assert_eq!(shown.bytes, &*expected);
+    }
+
+    fn check_shared_image(name: &str, component: &str, folder: &str, file: &str) {
+        let root = crate::test_assets::game_dir();
+        let catalog = Catalog::load(&root, &mut Default::default()).unwrap();
+        let robot = crate::test_assets::robot(&format!("Robot Designs/{name}.bot"));
+        let (paint, _) = collect(&robot, &catalog);
+        let expected =
+            std::fs::read(root.join(format!("Components/{folder}/maps/{file}"))).unwrap();
+        let (image, bytes) = paint
+            .iter()
+            .find(|(t, _)| t.component == component && t.file == file)
+            .unwrap_or_else(|| panic!("{name} did not share {file}"));
+        assert_eq!(
+            blake3::hash(bytes),
+            blake3::hash(&expected),
+            "{name} {file}"
+        );
+        let mut peer = Textures::default();
+        let list = paint.iter().map(|(t, _)| t.clone()).collect();
+        let found = peer.declare(1, list, &catalog);
+        assert!(
+            found.iter().any(|(d, _)| *d == image.digest),
+            "unneeded download of {file}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires community Tip Top in RA2_GAME_DIR"]
+    fn community_tip_top_shares_the_drum_reflection() {
+        check_shared_image(
+            "Tip Top",
+            "components/lt_hdrum1.txt",
+            "lt_hdrum",
+            "drumshine.bmp",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires community Elysium in RA2_GAME_DIR"]
+    fn community_elysium_shares_the_steel_shown_on_its_arms() {
+        check_shared_image(
+            "Elysium",
+            "components/flippermaker.txt",
+            "extenders",
+            "steel.bmp",
+        );
+    }
+
+    #[test]
     #[ignore = "requires the original robot files"]
     fn every_installed_robot_is_drawn_from_equal_files_without_a_transfer() {
         let root = crate::test_assets::game_dir();
@@ -223,10 +333,14 @@ mod tests {
             assert_eq!(too_large, Vec::<String>::new(), "{}", entry.robot.name);
             let content = paint.iter().map(|(t, _)| t.digest).collect::<BTreeSet<_>>();
             images += content.len();
-            let list = paint.into_iter().map(|(t, _)| t).collect();
+            let list = paint.iter().map(|(t, _)| t.clone()).collect();
             let found = t.declare(1, list, &catalog);
             assert_eq!(found.len(), content.len(), "{}", entry.robot.name);
-            assert!(t.overrides(1).is_empty());
+            assert!(t.downloads.is_empty());
+            let shown = t.for_match(1);
+            for (image, bytes) in paint {
+                assert_eq!(shown[&(image.component, image.file)], bytes);
+            }
         }
         assert!(images > 50, "only {images} component images");
     }
@@ -263,9 +377,9 @@ mod tests {
             t.store(*blake3::hash(bytes).as_bytes(), bytes.clone().into());
         }
         let key = ("components/axe.txt".to_string(), "a.bmp".to_string());
-        assert_eq!(&*t.overrides(1)[&key], &red[..]);
-        assert_eq!(&*t.overrides(2)[&key], &blue[..]);
-        assert!(t.overrides(3).is_empty());
+        assert_eq!(&*t.for_match(1)[&key], &red[..]);
+        assert_eq!(&*t.for_match(2)[&key], &blue[..]);
+        assert!(t.for_match(3).is_empty());
 
         // A new lobby with the same robot finds the image without a download.
         t.retain_slots(|_| false);
@@ -276,6 +390,10 @@ mod tests {
         }
         let total = t.downloads.iter().map(|(_, b)| b.len()).sum::<usize>();
         assert!(total <= CACHE_BYTES);
-        assert_eq!(t.overrides(1).len(), 1, "an image in use was dropped");
+        assert!(
+            t.download(blake3::hash(&red).as_bytes()).is_some(),
+            "an image in use was dropped"
+        );
+        assert_eq!(&*t.for_match(1)[&key], &red[..]);
     }
 }

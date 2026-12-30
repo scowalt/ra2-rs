@@ -14,6 +14,7 @@ use crate::{
     team_hq::Headquarters,
 };
 use arena_core::{repair::Wear, robot::RobotDefinition};
+use arena_runtime::reflection::ReflectedPaint;
 use bevy::{
     camera::{RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
@@ -111,6 +112,11 @@ pub fn setup(
     });
 }
 
+type Surface<'a> = (
+    &'a ChildOf,
+    AnyOf<(&'a MeshMaterial3d<StandardMaterial>, &'a ReflectedPaint)>,
+);
+
 #[allow(clippy::too_many_arguments)]
 pub fn view(
     mut commands: Commands,
@@ -122,7 +128,7 @@ pub fn view(
     events: Res<legacy_ui::Events>,
     mut output: ResMut<legacy_ui::Output>,
     mut cameras: Query<(&mut Camera, &mut Transform)>,
-    objects: Query<(&ChildOf, &MeshMaterial3d<StandardMaterial>)>,
+    objects: Query<Surface>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -227,7 +233,7 @@ impl Bench {
     fn pick(
         &mut self,
         part: Option<usize>,
-        objects: &Query<(&ChildOf, &MeshMaterial3d<StandardMaterial>)>,
+        objects: &Query<Surface>,
         materials: &mut Assets<StandardMaterial>,
     ) {
         if self.picked == part {
@@ -243,8 +249,9 @@ impl Bench {
                 .collect();
             self.paint = objects
                 .iter()
-                .filter_map(|(parent, material)| {
+                .filter_map(|(parent, (plain, reflected))| {
                     let part = *visuals.get(&parent.parent())?;
+                    let material = plain.or_else(|| reflected.map(|p| &p.0))?;
                     let original = materials.get(&material.0)?.clone();
                     Some((part, material.0.clone(), original))
                 })

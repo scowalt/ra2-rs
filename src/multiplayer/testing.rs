@@ -405,5 +405,5 @@ pub(crate) fn replaced(app: &App, slot: u8) -> TextureOverrides {
     app.world()
         .resource::<Multiplayer>()
         .textures
-        .overrides(slot)
+        .for_match(slot)
 }
