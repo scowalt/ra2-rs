@@ -167,7 +167,7 @@ fn a_strong_robot_does_not_circle_on_its_way() {
 #[test]
 #[ignore = "requires community Magma and Bridge of Doom (RA2_GAME_DIR)"]
 fn magma_drives_up_the_bridge_without_turning_over() {
-    for wait in [360, 361, 368, 394] {
+    for wait in [364, 360, 361, 368, 394, 405] {
         check_bridge_launch(wait);
     }
 }
@@ -218,6 +218,12 @@ fn check_bridge_launch(wait: usize) {
         }
         app.update();
         let p = pose(&app);
+        if tick == 90 {
+            assert!(
+                app.world().resource::<Garage>().damage.health.received > 0.,
+                "Magma took no ramp damage after waiting {wait} ticks"
+            );
+        }
         if tick == 150 {
             assert!(
                 p.translation.x < 0.,
