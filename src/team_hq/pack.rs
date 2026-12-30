@@ -237,9 +237,7 @@ pub(crate) mod tests {
         assert_eq!(folders, ["Styles"]);
     }
 
-    #[test]
-    fn a_pack_can_add_an_alias_but_not_replace_an_archived_wheel() {
-        let (_dir, game) = game();
+    fn add_archived_wheel(game: &Path) {
         const WHEEL_ARCHIVE: &[u8] = b"CFL3\x35\0\0\0\x22\0\0\0\x25\0\0\0\x1a\0\0\0\
                         \x78\x01\x01\x1a\0\xe5\xffdir=wheel\nmodel=wheel.gmf\n\
                         \0\0\0\0\x22\0\0\0\x1a\0\0\0\x0c\0\0\0\x01\0\0\0\x14\0Components\\Wheel.txt";
@@ -247,10 +245,48 @@ pub(crate) mod tests {
         fs::create_dir(game.join("Components/wheel")).unwrap();
         fs::write(
             game.join("Components/wheel/wheel.gmf"),
-            "GMA\n*GABRIEL_ASCIIEXPORT 3\n*GMID_HAVOK_RBCOLLECTION\n{\n\
-             *GMID_HAVOK_RIGIDBODY_LIST\n{\n*GMID_HAVOK_RIGIDBODY\n{\n*MASS 17\n}\n}\n}\n",
+            "GMA\n*GABRIEL_ASCIIEXPORT 3\n*GMID_ATTACHMENTPT\n{\n*NODE_NAME mount\n}\n\
+             *GMID_HAVOK_RBCOLLECTION\n{\n*GMID_HAVOK_RIGIDBODY_LIST\n{\n\
+             *GMID_HAVOK_RIGIDBODY\n{\n*MASS 17\n}\n}\n}\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn damage_lab_uses_loose_parts_only_when_missing_from_the_archive() {
+        use crate::destruction::content::Content;
+
+        let (_dir, game) = game();
+        add_archived_wheel(&game);
+        fs::create_dir_all(game.join("AI/Team0")).unwrap();
+        fs::write(game.join("AI/Team0/Bot0.bot"), sample_bot()).unwrap();
+        fs::create_dir_all(game.join("Arenas/Practice Arena")).unwrap();
+        fs::write(
+            game.join("Arenas/Practice Arena/practice_arena.gmf"),
+            "GMA\n*GABRIEL_ASCIIEXPORT 3\n*GEOMOBJECT\n{\n*NODE_NAME h_box\n*MESH\n{\n\
+             *MESH_NUMVERTEX 1\n*MESH_VERTEX_LIST\n{\n*MESH_VERTEX 0 0 0 0\n}\n}\n}\n",
+        )
+        .unwrap();
+        let loose = "dir=Wheel\nmodel=Wheel.gmf\nmass=12.5\nhitpoints=325\n";
+        fs::write(game.join("Components/wheel.txt"), loose).unwrap();
+        let stock = Content::load(&game).unwrap();
+        assert_eq!(stock.assembly.parts[1].mass, 17.0);
+
+        let path = game.join("Robot Designs/Custom.bot");
+        let mut robot = bot::decode(&sample_bot()).unwrap();
+        robot.components[1].definition = r"Components\STYLES\Custom.txt".into();
+        fs::write(&path, bot::encode(&robot).unwrap()).unwrap();
+        assert!(Content::load_file(&game, Some(&path)).is_err());
+        fs::write(game.join("Components/Styles/custom.TXT"), loose).unwrap();
+        let custom = Content::load_file(&game, Some(&path)).unwrap();
+        assert_eq!(custom.assembly.parts[1].mass, 12.5);
+        assert_eq!(custom.health.parts[1].maximum, 325.0);
+    }
+
+    #[test]
+    fn a_pack_can_add_an_alias_but_not_replace_an_archived_wheel() {
+        let (_dir, game) = game();
+        add_archived_wheel(&game);
         let pack = tempfile_dir::Dir::new("pack-wheel");
         fs::write(pack.0.join("robot.bot"), sample_bot()).unwrap();
         fs::create_dir(pack.0.join("components")).unwrap();
