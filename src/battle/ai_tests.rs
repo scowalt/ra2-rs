@@ -167,7 +167,7 @@ fn a_strong_robot_does_not_circle_on_its_way() {
 #[test]
 #[ignore = "requires community Magma and Bridge of Doom (RA2_GAME_DIR)"]
 fn magma_drives_up_the_bridge_without_turning_over() {
-    for wait in [364, 360, 361, 368, 394, 405] {
+    for wait in [327, 360, 361, 364, 368, 376, 394, 405] {
         check_bridge_launch(wait);
     }
 }
