@@ -365,7 +365,7 @@ pub(super) fn recover_joint(
     }
     let gap = basis * offset;
     let slop = solver.allowed_linear_error();
-    let travel = velocity.with_y(0.) * crate::STEP as f32;
+    let travel = velocity * crate::STEP as f32;
     let direction = travel.normalize_or_zero();
     let lag = gap.dot(direction);
     let compressed = (impact.child && lag > slop) || (impact.parent && lag < -slop);

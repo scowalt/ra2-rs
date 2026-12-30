@@ -598,17 +598,24 @@ pub(crate) fn contacts(
                 continue;
             };
             let was_recovering = drive.recovering.contains(&motor.0);
-            let child = impact.blocked.contains(&entity);
+            let wall = impact.blocked.contains(&entity) || impact.blocked.contains(&joint.parent);
+            let stopped = if wall {
+                &impact.blocked
+            } else {
+                &impact.on_ramp
+            };
+            let child = stopped.contains(&entity);
             let collision = drive::JointImpact {
                 child,
-                tool_strike: child
+                tool_strike: wall
+                    && child
                     && refreshed
                     && garage.damage.bodies[rig.joints[motor.0].child]
                         .wheels
                         .is_empty(),
                 // A second contact can change the parent's velocity, but it
                 // doesn't close the hinge gap left by CCD.
-                parent: impact.blocked.contains(&joint.parent),
+                parent: stopped.contains(&joint.parent),
             };
             if !collision.child
                 && !collision.parent
@@ -617,14 +624,22 @@ pub(crate) fn contacts(
             {
                 continue;
             }
-            if let Ok((parent, Some(speed), _)) = bodies.get(joint.parent)
+            if let Ok((parent, Some(speed), Some(mass))) = bodies.get(joint.parent)
                 && let Ok((child, _, _)) = bodies.get(entity)
             {
+                // A wall stops the travel along the floor. A ramp also stops the
+                // climb and the pitch, which move every hinge in its own direction.
+                let travel = if wall {
+                    speed.linear.with_y(0.)
+                } else {
+                    let hinge = parent.transform_point(joint.data.as_ref().local_anchor1());
+                    speed.linear_velocity_at_point(hinge, mass.center_of_mass)
+                };
                 if drive::recover_joint(
                     joint.data.as_mut(),
                     parent,
                     child,
-                    speed.linear,
+                    travel,
                     solver,
                     collision,
                     was_recovering,

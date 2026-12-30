@@ -1,11 +1,17 @@
-//! Wall contacts after CCD has shortened one body's travel. The last CCD
+//! Scenery contacts after CCD has shortened one body's travel. The last CCD
 //! substep updates the broad phase but leaves the old contact points in place.
 use super::*;
 use bevy_rapier3d::rapier::{dynamics::IntegrationParameters, geometry::Collider};
 
+/// From this height of its normal a surface is a floor and not a ramp.
+const LEVEL: f32 = 0.999;
+
 #[derive(Default)]
 pub(super) struct Impact {
     pub blocked: BTreeSet<Entity>,
+    /// Stopped by a ramp. Its hinges have the same gap to close as at a wall, but the wheels
+    /// still drive on the floor and the ramp.
+    pub on_ramp: BTreeSet<Entity>,
     pub impulses: BTreeMap<Entity, ExternalImpulse>,
 }
 
@@ -58,7 +64,7 @@ impl Impact {
                 .subshape_pos1()
                 .map_or(*body.position(), |p| *body.position() * p);
             let normal = -(pose.rotation * manifold.local_n1);
-            if normal.y.abs() > 0.4 || !normal.is_normalized() {
+            if !normal.is_normalized() || normal.y < -0.4 || normal.y >= LEVEL {
                 continue;
             }
             for contact in &manifold.points {
@@ -72,7 +78,11 @@ impl Impact {
                 {
                     continue;
                 }
-                if contact.dist < prediction {
+                if normal.y > 0.4 {
+                    if contact.dist < prediction {
+                        self.on_ramp.insert(entity);
+                    }
+                } else if contact.dist < prediction {
                     near.push(point);
                 } else if refreshed {
                     extra.push(point);
@@ -250,6 +260,46 @@ mod tests {
     fn a_tooth_swung_into_the_wall_keeps_its_extra_speed() {
         let impulse = trailing_impulse(0.3, 0.035);
         assert!((impulse - 15. / 0.0325).abs() < 0.01, "{impulse} N·s");
+    }
+
+    #[test]
+    fn a_ramp_stops_the_hull_but_is_not_a_wall() {
+        use bevy_rapier3d::rapier::geometry::ColliderBuilder;
+
+        for (degrees, on_ramp, blocked) in [
+            (0_f32, false, false),
+            (17., true, false),
+            (90., false, true),
+        ] {
+            let angle = degrees.to_radians();
+            let normal = Quat::from_rotation_x(angle) * Vec3::Y;
+            let surface = ColliderBuilder::cuboid(1., 0.5, 1.)
+                .rotation(Vec3::X * angle)
+                .translation(normal * -0.5)
+                .build();
+            let center = normal * 0.055;
+            let body = ColliderBuilder::ball(0.05).translation(center).build();
+            let mass = ReadWorldMassProperties {
+                center_of_mass: center,
+                effective_inv_mass: Vec3::splat(0.01),
+                effective_world_inv_inertia: Mat3::from_diagonal(Vec3::splat(0.25)),
+            };
+            let mut impact = Impact::default();
+            let entity = Entity::PLACEHOLDER;
+            impact.check(
+                &RapierContextSimulation::default(),
+                entity,
+                &body,
+                &surface,
+                Velocity::linear(Vec3::NEG_Z * 15. - Vec3::Y),
+                &mass,
+                0.,
+                true,
+            );
+            assert_eq!(impact.on_ramp.contains(&entity), on_ramp, "{degrees}°");
+            assert_eq!(impact.blocked.contains(&entity), blocked, "{degrees}°");
+            assert!(impact.impulses.is_empty());
+        }
     }
 
     #[test]
