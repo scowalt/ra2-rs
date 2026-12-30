@@ -369,8 +369,15 @@ pub(super) fn recover_joint(
     let direction = travel.normalize_or_zero();
     let lag = gap.dot(direction);
     let compressed = (impact.child && lag > slop) || (impact.parent && lag < -slop);
-    let clamped =
-        compressed && lag.abs() < travel.length() + slop && (gap - direction * lag).length() < slop;
+    let limit = travel.length() + slop;
+    // A ramp impulse can turn the hull away from the gap before we see it.
+    // Bound the whole gap by one step when its direction no longer matches.
+    let clamped = compressed
+        && if impact.ramp_impulse {
+            gap.length() < limit
+        } else {
+            lag.abs() < limit && (gap - direction * lag).length() < slop
+        };
     let recovering =
         impact.tool_strike || clamped || (recovering && gap.length_squared() > slop * slop);
     let mut softness = spawn::JOINT_SOFTNESS;
@@ -390,6 +397,7 @@ pub(super) fn recover_joint(
 pub(super) struct JointImpact {
     pub child: bool,
     pub parent: bool,
+    pub ramp_impulse: bool,
     pub tool_strike: bool,
 }
 
@@ -483,6 +491,34 @@ mod tests {
             true
         ));
         assert_eq!(joint.raw.softness.natural_frequency, rigid);
+    }
+
+    #[test]
+    fn a_ramp_strike_can_turn_the_hull_but_cannot_open_more_than_one_step_of_travel() {
+        let solver = bevy_rapier3d::rapier::dynamics::IntegrationParameters::default();
+        let recovers = |offset, ramp_impulse| {
+            let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+                .softness(spawn::JOINT_SOFTNESS)
+                .build();
+            recover_joint(
+                &mut joint,
+                &Transform::IDENTITY,
+                &Transform::from_translation(offset),
+                Vec3::X * 16.,
+                &solver,
+                JointImpact {
+                    parent: true,
+                    ramp_impulse,
+                    ..default()
+                },
+                false,
+            )
+        };
+        let gap = Vec3::new(0.095, 0.018, 0.);
+        assert!(recovers(gap, true));
+        assert!(!recovers(gap, false));
+        assert!(!recovers(-gap, true));
+        assert!(!recovers(Vec3::new(0.095, 0.12, 0.), true));
     }
 
     #[test]

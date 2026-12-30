@@ -618,17 +618,17 @@ pub(crate) fn contacts(
                 &impact.on_ramp
             };
             let child = stopped.contains(&entity);
+            let ramp_impulse = !wall && ramp_hit && joint.parent == root;
             let collision = drive::JointImpact {
                 child,
+                ramp_impulse,
                 tool_strike: wall
                     && child
                     && refreshed
                     && garage.damage.bodies[rig.joints[motor.0].child]
                         .wheels
                         .is_empty(),
-                // A second contact can change the parent's velocity, but it
-                // doesn't close the hinge gap left by CCD.
-                parent: stopped.contains(&joint.parent),
+                parent: ramp_impulse || stopped.contains(&joint.parent),
             };
             if !collision.child
                 && !collision.parent
