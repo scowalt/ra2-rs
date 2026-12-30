@@ -174,19 +174,29 @@ fn deepest(
 
 fn keep_outside(body: &Compound, mesh: &TriMesh, first: bool, manifolds: &mut [Manifold]) {
     for manifold in manifolds {
-        let (index, outward, face) = if first {
-            (manifold.subshape1, manifold.local_n1, manifold.subshape2)
-        } else {
-            (manifold.subshape2, manifold.local_n2, manifold.subshape1)
+        if manifold.points.is_empty() {
+            continue;
+        }
+        let a = (manifold.subshape1, manifold.local_n1);
+        let b = (manifold.subshape2, manifold.local_n2);
+        let ((index, outward), (face, normal)) = if first { (a, b) } else { (b, a) };
+        let Some(normals) = mesh.triangle_normal_constraints(face) else {
+            continue;
         };
-        // Scenery splits inside corners, so only a convex edge can bend here.
-        if manifold.points.is_empty()
-            || !mesh
-                .triangle_normal_constraints(face)
-                .is_some_and(|n| n.edges.iter().any(|edge| edge.dot(n.face) <= SAME))
+        if normals
+            .edges
+            .iter()
+            .all(|edge| edge.dot(normals.face) > SAME)
         {
             continue;
         }
+        // On a tilted rim the face clearance can step through a thin layer of hull.
+        // Step just far enough to keep two flush parts from hiding each other.
+        let clearance = if normal.dot(normals.face) < SAME {
+            query::gjk::eps_tol()
+        } else {
+            DEEPER
+        };
         let own = body.shapes()[index as usize].0;
         manifold.points.retain(|point| {
             let on_part = if first {
@@ -194,8 +204,7 @@ fn keep_outside(body: &Compound, mesh: &TriMesh, first: bool, manifolds: &mut [M
             } else {
                 point.local_p2
             };
-            // Step outside the part so a flush neighbour does not hide it.
-            let beyond = own * (on_part + outward * DEEPER);
+            let beyond = own * (on_part + outward * clearance);
             let parts = body.shapes().iter().zip(body.aabbs()).enumerate();
             !parts.filter(|(other, _)| *other != index as usize).any(
                 |(_, ((pose, part), bounds))| {
