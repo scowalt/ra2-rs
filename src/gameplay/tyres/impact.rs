@@ -150,7 +150,7 @@ fn resolve(
 mod tests {
     use super::*;
 
-    fn trailing_impulse(gap: f32) -> f32 {
+    fn trailing_impulse(height: f32, gap: f32) -> f32 {
         use bevy_rapier3d::rapier::{
             geometry::{ColliderBuilder, SharedShape},
             math::Pose,
@@ -163,7 +163,8 @@ mod tests {
             let center = Vec3::new(0., y, -0.45 + distance);
             (Pose::from_translation(center), SharedShape::ball(0.05))
         };
-        let body = ColliderBuilder::compound(vec![tooth(0.1, 0.005), tooth(-0.1, gap)]).build();
+        let body =
+            ColliderBuilder::compound(vec![tooth(height, 0.005), tooth(-height, gap)]).build();
         let mass = ReadWorldMassProperties {
             center_of_mass: Vec3::ZERO,
             effective_inv_mass: Vec3::splat(0.01),
@@ -189,13 +190,52 @@ mod tests {
     // of pitch, so the trailing tooth closes at 6 m/s (50 mm per tick).
     #[test]
     fn a_trailing_tooth_must_reach_the_wall_this_step() {
-        assert_eq!(trailing_impulse(0.095), 0.);
+        assert_eq!(trailing_impulse(0.1, 0.095), 0.);
     }
 
     #[test]
     fn a_trailing_tooth_hits_at_its_remaining_speed() {
-        let impulse = trailing_impulse(0.035);
+        let mass = ReadWorldMassProperties {
+            center_of_mass: Vec3::ZERO,
+            effective_inv_mass: Vec3::splat(0.01),
+            effective_world_inv_inertia: Mat3::from_diagonal(Vec3::splat(0.25)),
+        };
+        let after_leading_hit = Velocity {
+            linear: Vec3::NEG_Z * 3.,
+            angular: Vec3::X * 30.,
+        };
+        let tooth = Point {
+            at: Vec3::NEG_Y * 0.1,
+            normal: Vec3::Z,
+            distance: 0.035,
+        };
+        let impulse = resolve(
+            &[tooth],
+            after_leading_hit,
+            &mass,
+            0.,
+            &IntegrationParameters::default(),
+        )
+        .impulse
+        .z;
         assert!((impulse - 80. * 6.).abs() < 0.01, "{impulse} N·s");
+    }
+
+    // Two teeth on the wall share the 100 kg * 15 m/s that stops the body.
+    // 80 kg * 6 m/s would leave the trailing tooth closing at 2.16 m/s,
+    // because the leading tooth then takes 912 N·s instead of 1200.
+    #[test]
+    fn both_teeth_stop_when_they_hit_in_one_step() {
+        let impulse = trailing_impulse(0.1, 0.035);
+        assert!((impulse - 750.).abs() < 0.01, "{impulse} N·s");
+    }
+
+    // At ±0.3 m the leading hit swings the trailing tooth in at 20.8 m/s.
+    // Before that hit, 15 / (0.01 + 0.3² * 0.25) N·s already stops it.
+    #[test]
+    fn a_tooth_swung_into_the_wall_keeps_its_extra_speed() {
+        let impulse = trailing_impulse(0.3, 0.035);
+        assert!((impulse - 15. / 0.0325).abs() < 0.01, "{impulse} N·s");
     }
 
     #[test]
