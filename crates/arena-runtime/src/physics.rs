@@ -735,4 +735,57 @@ mod tests {
             );
         }
     }
+
+    /// A motor 7 mm above the underside of the hull, and a skid that reaches 5 mm below it, over
+    /// the edge of a platform.
+    #[test]
+    fn only_the_outside_of_a_robot_touches_the_edge_of_a_platform() {
+        let part =
+            |half: Vec3, at: Vec3| (at, Quat::IDENTITY, Collider::cuboid(half.x, half.y, half.z));
+        let robot = Collider::compound(vec![
+            part(Vec3::new(1., 0.2, 0.6), Vec3::Y * 0.2),
+            part(Vec3::splat(0.1), Vec3::new(0.05, 0.107, 0.)),
+            part(Vec3::new(0.1, 0.05, 0.1), Vec3::new(0.05, 0.045, 0.4)),
+        ]);
+        let platform = platform(2., 0.3);
+        // The edge at x = -2 runs under the motor, and the robot leans over it.
+        for lean in [-0.05_f32, 0., 0.05] {
+            let turn = Quat::from_rotation_z(lean);
+            let at = Pose::from_parts(Vec3::new(-2., 0.31, 0.), turn);
+            for robot_first in [true, false] {
+                let (a, b, pos12) = if robot_first {
+                    (&robot, &platform, at.inverse())
+                } else {
+                    (&platform, &robot, at)
+                };
+                let mut manifolds = Vec::new();
+                SceneryContacts::default()
+                    .contact_manifolds(
+                        &pos12,
+                        &*a.raw.0,
+                        &*b.raw.0,
+                        0.05,
+                        &mut manifolds,
+                        &mut None,
+                    )
+                    .unwrap();
+                let touches = |part| {
+                    manifolds.iter().any(|m| {
+                        let own = if robot_first {
+                            m.subshape1
+                        } else {
+                            m.subshape2
+                        };
+                        own == part && !m.points.is_empty()
+                    })
+                };
+                let touched = [0, 1, 2].map(touches);
+                assert_eq!(
+                    touched,
+                    [true, false, true],
+                    "lean {lean}, robot first {robot_first}: hull, motor, skid"
+                );
+            }
+        }
+    }
 }
