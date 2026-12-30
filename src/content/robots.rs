@@ -1,8 +1,25 @@
+#[cfg(test)]
+pub(crate) mod texture_tests;
+
+use crate::editor::catalog::Catalog;
 use arena_core::robot::RobotDefinition;
+use arena_runtime::content::RobotTextures;
+use ra2_formats::components::normalize;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+pub(crate) fn textures(robot: &RobotDefinition, catalog: &Catalog) -> RobotTextures {
+    let models = robot.components.iter().skip(1).map(|part| {
+        catalog
+            .components
+            .get(&normalize(&part.definition))
+            .map(|asset| asset.source.as_path())
+    });
+    RobotTextures::new(std::iter::once(None).chain(models))
+}
+
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub path: PathBuf,

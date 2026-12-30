@@ -4,6 +4,7 @@ pub mod content;
 pub mod destruction;
 pub mod lamps;
 pub mod physics;
+pub mod reflection;
 pub mod render;
 pub mod robot;
 

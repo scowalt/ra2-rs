@@ -199,6 +199,25 @@ fn binary_geometry_transforms_uv_materials_physics_and_attachments() {
 }
 
 #[test]
+fn the_drum_has_a_reflection_beside_its_paint() {
+    for (file, expected) in [
+        ("drumshine.bmp", Some("drumshine.bmp")),
+        ("(null)", None),
+        ("", None),
+    ] {
+        let bytes = fixture_with(&[texture("ally.bmp", 1, 1), texture(file, 9, 1)], false, 1);
+        let model = GmfDecoder.decode(&bytes).unwrap().model;
+        let drum = &model.materials[&0];
+        assert_eq!(drum.texture.as_ref().unwrap().file, "ally.bmp");
+        assert_eq!(
+            drum.reflection_texture.as_ref().map(|t| t.file.as_str()),
+            expected
+        );
+        assert!(drum.self_illumination_texture.is_none());
+    }
+}
+
+#[test]
 fn a_self_illumination_map_is_kept_beside_the_diffuse_and_opacity_maps() {
     // The kinds, order, files and channels of "glass" in the original
     // Arenas/box/boxarena.gmf. Its ASCII twin names kind 5 MAP_SELFILLUM.

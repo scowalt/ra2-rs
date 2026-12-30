@@ -212,19 +212,12 @@ impl Reader<'_> {
             if texture_count == 0 && sub_count == 0 {
                 self.untextured.insert(path);
             }
-            let texture = textures
-                .iter()
-                .find(|(kind, _)| *kind == 1)
-                .map(|(_, t)| t.clone());
-            let opacity_texture = textures
-                .iter()
-                .find(|(kind, _)| *kind == 6)
-                .map(|(_, t)| t.clone());
-            // 3ds Max calls slot 5 self-illumination. The arenas keep their light maps there.
-            let self_illumination_texture = textures
-                .iter()
-                .find(|(kind, t)| *kind == 5 && has_file(t))
-                .map(|(_, t)| t.clone());
+            let texture = |slot| {
+                textures
+                    .iter()
+                    .find(|(kind, t)| *kind == slot && (!matches!(slot, 5 | 9) || has_file(t)))
+                    .map(|(_, t)| t.clone())
+            };
             materials.insert(
                 index,
                 Material {
@@ -234,9 +227,10 @@ impl Reader<'_> {
                     alpha,
                     additive,
                     two_sided,
-                    texture,
-                    opacity_texture,
-                    self_illumination_texture,
+                    texture: texture(1),
+                    opacity_texture: texture(6),
+                    self_illumination_texture: texture(5),
+                    reflection_texture: texture(9),
                     highlight,
                     submaterials,
                 },

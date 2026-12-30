@@ -4,7 +4,7 @@ use arena_core::{
     robot::{RobotAssembly, RobotDefinition},
 };
 use arena_runtime::{
-    content::FileTextures,
+    content::{FileTextures, RobotTextures},
     destruction::world::AttachedPart,
     render::{self, PreparedModel, RenderSettings, TextureCache},
 };
@@ -171,6 +171,15 @@ impl Content {
             })
             .collect()
     }
+    pub fn textures(&self) -> RobotTextures {
+        RobotTextures::new(
+            self.sources
+                .iter()
+                .enumerate()
+                .map(|(i, path)| (i != 0).then_some(path.as_path())),
+        )
+    }
+
     pub fn prepare(
         &self,
         meshes: &mut Assets<Mesh>,
@@ -191,11 +200,12 @@ impl Content {
             materials,
             images,
         )?;
+        let textures = self.textures();
         let mut parts = Vec::new();
         for &i in &self.part_indices {
             parts.push(render::prepare_model(
                 &self.models[i],
-                &FileTextures::new(self.sources[i].parent().unwrap()),
+                &textures.for_model(i, &self.sources[i]),
                 &settings,
                 &mut cache,
                 meshes,

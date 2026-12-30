@@ -245,6 +245,7 @@ pub(crate) fn robot(
     let chassis_inverse = rest[0].inverse();
     let mut tread_offsets = vec![0.; rig.bodies.len()];
     let mut cache = TextureCache::default();
+    let textures = crate::content::robots::textures(robot, catalog);
     for (body_index, body) in rig.bodies.iter().enumerate() {
         let mut parts = damage::BodyParts::default();
         let inverse = body.frame.inverse();
@@ -564,9 +565,7 @@ pub(crate) fn robot(
             };
             let file = if i > 0 {
                 Some(ComponentTextures {
-                    files: FileTextures::new(
-                        catalog.components[&models[i].key].source.parent().unwrap(),
-                    ),
+                    files: textures.for_model(i, &catalog.components[&models[i].key].source),
                     component: &models[i].key,
                     overrides: &garage.textures,
                 })

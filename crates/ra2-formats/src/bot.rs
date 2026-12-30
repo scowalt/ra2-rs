@@ -188,6 +188,7 @@ impl Reader<'_> {
             texture: None,
             opacity_texture: None,
             self_illumination_texture: None,
+            reflection_texture: None,
             highlight: None,
             submaterials: BTreeMap::new(),
         };

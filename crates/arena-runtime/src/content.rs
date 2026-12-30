@@ -1,6 +1,6 @@
 //! Content access is separate from both format decoding and GPU resource creation.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -16,20 +16,67 @@ pub trait TextureSource {
     fn read(&self, name: &str) -> Result<TextureBytes, String>;
 }
 
+/// Native adds each model's Maps folder before loading its materials (45d899).
+/// The first folder with the requested file wins (5866ee), even if its own
+/// model never used that file. Keep the search local to one robot.
+#[derive(Clone, Default)]
+pub struct RobotTextures {
+    maps: Arc<BTreeMap<String, (usize, PathBuf)>>,
+}
+impl RobotTextures {
+    /// Keep missing models in the input so indices match the component list.
+    pub fn new<'a>(models: impl IntoIterator<Item = Option<&'a Path>>) -> Self {
+        let mut seen = BTreeSet::new();
+        let mut maps = BTreeMap::new();
+        for (index, model) in models.into_iter().enumerate() {
+            let Some(directory) = model.and_then(Path::parent) else {
+                continue;
+            };
+            if !seen.insert(directory) {
+                continue;
+            }
+            let Some(folder) = case_insensitive_path(directory, "maps") else {
+                continue;
+            };
+            let Ok(files) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for file in files.flatten() {
+                if file.path().is_file() {
+                    maps.entry(file.file_name().to_string_lossy().to_lowercase())
+                        .or_insert_with(|| (index, file.path()));
+                }
+            }
+        }
+        Self {
+            maps: Arc::new(maps),
+        }
+    }
+
+    pub fn for_model(&self, index: usize, model: &Path) -> FileTextures {
+        FileTextures {
+            directory: model.parent().unwrap_or(model).to_owned(),
+            robot: Some((self.clone(), index)),
+        }
+    }
+}
+
 pub struct FileTextures {
     directory: PathBuf,
+    robot: Option<(RobotTextures, usize)>,
 }
 impl FileTextures {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
+            robot: None,
         }
     }
 }
 
-fn case_insensitive_file(directory: &Path, name: &str) -> Option<PathBuf> {
+fn case_insensitive_path(directory: &Path, name: &str) -> Option<PathBuf> {
     let direct = directory.join(name);
-    if direct.is_file() {
+    if direct.exists() {
         return Some(direct);
     }
     std::fs::read_dir(directory)
@@ -42,8 +89,15 @@ fn case_insensitive_file(directory: &Path, name: &str) -> Option<PathBuf> {
 impl TextureSource for FileTextures {
     fn read(&self, name: &str) -> Result<TextureBytes, String> {
         let name = base_name(name);
-        let path = case_insensitive_file(&self.directory.join("maps"), name)
-            .or_else(|| case_insensitive_file(&self.directory, name))
+        let path = self
+            .robot
+            .as_ref()
+            .and_then(|(robot, index)| {
+                let (first, path) = robot.maps.get(&name.to_lowercase())?;
+                (first <= index).then(|| path.clone())
+            })
+            .or_else(|| case_insensitive_path(&self.directory.join("maps"), name))
+            .or_else(|| case_insensitive_path(&self.directory, name))
             .ok_or_else(|| {
                 format!(
                     "Texture {name} not found beside {}",
