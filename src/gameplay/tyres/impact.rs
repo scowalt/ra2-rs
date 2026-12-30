@@ -3,8 +3,7 @@
 use super::*;
 use bevy_rapier3d::rapier::{dynamics::IntegrationParameters, geometry::Collider};
 
-/// From this height of its normal a surface is a floor and not a ramp.
-const LEVEL: f32 = 0.999;
+pub(super) const FLOOR_NORMAL_Y: f32 = 0.999;
 
 #[derive(Default)]
 pub(super) struct Impact {
@@ -64,7 +63,7 @@ impl Impact {
                 .subshape_pos1()
                 .map_or(*body.position(), |p| *body.position() * p);
             let normal = -(pose.rotation * manifold.local_n1);
-            if !normal.is_normalized() || normal.y < -0.4 || normal.y >= LEVEL {
+            if !normal.is_normalized() || normal.y < -0.4 || normal.y >= FLOOR_NORMAL_Y {
                 continue;
             }
             for contact in &manifold.points {

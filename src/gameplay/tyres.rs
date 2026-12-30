@@ -96,6 +96,7 @@ pub(crate) struct Drive {
     recovering: BTreeSet<usize>,
     previous: Option<Vec3>,
     wall_lift: bool,
+    ramp_lift: bool,
     stored: ExternalForce,
     active: ExternalForce,
 }
@@ -207,12 +208,15 @@ fn action(
     (impulse, stored)
 }
 
-fn supports(pair: &ContactPairView<'_>, body: Entity) -> bool {
+fn support_normals<'a>(
+    pair: &'a ContactPairView<'_>,
+    body: Entity,
+) -> impl Iterator<Item = f32> + 'a {
     let first = pair.collider1() == Some(body);
-    pair.solver_manifolds().any(|manifold| {
+    pair.solver_manifolds().filter_map(move |manifold| {
         let normal = manifold.normal();
         let up = if first { -normal.y } else { normal.y };
-        up >= 0.4 && manifold.points().any(|c| c.impulse() > 0.)
+        (up >= 0.4 && manifold.points().any(|c| c.impulse() > 0.)).then_some(up)
     })
 }
 
@@ -314,6 +318,7 @@ pub(crate) fn contacts(
             });
         let mut impact = impact::Impact::default();
         let mut hull_supported = false;
+        let mut ramp_hit = false;
         // Edge support when the centre ray misses a narrow ramp. Multiple
         // triangles or supporting bodies still give just one push per wheel.
         let mut patches = BTreeMap::new();
@@ -333,7 +338,12 @@ pub(crate) fn contacts(
                 {
                     // A pivot can lift every tyre while the floor still carries the hull.
                     // Keep pitch and roll drag, not drive or braking, on that contact.
-                    hull_supported |= entity == root && supports(&pair, root);
+                    if entity == root {
+                        for up in support_normals(&pair, root) {
+                            hull_supported = true;
+                            ramp_hit |= up < impact::FLOOR_NORMAL_Y;
+                        }
+                    }
                     impact.check(
                         sim,
                         entity,
@@ -436,9 +446,12 @@ pub(crate) fn contacts(
         );
         // A wheel can leave the floor and meet the wall with its sensor
         // (545b50, 546110). That enables drive, not a new floor reaction.
-        if impact.blocked.is_empty() && velocity.linear.y <= 0. && !patches.is_empty() {
+        let landed = velocity.linear.y <= 0. && !patches.is_empty();
+        if impact.blocked.is_empty() && landed {
             drive.wall_lift = false;
         }
+        // A ramp can unload the tyres between drive passes without opening a hinge gap.
+        drive.ramp_lift = ramp_hit || (drive.ramp_lift && !landed);
         let lifted = drive.wall_lift && patches.is_empty();
         let mut rolling = Vec::new();
         for &(entity, tread) in &records {
@@ -476,13 +489,13 @@ pub(crate) fn contacts(
             axes.clone()
                 .any(|axis| axes.clone().any(|other| axis.dot(other) < 0.))
         };
-        // During wall or hinge recovery, rays and sensors can still reach
-        // the floor after every tyre has lost its load. Keep passive braking.
-        let airborne = (drive.wall_lift || !drive.recovering.is_empty())
+        // Rays may still reach the floor after every tyre loses its load.
+        // Keep passive braking, but don't accelerate on the way up.
+        let airborne = (drive.wall_lift || drive.ramp_lift || !drive.recovering.is_empty())
             && !pivoting
             && !records.iter().any(|&(entity, _)| {
                 sim.contact_pairs_with(colliders, rigids, entity)
-                    .any(|pair| supports(&pair, entity))
+                    .any(|pair| support_normals(&pair, entity).next().is_some())
             });
         let mut wheels = Vec::new();
         let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
