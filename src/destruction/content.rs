@@ -16,7 +16,7 @@ use ra2_formats::{
     components::{self, ComponentCatalog, ComponentDefinition},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -63,7 +63,7 @@ impl Content {
             .model
             .clone()
             .ok_or("Scout chassis mesh missing")?;
-        let catalog = ComponentCatalog::from_cfz(
+        let mut catalog = ComponentCatalog::from_cfz(
             &std::fs::read(root.join("Components.cfz")).map_err(|e| e.to_string())?,
         )?;
         let importer = ModelImporters::with_ra2();
@@ -77,6 +77,15 @@ impl Content {
         let mut part_indices = Vec::new();
         let mut definitions = vec![ComponentDefinition::parse("")];
         for (i, component) in robot.components.iter().enumerate().skip(1) {
+            let key = components::normalize(&component.definition);
+            if key.starts_with("components/")
+                && key.ends_with(".txt")
+                && let Entry::Vacant(entry) = catalog.definitions.entry(key)
+                && let Some(path) = index.get(entry.key())
+            {
+                let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                entry.insert(ComponentDefinition::parse(&String::from_utf8_lossy(&bytes)));
+            }
             let definition = catalog.get(&component.definition)?;
             definitions.push(definition.clone());
             let key = components::normalize(&definition.model_path()?);
