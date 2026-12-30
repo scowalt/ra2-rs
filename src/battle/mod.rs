@@ -458,6 +458,13 @@ pub(crate) fn clear(session: &mut Session, commands: &mut Commands) {
     }
     session.robots.clear();
     session.drivers = default();
+    if !session.environment.is_empty() {
+        commands
+            .entity(session.context)
+            .insert(crate::gameplay::physics::empty_world(
+                arena_runtime::physics::simulation(),
+            ));
+    }
     for e in session.environment.drain(..) {
         commands.entity(e).despawn();
     }

@@ -164,7 +164,81 @@ fn a_strong_robot_does_not_circle_on_its_way() {
     }
 }
 
-fn enter(path: &str, arena: &str) -> (App, super::arena::Loaded) {
+#[test]
+#[ignore = "requires community Magma and Bridge of Doom (RA2_GAME_DIR)"]
+fn magma_drives_up_the_bridge_without_turning_over() {
+    for wait in [327, 360, 361, 364, 368, 376, 394, 405] {
+        check_bridge_launch(wait);
+    }
+}
+
+fn check_bridge_launch(wait: usize) {
+    let path = "Robot Designs/Magma.bot";
+    let (mut app, loaded) = enter(path, "bridge", false);
+    let start = loaded.starts[1];
+    let (chassis, robot) = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut garage: ResMut<Garage>,
+                  catalog: Res<crate::editor::catalog::Catalog>,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>,
+                  mut images: ResMut<Assets<Image>>| {
+                let robot = garage.document.take().unwrap();
+                garage.instance.clear(&mut commands);
+                garage.placement = Some(start);
+                garage.id = 1;
+                crate::gameplay::spawn::robot(
+                    &mut commands,
+                    &mut garage,
+                    &robot,
+                    &catalog,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                )
+                .unwrap();
+                garage.active = true;
+                garage.running = true;
+                (garage.bodies[0], robot)
+            },
+        )
+        .unwrap();
+    for _ in 1..wait {
+        app.update();
+    }
+    let pose = |app: &App| *app.world().get::<Transform>(chassis).unwrap();
+    let up = pose(&app).rotation.inverse() * Vec3::Y;
+    let mut peak = 0_f32;
+    crate::garage::tests::press_native_keys(&mut app, &robot, &[200]);
+    for tick in 1..=600 {
+        if tick == 136 {
+            crate::garage::tests::press_native_keys(&mut app, &robot, &[]);
+        }
+        app.update();
+        let p = pose(&app);
+        if tick == 90 {
+            assert!(
+                app.world().resource::<Garage>().damage.health.received > 0.,
+                "Magma took no ramp damage after waiting {wait} ticks"
+            );
+        }
+        if tick == 150 {
+            assert!(
+                p.translation.x < 0.,
+                "Magma did not cross the bridge centre after waiting {wait} ticks"
+            );
+        }
+        peak = peak.max((p.rotation * up).angle_between(Vec3::Y).to_degrees());
+    }
+    assert!(
+        peak < 80.,
+        "Magma tilted {peak:.2}° after waiting {wait} ticks"
+    );
+}
+
+fn enter(path: &str, arena: &str, hazards: bool) -> (App, super::arena::Loaded) {
     let (mut app, _) = native_garage(path);
     app.update();
     let root = crate::test_assets::game_dir();
@@ -195,7 +269,7 @@ fn enter(path: &str, arena: &str) -> (App, super::arena::Loaded) {
                 super::arena::spawn(
                     &mut commands,
                     context,
-                    true,
+                    hazards,
                     &descriptor,
                     &catalog,
                     &mut meshes,
@@ -215,7 +289,7 @@ pub(crate) fn parked_match(
     start: Vec3,
     opponent: Vec3,
 ) -> (App, [Entity; 2]) {
-    let (mut app, loaded) = enter(path, arena);
+    let (mut app, loaded) = enter(path, arena, true);
     let robots = [("Teams/Team0/Bot0.bot", opponent), (path, start)]
         .map(|(path, at)| (crate::test_assets::robot(path), at));
     let robots = app
@@ -279,7 +353,7 @@ pub(crate) fn parked_match(
 }
 
 fn travels(path: &str, arena: &str, from: Vec2, to: Vec2, aside: f32, seconds: usize) {
-    let (mut app, loaded) = enter(path, arena);
+    let (mut app, loaded) = enter(path, arena, true);
     let (context, bodies) = {
         let garage = app.world().resource::<Garage>();
         (garage.context, garage.bodies.clone())

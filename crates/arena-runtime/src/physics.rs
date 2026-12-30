@@ -8,7 +8,7 @@ use bevy_rapier3d::parry::{
         ShapeCastHit, ShapeCastOptions, TrackedContact, Unsupported,
         details::{self, NormalConstraints},
     },
-    shape::{PackedFeatureId, Shape, TriMesh, Triangle, TrianglePseudoNormals},
+    shape::{Compound, PackedFeatureId, Shape, TriMesh, Triangle, TrianglePseudoNormals},
 };
 use bevy_rapier3d::prelude::*;
 use bevy_rapier3d::rapier::{
@@ -72,7 +72,7 @@ pub fn simulation() -> RapierContextSimulation {
     RapierContextSimulation::with_query_dispatcher(SceneryContacts::default())
 }
 
-/// Rapier's contacts, with two corrections for a part that touches a [`scenery`] mesh.
+/// Rapier's contacts, with three corrections for a part that touches a [`scenery`] mesh.
 ///
 /// Rapier corrects the direction of a contact from the neighbours of the triangle, but picks the
 /// neighbour that suits the direction best and not the one across the touched edge. On a triangle
@@ -83,6 +83,9 @@ pub fn simulation() -> RapierContextSimulation {
 /// point in case they miss it. It leaves that point out when it corrects the direction of the
 /// contact, even by a rounding error. A tilted chassis whose underside has more than four corners
 /// then goes through the floor nose first. That point is added back.
+///
+/// At a convex rim Rapier can push sideways on a motor through the hull floor. Discard the
+/// covered points there, without changing the support patch on a continuous flat surface.
 #[derive(Default)]
 struct SceneryContacts<'a> {
     /// The meshes of the two colliders whose parts are being tested.
@@ -169,6 +172,50 @@ fn deepest(
     (way_out.normal1.dot(normal) > 0.9).then_some((on_triangle, point, depth))
 }
 
+fn keep_outside(body: &Compound, mesh: &TriMesh, first: bool, manifolds: &mut [Manifold]) {
+    for manifold in manifolds {
+        if manifold.points.is_empty() {
+            continue;
+        }
+        let a = (manifold.subshape1, manifold.local_n1);
+        let b = (manifold.subshape2, manifold.local_n2);
+        let ((index, outward), (face, normal)) = if first { (a, b) } else { (b, a) };
+        let Some(normals) = mesh.triangle_normal_constraints(face) else {
+            continue;
+        };
+        if normals
+            .edges
+            .iter()
+            .all(|edge| edge.dot(normals.face) > SAME)
+        {
+            continue;
+        }
+        // On a tilted rim the face clearance can step through a thin layer of hull.
+        // Step just far enough to keep two flush parts from hiding each other.
+        let clearance = if normal.dot(normals.face) < SAME {
+            query::gjk::eps_tol()
+        } else {
+            DEEPER
+        };
+        let own = body.shapes()[index as usize].0;
+        manifold.points.retain(|point| {
+            let on_part = if first {
+                point.local_p1
+            } else {
+                point.local_p2
+            };
+            let beyond = own * (on_part + outward * clearance);
+            let parts = body.shapes().iter().zip(body.aabbs()).enumerate();
+            !parts.filter(|(other, _)| *other != index as usize).any(
+                |(_, ((pose, part), bounds))| {
+                    bounds.contains_local_point(beyond)
+                        && part.contains_local_point(pose.inverse() * beyond)
+                },
+            )
+        });
+    }
+}
+
 impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryContacts<'_> {
     fn contact_manifolds(
         &self,
@@ -182,10 +229,15 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryCont
         // Rapier's dispatcher passes itself on to the parts, so the split has to happen here.
         let meshes = [a.as_trimesh(), b.as_trimesh()];
         let parts = SceneryContacts { meshes };
-        if let (Some(a), Some(b)) = (a.as_composite_shape(), b.as_composite_shape()) {
+        if let (Some(left), Some(right)) = (a.as_composite_shape(), b.as_composite_shape()) {
             details::contact_manifolds_composite_shape_composite_shape(
-                &parts, pos12, a, b, prediction, manifolds, workspace,
+                &parts, pos12, left, right, prediction, manifolds, workspace,
             );
+            if let (Some(body), Some(mesh)) = (a.as_compound(), meshes[1]) {
+                keep_outside(body, mesh, true, manifolds);
+            } else if let (Some(mesh), Some(body)) = (meshes[0], b.as_compound()) {
+                keep_outside(body, mesh, false, manifolds);
+            }
             Ok(())
         } else if meshes.iter().any(Option::is_some) {
             details::contact_manifolds_trimesh_shape_shapes(
@@ -236,6 +288,9 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneryCont
             let leaning = std::mem::take(&mut manifold.points);
             DefaultQueryDispatcher
                 .contact_manifold_convex_convex(pos12, a, b, on_a, on_b, prediction, manifold)?;
+            // The rim can be in range while the face behind it is not. A point clipped
+            // against that face must not turn a rising part's near miss into a wall hit.
+            manifold.points.retain(|point| point.dist <= prediction);
             manifold.match_contacts(&leaning);
         }
         let known = manifold.points.iter().map(|p| p.dist);
@@ -730,6 +785,95 @@ mod tests {
                 moved < 0.01,
                 "start {i}, robot first {first}: shoved {moved:.2} m"
             );
+        }
+    }
+
+    #[test]
+    fn a_rim_can_touch_flush_parts_but_not_one_just_inside_the_hull() {
+        let platform = platform(2., 0.3);
+        let mesh = platform.raw.as_trimesh().unwrap();
+        let face = 0;
+        let normal = (mesh.triangle(face).normal().unwrap() + Vec3::X * 0.3).normalize();
+        for (inset, exposed) in [(0., true), (0.000225, false), (-0.000225, true)] {
+            let robot = Collider::compound(vec![
+                (Vec3::Y * 0.2, Quat::IDENTITY, Collider::cuboid(1., 0.2, 1.)),
+                (
+                    Vec3::Y * (0.1 + inset),
+                    Quat::IDENTITY,
+                    Collider::cuboid(0.1, 0.1, 0.1),
+                ),
+            ]);
+            let mut contact = Manifold::with_data(1, face, default());
+            contact.local_n1 = -normal;
+            contact.local_n2 = normal;
+            let unknown = PackedFeatureId::UNKNOWN;
+            contact.points.push(TrackedContact::new(
+                Vec3::new(-0.1, -0.1, 0.),
+                Vec3::ZERO,
+                unknown,
+                unknown,
+                0.005,
+            ));
+            keep_outside(
+                robot.raw.as_compound().unwrap(),
+                mesh,
+                true,
+                std::slice::from_mut(&mut contact),
+            );
+            assert_eq!(!contact.points.is_empty(), exposed, "inset {inset} m");
+        }
+    }
+
+    /// A motor 7 mm above the underside of the hull, and a skid that reaches 5 mm below it, over
+    /// the edge of a platform.
+    #[test]
+    fn only_the_outside_of_a_robot_touches_the_edge_of_a_platform() {
+        let part =
+            |half: Vec3, at: Vec3| (at, Quat::IDENTITY, Collider::cuboid(half.x, half.y, half.z));
+        let robot = Collider::compound(vec![
+            part(Vec3::new(1., 0.2, 0.6), Vec3::Y * 0.2),
+            part(Vec3::splat(0.1), Vec3::new(0.05, 0.107, 0.)),
+            part(Vec3::new(0.1, 0.05, 0.1), Vec3::new(0.05, 0.045, 0.4)),
+        ]);
+        let platform = platform(2., 0.3);
+        // The edge at x = -2 runs under the motor, and the robot leans over it.
+        for lean in [-0.05_f32, 0., 0.05] {
+            let turn = Quat::from_rotation_z(lean);
+            let at = Pose::from_parts(Vec3::new(-2., 0.31, 0.), turn);
+            for robot_first in [true, false] {
+                let (a, b, pos12) = if robot_first {
+                    (&robot, &platform, at.inverse())
+                } else {
+                    (&platform, &robot, at)
+                };
+                let mut manifolds = Vec::new();
+                SceneryContacts::default()
+                    .contact_manifolds(
+                        &pos12,
+                        &*a.raw.0,
+                        &*b.raw.0,
+                        0.05,
+                        &mut manifolds,
+                        &mut None,
+                    )
+                    .unwrap();
+                let touches = |part| {
+                    manifolds.iter().any(|m| {
+                        let own = if robot_first {
+                            m.subshape1
+                        } else {
+                            m.subshape2
+                        };
+                        own == part && !m.points.is_empty()
+                    })
+                };
+                let touched = [0, 1, 2].map(touches);
+                assert_eq!(
+                    touched,
+                    [true, false, true],
+                    "lean {lean}, robot first {robot_first}: hull, motor, skid"
+                );
+            }
         }
     }
 }

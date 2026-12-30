@@ -1,5 +1,6 @@
 //! Arena surfaces with their light already in the model: a light map, vertex colors, or both.
 //! The original draws them with lighting off, so no lamp reaches them. Only robots shade them.
+use crate::render::Lighting;
 use bevy::{
     asset::embedded_asset,
     camera::visibility::RenderLayers,
@@ -9,10 +10,10 @@ use bevy::{
     shader::ShaderRef,
 };
 
-type BakedMaterial = ExtendedMaterial<StandardMaterial, BakedLight>;
+pub(crate) type BakedMaterial = ExtendedMaterial<StandardMaterial, BakedLight>;
 
-/// Marks a mesh whose light is baked. The light map is read with the second UV set.
-#[derive(Component, Asset, AsBindGroup, TypePath, Clone, Debug)]
+/// The light of a mesh with `Lighting::Baked`. The light map is read with the second UV set.
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 pub struct BakedLight {
     #[texture(100)]
     #[sampler(101)]
@@ -58,13 +59,16 @@ pub fn robot_shadow(source: Vec3, layer: usize) -> impl Bundle {
     )
 }
 
-fn bake(
+pub(crate) fn bake(
     mut commands: Commands,
-    parts: Query<(Entity, &BakedLight, &MeshMaterial3d<StandardMaterial>)>,
+    parts: Query<(Entity, &Lighting, &MeshMaterial3d<StandardMaterial>)>,
     standard: Res<Assets<StandardMaterial>>,
     mut baked: ResMut<Assets<BakedMaterial>>,
 ) {
-    for (entity, light, material) in &parts {
+    for (entity, lighting, material) in &parts {
+        let Some(light) = lighting.baked() else {
+            continue;
+        };
         let Some(mut base) = standard.get(material).cloned() else {
             continue;
         };
@@ -86,7 +90,7 @@ fn bake(
         });
         commands
             .entity(entity)
-            .remove::<(BakedLight, MeshMaterial3d<StandardMaterial>)>()
+            .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(material));
     }
 }
@@ -108,7 +112,7 @@ mod tests {
                 alpha_mode,
                 ..default()
             });
-        let light = BakedLight { light_map: None };
+        let light = Lighting::Baked(BakedLight { light_map: None });
         let mesh = app.world_mut().spawn((light, MeshMaterial3d(glass))).id();
         app.update();
         let mesh = app.world().entity(mesh);

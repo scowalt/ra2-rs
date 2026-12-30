@@ -4,6 +4,7 @@
 //! distance. The original also mixes light and color as they are displayed, so half the light is
 //! half the shown color.
 use crate::reflection::{ReflectionMap, ReflectionPlugin};
+use crate::render::Lighting;
 use arena_core::Material;
 use bevy::{
     asset::embedded_asset,
@@ -69,7 +70,7 @@ pub fn shade(lamps: &[Lamp], point: Vec3, normal: Vec3, color: Vec3, ambient: Ve
 pub struct Lamps(pub Vec<Lamp>);
 
 /// What the mesh's material makes of the light, apart from its color.
-#[derive(Component, Clone, Copy, Debug, ShaderType)]
+#[derive(Clone, Copy, Debug, ShaderType)]
 pub struct Finish {
     ambient: Vec3,
     highlight: Vec3,
@@ -184,16 +185,13 @@ pub(crate) fn blend_as_displayed(material: &mut StandardMaterial) {
 pub(crate) fn light_meshes(
     mut commands: Commands,
     scenes: Query<(&Lamps, &RenderLayers)>,
-    meshes: Query<
-        (
-            Entity,
-            &MeshMaterial3d<StandardMaterial>,
-            &RenderLayers,
-            Option<&Finish>,
-            Option<&ReflectionMap>,
-        ),
-        Without<crate::baked_light::BakedLight>,
-    >,
+    meshes: Query<(
+        Entity,
+        &MeshMaterial3d<StandardMaterial>,
+        &RenderLayers,
+        Option<&Lighting>,
+        Option<&ReflectionMap>,
+    )>,
     standard: Res<Assets<StandardMaterial>>,
     mut lit: ResMut<Assets<LampMaterial>>,
 ) {
@@ -201,7 +199,12 @@ pub(crate) fn light_meshes(
         let mut lamps = [Lamp::default(); MOST];
         let count = scene.len().min(MOST);
         lamps[..count].copy_from_slice(&scene[..count]);
-        for (entity, material, on, finish, map) in &meshes {
+        for (entity, material, on, lighting, map) in &meshes {
+            let finish = match lighting {
+                Some(Lighting::Baked(_)) => continue,
+                Some(Lighting::Lamps(finish)) => *finish,
+                None => Finish::default(),
+            };
             let Some(mut base) = standard.get(material).filter(|m| !m.unlit).cloned() else {
                 continue;
             };
@@ -218,7 +221,7 @@ pub(crate) fn light_meshes(
                 extension: LampLight {
                     lamps: LampUniform {
                         lamps,
-                        finish: finish.copied().unwrap_or_default(),
+                        finish,
                         color: color.to_vec3(),
                         count: count as u32,
                         has_reflection: reflection.is_some() as u32,
@@ -237,6 +240,7 @@ pub(crate) fn light_meshes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::baked_light::{BakedLight, BakedMaterial, bake};
 
     fn light(lamps: &[Lamp], point: Vec3, normal: Vec3) -> Vec3 {
         shade(lamps, point, normal, Vec3::ONE, Vec3::ZERO)
@@ -334,5 +338,61 @@ mod tests {
         assert_eq!(lamps.color, Vec3::new(0.2, 0.4, 0.6), "dims the light");
         assert_eq!(lamps.count, 1);
         assert_eq!(lamps.lamps[0].position, Vec3::Y);
+    }
+
+    #[test]
+    fn each_mesh_gets_only_its_own_kind_of_light() {
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<LampMaterial>>()
+            .init_resource::<Assets<BakedMaterial>>()
+            .add_systems(PostUpdate, (light_meshes, bake));
+        let world = app.world_mut();
+        world.spawn((
+            Lamps(vec![Lamp::new(Vec3::Y, Vec3::ONE, 1., None)]),
+            RenderLayers::layer(3),
+        ));
+        let shiny = Lighting::Lamps(Finish {
+            highlight: Vec3::X,
+            power: 7.,
+            ..default()
+        });
+        let light_map = Some(Handle::<Image>::default());
+        let baked = Lighting::Baked(BakedLight {
+            light_map: light_map.clone(),
+        });
+        let mut mesh = |lighting: Lighting, layer| {
+            let material = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default());
+            world
+                .spawn((
+                    MeshMaterial3d(material),
+                    RenderLayers::layer(layer),
+                    lighting,
+                ))
+                .id()
+        };
+        let [floor, robot, elsewhere] = [mesh(baked, 3), mesh(shiny.clone(), 3), mesh(shiny, 7)];
+        app.update();
+        let kinds = |mesh: Entity| {
+            let mesh = app.world().entity(mesh);
+            (
+                mesh.contains::<MeshMaterial3d<StandardMaterial>>(),
+                mesh.contains::<MeshMaterial3d<BakedMaterial>>(),
+                mesh.contains::<MeshMaterial3d<LampMaterial>>(),
+            )
+        };
+        assert_eq!(kinds(floor), (false, true, false));
+        assert_eq!(kinds(robot), (false, false, true));
+        assert_eq!(kinds(elsewhere), (true, false, false));
+        let world = app.world();
+        let floor = world.get::<MeshMaterial3d<BakedMaterial>>(floor).unwrap();
+        let floor = world.resource::<Assets<BakedMaterial>>().get(floor);
+        assert_eq!(floor.unwrap().extension.light_map, light_map);
+        let robot = world.get::<MeshMaterial3d<LampMaterial>>(robot).unwrap();
+        let robot = world.resource::<Assets<LampMaterial>>().get(robot);
+        let finish = robot.unwrap().extension.lamps.finish;
+        assert_eq!((finish.highlight, finish.power), (Vec3::X, 7.));
     }
 }

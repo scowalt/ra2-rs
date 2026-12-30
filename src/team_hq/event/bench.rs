@@ -435,7 +435,7 @@ mod tests {
                 dt: crate::STEP as f32,
                 substeps: 1,
             })
-            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
+            .add_plugins(crate::gameplay::physics::plugin(FixedUpdate))
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()

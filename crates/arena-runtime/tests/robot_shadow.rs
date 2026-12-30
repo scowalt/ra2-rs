@@ -1,6 +1,7 @@
 use arena_runtime::{
     baked_light::{BakedLight, robot_shadow},
     lamps::{Lamp, LampPlugin, Lamps},
+    render::Lighting,
 };
 use bevy::{
     camera::{RenderTarget, ScalingMode, visibility::RenderLayers},
@@ -61,7 +62,7 @@ fn scene() -> (App, Handle<Image>, Entity) {
         Mesh3d(floor.clone()),
         MeshMaterial3d(white.clone()),
         Transform::from_xyz(-4., 0., 0.),
-        BakedLight { light_map: None },
+        Lighting::Baked(BakedLight { light_map: None }),
         RenderLayers::layer(ARENA),
     ));
     world.spawn((

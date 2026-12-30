@@ -65,6 +65,7 @@ pub struct WiringAnalysis {
 impl WiringAnalysis {
     /// Analyze actual component bindings and rigid bodies. Invalid bindings and
     /// degenerate joint axes are ignored, as in the native control evaluator.
+    #[cfg(test)]
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Self {
         Self::facing(robot, rig, Self::front(robot, rig))
     }
@@ -80,8 +81,8 @@ impl WiringAnalysis {
         }
     }
 
-    /// As [`Self::new`], for a robot that drives and fights with another side of
-    /// its chassis in front: `nose` is that side's yaw from the chassis's -Z side.
+    /// Analyze bindings for a robot that drives and fights with `nose` in
+    /// front, measured as yaw from the chassis's -Z side.
     pub fn facing(robot: &RobotDefinition, rig: &Rig, nose: f32) -> Self {
         let forward = arena_core::Quat::from_rotation_y(nose) * Vec3::NEG_Z;
         let left = Vec3::Y.cross(forward);
@@ -220,9 +221,17 @@ impl WiringAnalysis {
         let tank = slots.iter().any(|&slot| {
             fixed.iter().any(|w| push(w, slot) > 0.0) && fixed.iter().any(|w| push(w, slot) < 0.0)
         });
+        // A tank pivot drives the pair equally in opposite directions, even
+        // when the chassis origin is closer to one axle than the other.
+        let midpoint = match fixed.as_slice() {
+            [a, b] if tank => (a.side + b.side) * 0.5,
+            _ => 0.0,
+        };
         for w in &mut wheels {
             if steered(w) || !steering.is_empty() && !tank {
                 w.side = 0.0;
+            } else {
+                w.side -= midpoint;
             }
         }
         // Wheels that steer behind the fixed axle swing the tail, not the nose.
@@ -762,6 +771,7 @@ pub(super) mod tests {
                 name: String::new(),
                 frame: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
                 mass: 1.0,
+                friction: 0.3,
             })
             .collect();
         rig.component_bodies = vec![0, 0, 0, 0, 1, 2];
@@ -1223,6 +1233,7 @@ pub(super) mod tests {
                 name: String::new(),
                 frame: Mat4::from_translation(Vec3::new(0.0, 0.0, z)),
                 mass: 1.0,
+                friction: 0.3,
             });
         }
         rig.component_bodies.extend([2, 4]);
@@ -1232,6 +1243,23 @@ pub(super) mod tests {
         rig.joints
             .extend([joint(6, 3, Vec3::Y, ActuatorKind::Steering), hub]);
         (r, rig)
+    }
+
+    #[test]
+    fn an_offset_drive_pair_pivots_without_pressing_forward_or_reverse() {
+        let (mut robot, mut rig) = car(false, true);
+        rig.joints.retain(|j| j.component != 6);
+        robot.bindings.retain(|b| b.component != 6);
+        rig.bodies[0].frame.w_axis.x = -0.4;
+        let mut ai = AiControls::new(WiringAnalysis::new(&robot, &rig));
+        for turn in [-1., 1.] {
+            let samples = ai.samples(Intent {
+                turn,
+                ..Default::default()
+            });
+            assert_eq!(samples[0], [0., 0.]);
+            assert_eq!(samples[1], [turn.max(0.), (-turn).max(0.)]);
+        }
     }
 
     #[test]

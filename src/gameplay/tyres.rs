@@ -1,72 +1,231 @@
-//! Grounded wheel forces: Rapier resolves normal contact and rigid joints.
-//! Longitudinal drive, passive rolling and lateral slip are independent.
-//! Native RA2 also uses a separate wheel-contact force pass (4dc13e/4856f0),
-//! rather than relying on an isotropic rubber material for tank steering.
+//! The motor turns the physical wheel in air. On the ground, a separate
+//! pass pushes the chassis and the wheel rolls with the surface.
+mod drag;
+mod impact;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A short loss of support must not switch a rolling wheel back to motor RPM.
+#[derive(Clone, Copy, Default)]
+struct RollingGrace {
+    contact: Option<(Vec3, f32)>,
+    unloaded: bool,
+}
+
+impl RollingGrace {
+    const SECONDS: f32 = 0.2;
+
+    fn update(&mut self, normal: Option<Vec3>) -> Option<Vec3> {
+        self.contact = match (normal, self.contact) {
+            (Some(n), _) => Some((n, 0.)),
+            (None, Some((n, age))) if age + crate::STEP as f32 <= Self::SECONDS => {
+                Some((n, age + crate::STEP as f32))
+            }
+            _ => None,
+        };
+        self.contact.map(|(n, _)| n)
+    }
+}
+
+// 540846 combines the two bodies' material coefficients, not drive grip.
+pub(super) fn material(coefficient: f32) -> Friction {
+    Friction {
+        coefficient,
+        combine_rule: CoefficientCombineRule::GeometricMean,
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Tread {
     pub component: usize,
+    /// Drive point fixed in the chassis, independent of the rotating sensor.
+    pub mount: Vec3,
     pub axle: Vec3,
     pub center: Vec3,
     pub ground_reach: f32,
-    pub car: bool,
+    pub sensor: Option<Collider>,
+    pub steered: bool,
+    pub listens: bool,
+    pub friction: f32,
     pub grip: f32,
     pub resistance: f32,
 }
-#[derive(Component, Default, Clone)]
-pub(crate) struct Tyres(pub Vec<Tread>);
-/// The original's push from one driven wheel on the floor at full command, in newtons:
-/// 2 × torque × 100 × 0.7 × grip (4f5780, 4855a6, 485900). Neither the robot's weight
-/// nor its number of wheels limits it.
-pub(crate) fn native_thrust(torque: f32, grip: f32) -> f32 {
-    140. * torque * grip
-}
-
-/// Traction here is limited by weight, far below the original's thrust. Some robots
-/// stand on their panels or flipper with the wheels just off the floor, where only the
-/// original's ground sensor reaches. Full hull friction then holds them in a turn that
-/// the original makes, so while they steer the hull gives up the same share of its
-/// friction as the wheels give up of their thrust.
-fn drag(
-    frictions: &mut Query<&mut Friction>,
-    garage: &RobotInstance,
-    share: f32,
-    floor: Option<f32>,
-) {
-    for (entity, parts) in garage.bodies.iter().zip(&garage.damage.bodies) {
-        let (Some(own), Ok(mut friction)) = (parts.hull, frictions.get_mut(*entity)) else {
-            continue;
-        };
-        let next = match floor {
-            Some(floor) if share < 1. => Friction {
-                coefficient: (own.coefficient + floor) * 0.5 * share,
+impl Tread {
+    pub fn material(&self) -> Friction {
+        // Keep Rapier's average for the smooth rolling cylinder. On a
+        // knuckle isotropic friction would also fight the steering hinge.
+        if self.grip > 0. && !self.steered {
+            Friction::coefficient(self.friction)
+        } else {
+            Friction {
+                coefficient: 0.,
                 combine_rule: CoefficientCombineRule::Min,
-            },
-            _ => own,
-        };
-        if *friction != next {
-            *friction = next;
+            }
         }
     }
 }
-#[derive(Default)]
-struct Patch {
-    point: Vec3,
+#[derive(Component, Default, Clone)]
+pub(crate) struct Tyres(pub Vec<Tread>);
+
+pub(super) const PASS_HZ: u8 = 60;
+const STEPS: u8 = (1. / (crate::STEP * PASS_HZ as f64)) as u8;
+
+/// The two registrations (414d66, 507ed6) have independent one-second
+/// timers. The last admitted row wins, even when it carries no impulse.
+#[derive(Clone, Default)]
+struct Listener {
+    cooldown: [u8; 2],
+    pending: Option<Vec3>,
+    normal: Option<Vec3>,
+}
+
+impl Listener {
+    fn contact(&mut self, normal: Vec3) {
+        if let Some(slot) = self.cooldown.iter_mut().find(|t| **t == 0) {
+            *slot = PASS_HZ;
+            self.pending = Some(normal);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Drive {
+    phase: u8,
+    listeners: BTreeMap<usize, Listener>,
+    rolling: BTreeMap<usize, RollingGrace>,
+    recovering: BTreeSet<usize>,
+    previous: Option<Vec3>,
+    wall_lift: bool,
+    ramp_lift: bool,
+    stored: ExternalForce,
+    active: ExternalForce,
+}
+
+impl Drive {
+    fn begin_step(&mut self) -> bool {
+        let phase = self.phase;
+        self.phase = (phase + 1) % (2 * STEPS);
+        if !phase.is_multiple_of(STEPS) {
+            return false;
+        }
+        self.active = self.stored;
+        for listener in self.listeners.values_mut() {
+            for t in &mut listener.cooldown {
+                *t = t.saturating_sub(1);
+            }
+            // 4dc86b copies the wheel normal after both passes of a frame.
+            if phase == 0 {
+                listener.normal = listener.pending;
+            }
+        }
+        true
+    }
+
+    // The original integrates the accumulated moment after moving the bodies
+    // (52ac98). Spreading it over solver iterations lets static friction
+    // cancel a slow turn before the chassis moves.
+    fn turn_impulse(&self) -> Vec3 {
+        if self.phase.is_multiple_of(STEPS) {
+            self.active.torque / PASS_HZ as f32
+        } else {
+            Vec3::ZERO
+        }
+    }
+
+    fn normal(&self, component: usize) -> Vec3 {
+        self.listeners
+            .get(&component)
+            .and_then(|s| s.normal)
+            .unwrap_or(Vec3::Y)
+    }
+}
+
+/// The non-spinning drive frame at a registered wheel, in world coordinates.
+#[derive(Clone, Copy)]
+struct Wheel {
+    arm: Vec3,
+    axle: Vec3,
     normal: Vec3,
-    samples: f32,
+    thrust: f32,
+    resistance: f32,
 }
-fn inverse(properties: &ReadWorldMassProperties, p: Vec3, axis: Vec3) -> f32 {
-    let r = (p - properties.center_of_mass).cross(axis);
-    axis.dot(properties.effective_inv_mass * axis)
-        + r.dot(properties.effective_world_inv_inertia * r)
+
+/// 4856f0 changes slip and braking velocities immediately. Thrust, torque
+/// and drag stay in the force accumulator until the next pass.
+fn action(
+    velocity: Velocity,
+    properties: &ReadWorldMassProperties,
+    up: Vec3,
+    wheels: &[Wheel],
+    registered: usize,
+    gravity: f32,
+) -> (ExternalImpulse, ExternalForce) {
+    let mass = properties.effective_inv_mass.x.recip();
+    let inverse = properties.effective_world_inv_inertia;
+    let share = mass / registered as f32;
+    let mut live = velocity;
+    let mut impulse = ExternalImpulse::default();
+    let mut force = Vec3::ZERO;
+    let mut moment = 0.;
+    for wheel in wheels {
+        // Reflecting the original coordinates reverses the cross product.
+        let forward = wheel.axle.cross(wheel.normal).normalize_or_zero();
+        let slip = live.linear + live.angular.cross(wheel.arm);
+        let push = forward * wheel.thrust;
+        force += push - forward * (0.5 * share * slip.dot(forward));
+        moment += wheel.arm.cross(push).dot(up);
+
+        // Lateral grip uses the saved centre speed but the direction of
+        // slip after the preceding wheels' impulses (485a06..485b9f).
+        let side = slip.dot(wheel.axle);
+        if side != 0. {
+            let speed = velocity.linear.dot(wheel.axle).abs().copysign(side);
+            let lateral = wheel.axle * (-speed * wheel.resistance * share);
+            let twist = wheel.arm.cross(lateral);
+            impulse.impulse += lateral;
+            impulse.torque_impulse += twist;
+            live.linear += lateral / mass;
+            live.angular += inverse * twist;
+        }
+    }
+    let grounded = !wheels.is_empty();
+    force -= velocity.linear * mass * if grounded { 1. } else { 0.1 };
+    force.y -= 2. * gravity * velocity.linear.length();
+    let mut stored = ExternalForce { force, ..default() };
+    if moment.abs() > 145. {
+        // The moment is measured around chassis up but applied around world Y.
+        stored.torque = Vec3::Y * moment;
+    } else if grounded {
+        let brake = -up * (live.angular.dot(up) * 0.05 * share * wheels.len() as f32);
+        impulse.torque_impulse += brake;
+        live.angular += inverse * brake;
+    }
+    // 485df8 tests the entry speed, independently of the neutral brake.
+    if grounded && velocity.angular.length_squared() > 100. {
+        let excess = live.angular - live.angular.normalize_or_zero() * 10.;
+        impulse.torque_impulse -= excess * (0.1 * mass);
+    }
+    (impulse, stored)
 }
+
+fn support_normals<'a>(
+    pair: &'a ContactPairView<'_>,
+    body: Entity,
+) -> impl Iterator<Item = f32> + 'a {
+    let first = pair.collider1() == Some(body);
+    pair.solver_manifolds().filter_map(move |manifold| {
+        let normal = manifold.normal();
+        let up = if first { -normal.y } else { normal.y };
+        (up >= 0.4 && manifold.points().any(|c| c.impulse() > 0.)).then_some(up)
+    })
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn contacts(
     mut commands: Commands,
-    host: Res<crate::garage::Garage>,
-    battle: Option<Res<crate::battle::Session>>,
+    mut host: ResMut<crate::garage::Garage>,
+    mut battle: Option<ResMut<crate::battle::Session>>,
+    mut forces: Query<&mut ExternalForce, With<RobotBody>>,
     contexts: Query<(
         &RapierConfiguration,
         &RapierContextSimulation,
@@ -80,41 +239,131 @@ pub(crate) fn contacts(
         Option<&ReadWorldMassProperties>,
     )>,
     mut impulses: Query<&mut ExternalImpulse>,
-    mut joints: Query<&mut ImpulseJoint>,
-    mut frictions: Query<&mut Friction>,
+    mut joints: Query<(&drive::Motor, &mut ImpulseJoint, &mut Friction)>,
+    scenery: drag::Scenery,
 ) {
-    for garage in instances(&host, battle.as_deref()) {
-        // A robot that is out of the match brakes with its whole hull.
-        if !garage.running {
-            drag(&mut frictions, garage, 1., None);
-            continue;
-        }
+    for mut force in &mut forces {
+        *force = default();
+    }
+    for garage in instances_mut(&mut host, battle.as_deref_mut()).filter(|r| r.running) {
         let Ok((configuration, sim, colliders, rigids)) = contexts.get(garage.context) else {
             continue;
         };
-        // Contact geometry survives solver contact clustering. It also provides
-        // edge support when the centre ray misses a narrow ramp or obstacle.
-        if !configuration.physics_pipeline_active {
+        if !configuration.physics_pipeline_active
+            || matches!(configuration.simulation_mode, SimulationMode::CollisionOnly)
+        {
             continue;
         }
-        let mut patches = BTreeMap::<(Entity, usize, Entity), Patch>::new();
-        let mut resting = BTreeSet::new();
+        let Some((&root, rig)) = garage.bodies.first().zip(garage.rig.as_ref()) else {
+            continue;
+        };
+        let Ok((chassis, Some(&velocity), Some(properties))) = bodies.get(root) else {
+            continue;
+        };
+        if properties.effective_inv_mass.x <= 0. {
+            continue;
+        }
+        let mut records = Vec::new();
+        for (&entity, parts) in garage.bodies.iter().zip(&garage.damage.bodies) {
+            let Ok(treads) = tyres.get(entity) else {
+                continue;
+            };
+            if let Some(full) = parts.spinner_friction
+                && let Ok((_, joint, mut friction)) = joints.get_mut(entity)
+                && let Ok((pose, Some(speed), Some(mass))) = bodies.get(entity)
+            {
+                let powered = joint
+                    .data
+                    .as_ref()
+                    .motor(JointAxis::AngX)
+                    .is_some_and(|m| m.max_force > 0.);
+                let material = if powered {
+                    full
+                } else {
+                    drag::coasting_friction(
+                        entity,
+                        full,
+                        pose,
+                        speed,
+                        mass,
+                        sim.contact_pairs_with(colliders, rigids, entity),
+                        &scenery,
+                    )
+                };
+                friction.set_if_neq(material);
+            }
+            for tread in &treads.0 {
+                if garage.damage.health.operational(tread.component)
+                    && parts.solids.iter().any(|s| s.component == tread.component)
+                {
+                    records.push((entity, tread));
+                }
+            }
+        }
+        if records.is_empty() {
+            continue;
+        }
+        records.sort_unstable_by_key(|(_, t)| t.component);
+        let drive = &mut garage.drive;
+        let scan = drive.begin_step();
+        let solver = &sim.integration_parameters;
+        // A recycled floor manifold may not include the new wall yet. Never
+        // spend the impact's momentum before Rapier can record the hit.
+        let refreshed = drive
+            .previous
+            .replace(chassis.translation)
+            .is_some_and(|last| {
+                !solver.contact_recycling
+                    || last.distance(chassis.translation) > solver.contact_recycle_distance()
+            });
+        let mut impact = impact::Impact::default();
+        let mut hull_supported = false;
+        let mut ramp_hit = false;
+        // Edge support when the centre ray misses a narrow ramp. Multiple
+        // triangles or supporting bodies still give just one push per wheel.
+        let mut patches = BTreeMap::new();
+        let mut touching = BTreeSet::new();
         for pair in sim.contact_pairs(colliders, rigids) {
             let (Some(a), Some(b)) = (pair.collider1(), pair.collider2()) else {
                 continue;
             };
+            for (entity, other, body, wall) in [
+                (a, b, pair.raw.collider1, pair.raw.collider2),
+                (b, a, pair.raw.collider2, pair.raw.collider1),
+            ] {
+                if let Some(i) = garage.bodies.iter().position(|&e| e == entity)
+                    && let Ok((surface, RigidBody::Fixed)) = scenery.get(other)
+                    && let Ok((_, Some(speed), Some(mass))) = bodies.get(entity)
+                    && mass.effective_inv_mass.x > 0.
+                {
+                    // A pivot can lift every tyre while the floor still carries the hull.
+                    // Keep pitch and roll drag, not drive or braking, on that contact.
+                    if entity == root {
+                        for up in support_normals(&pair, root) {
+                            hull_supported = true;
+                            ramp_hit |= up < impact::FLOOR_NORMAL_Y;
+                        }
+                    }
+                    impact.check(
+                        sim,
+                        entity,
+                        &colliders.colliders[body],
+                        &colliders.colliders[wall],
+                        *speed,
+                        mass,
+                        (rig.bodies[i].friction * surface.coefficient).sqrt(),
+                        refreshed,
+                    );
+                }
+            }
             for manifold in pair.manifolds() {
+                if !manifold.points().any(|c| c.dist() < 0.025) {
+                    continue;
+                }
                 for (wheel, other, subshape, up) in [
                     (a, b, manifold.subshape1(), -manifold.normal()),
                     (b, a, manifold.subshape2(), manifold.normal()),
                 ] {
-                    if up.y < 0.4 {
-                        continue;
-                    }
-                    let Ok(treads) = tyres.get(wheel) else {
-                        continue;
-                    };
-
                     let Some(body) = garage.bodies.iter().position(|e| *e == wheel) else {
                         continue;
                     };
@@ -122,41 +371,40 @@ pub(crate) fn contacts(
                     else {
                         continue;
                     };
-                    if !treads.0.iter().any(|t| t.component == solid.component)
-                        || !garage.damage.health.operational(solid.component)
-                    {
+                    let Some((_, tread)) = records
+                        .iter()
+                        .find(|(e, t)| *e == wheel && t.component == solid.component)
+                    else {
+                        continue;
+                    };
+                    touching.insert(wheel);
+                    if up.y < 0.4 {
                         continue;
                     }
-                    for contact in manifold.points().filter(|c| c.dist() < 0.025) {
-                        if contact.dist() < 0.005 {
-                            resting.insert(wheel);
+                    if scan && tread.listens {
+                        let listener = drive.listeners.entry(tread.component).or_default();
+                        for _ in manifold.points().filter(|c| c.dist() < 0.025) {
+                            listener.contact(up);
                         }
-                        let p1 = manifold.subshape_pose1().map_or(contact.local_p1(), |t| {
-                            t.transform_point(contact.local_p1())
-                        });
-                        let p2 = manifold.subshape_pose2().map_or(contact.local_p2(), |t| {
-                            t.transform_point(contact.local_p2())
-                        });
-                        let p = (*colliders.colliders[pair.raw.collider1].position() * p1
-                            + *colliders.colliders[pair.raw.collider2].position() * p2)
-                            * 0.5;
-                        let patch = patches.entry((wheel, solid.component, other)).or_default();
-                        patch.point += p;
-                        patch.normal += up;
-                        patch.samples += 1.;
+                    }
+                    let patch = patches
+                        .entry((wheel, solid.component))
+                        .or_insert((other, Vec3::ZERO));
+                    if patch.0 == other {
+                        patch.1 += up;
                     }
                 }
             }
         }
-        // Native Wheel has a separate ground sensor (507f90/507ff0), not a
-        // per-frame normal-impulse threshold. Use the original `contact` mesh's
-        // radial reach for a centre probe; solid cylinders retain visible sizes.
-        // This keeps traction continuous as support alternates between contacts.
+        // Native Wheel has a separate ground sensor (507f90/507ff0). Its
+        // contact mesh sets the ray length, not the visible cylinder radius.
         let predicate =
             |e, _: &bevy_rapier3d::rapier::geometry::Collider| !garage.bodies.contains(&e);
         let filter = QueryFilter::default()
             .exclude_sensors()
             .predicate(&predicate);
+        let mut overlaps = BTreeSet::new();
+        drive.wall_lift |= !impact.blocked.is_empty();
         RapierQueryPipeline::new_scoped(
             &sim.broad_phase,
             colliders,
@@ -164,331 +412,311 @@ pub(crate) fn contacts(
             &filter,
             sim.query_dispatcher(),
             |pipeline| {
-                for (body, entity) in garage.bodies.iter().enumerate() {
-                    let Ok(treads) = tyres.get(*entity) else {
+                for &(entity, tread) in &records {
+                    let Ok((pose, _, _)) = bodies.get(entity) else {
                         continue;
                     };
-                    let Ok((pose, _, _)) = bodies.get(*entity) else {
+                    if (pose.rotation * tread.axle).y.abs() > 0.4 {
                         continue;
-                    };
-                    for tread in &treads.0 {
-                        if !garage.damage.health.operational(tread.component)
-                            || !garage.damage.bodies[body]
-                                .solids
-                                .iter()
-                                .any(|s| s.component == tread.component)
+                    }
+                    if let Some((other, hit)) = pipeline.cast_ray_and_get_normal(
+                        pose.transform_point(tread.center),
+                        Vec3::NEG_Y,
+                        tread.ground_reach,
+                        true,
+                    ) && hit.normal.y > 0.4
+                    {
+                        patches.insert((entity, tread.component), (other, hit.normal));
+                    }
+                }
+                if drive.wall_lift && patches.is_empty() {
+                    for &(entity, tread) in &records {
+                        if let Some(sensor) = &tread.sensor
+                            && let Ok((pose, _, _)) = bodies.get(entity)
+                            && pipeline
+                                .intersect_shape(pose.translation, pose.rotation, sensor)
+                                .next()
+                                .is_some()
                         {
-                            continue;
-                        }
-                        if (pose.rotation * tread.axle).y.abs() > 0.4 {
-                            continue;
-                        }
-                        let origin = pose.transform_point(tread.center);
-                        if let Some((other, hit)) = pipeline.cast_ray_and_get_normal(
-                            origin,
-                            Vec3::NEG_Y,
-                            tread.ground_reach,
-                            true,
-                        ) && hit.normal.y > 0.4
-                        {
-                            patches.retain(|(e, i, _), _| *e != *entity || *i != tread.component);
-                            patches.insert(
-                                (*entity, tread.component, other),
-                                Patch {
-                                    point: hit.point,
-                                    normal: hit.normal,
-                                    samples: 1.,
-                                },
-                            );
+                            overlaps.insert(tread.component);
                         }
                     }
                 }
             },
         );
-        if patches.is_empty() {
-            drag(&mut frictions, garage, 1., None);
-            continue;
+        // A wheel can leave the floor and meet the wall with its sensor
+        // (545b50, 546110). That enables drive, not a new floor reaction.
+        let landed = velocity.linear.y <= 0. && !patches.is_empty();
+        if impact.blocked.is_empty() && landed {
+            drive.wall_lift = false;
         }
-        let count = patches.len() as f32;
-        // Wheels turned by a motor that a control reaches. The others are idlers:
-        // they carry weight and resist sliding, but neither pull nor brake.
-        let powered: BTreeSet<Entity> = garage
-            .rig
-            .iter()
-            .flat_map(|r| &r.joints)
-            .filter(|j| {
-                j.kind == ActuatorKind::Spin
-                    && !garage.damage.bodies[j.child].wheels.is_empty()
-                    && garage
-                        .document
-                        .as_ref()
-                        .is_none_or(|d| d.wired(j.component))
-            })
-            .map(|j| garage.bodies[j.child])
-            .collect();
-        let driven = powered.len() as f32;
-        let pulling = patches.keys().filter(|p| powered.contains(&p.0)).count() as f32;
-        let connected = garage.damage.connected_properties();
-        let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
-        let mut grounded = BTreeSet::new();
-        let (mut thrust, mut native) = (0_f32, 0_f32);
-        // Requested speeds of the driven wheels along one direction, -1..=1.
-        let mut along = None;
-        let (mut slowest, mut fastest) = (1_f32, -1_f32);
-        let floor = patches
-            .keys()
-            .find_map(|(_, _, other)| frictions.get(*other).ok())
-            .map(|f| f.coefficient);
-        let mut supports = BTreeMap::<Entity, u32>::new();
-        for (entity, _, _) in patches.keys() {
-            *supports.entry(*entity).or_default() += 1;
-        }
-        for ((entity, component, other), patch) in patches {
-            let Ok((pose, Some(velocity), Some(properties))) = bodies.get(entity) else {
-                continue;
-            };
-            let tread = tyres
-                .get(entity)
-                .unwrap()
-                .0
-                .iter()
-                .find(|t| t.component == component)
-                .unwrap();
-            let body = garage.bodies.iter().position(|e| *e == entity).unwrap();
-            let drive = garage.rig.as_ref().and_then(|r| {
-                let spec = r
-                    .joints
-                    .iter()
-                    .find(|j| j.child == body && j.kind == ActuatorKind::Spin)?;
-                let data = joints.get(entity).ok()?.data.as_ref();
-                let motor = data.motor(JointAxis::AngX)?;
-                let parent = bodies.get(garage.bodies[spec.parent]).ok()?.0;
-                let radius = garage.damage.bodies[body]
-                    .wheels
-                    .iter()
-                    .find(|(i, _)| *i == component)?
-                    .1;
-                Some((data, motor, parent, radius, spec, r.drive_sign(component)))
-            });
-            let mut point = patch.point / patch.samples;
-            let up = patch.normal.normalize_or_zero();
-            // Native 4856f0 gives each driven wheel its full thrust, however many
-            // idlers the robot has, so idlers must not dilute the traction budget.
-            let idler = !powered.contains(&entity);
-            let share = if idler { count } else { pulling };
-            let load = configuration.gravity.length() * crate::STEP as f32
-                / (connected.effective_inv_mass.x * share).max(0.00001);
-            let axle = drive.map_or_else(
-                || (pose.rotation * tread.axle).normalize_or_zero(),
-                |(data, _, parent, ..)| parent.rotation * data.local_basis1() * Vec3::X,
-            );
-            let forward = axle.cross(up).normalize_or_zero();
-            let lateral = up.cross(forward).normalize_or_zero();
-            if forward == Vec3::ZERO {
-                continue;
+        // A ramp can unload the tyres between drive passes without opening a hinge gap.
+        drive.ramp_lift = ramp_hit || (drive.ramp_lift && !landed);
+        let lifted = drive.wall_lift && patches.is_empty();
+        let mut rolling = Vec::new();
+        for &(entity, tread) in &records {
+            let hit = patches.get(&(entity, tread.component)).copied();
+            let grace = drive.rolling.entry(tread.component).or_default();
+            // Only carry drive that was available on the last supported pass.
+            // Losing the last axle must not restart an already raised one.
+            if !drive.wall_lift || (scan && !patches.is_empty()) {
+                grace.unloaded = drive.wall_lift && hit.is_none();
             }
-            let other_motion = bodies.get(other).ok().and_then(|(_, v, p)| Some((v?, p?)));
-            let relative = velocity.linear_velocity_at_point(point, properties.center_of_mass)
-                - other_motion.map_or(Vec3::ZERO, |(v, p)| {
-                    v.linear_velocity_at_point(point, p.center_of_mass)
-                });
-            let mut recipient = entity;
-            let mut receiver = properties;
-            let mut impulse = Vec3::ZERO;
-            if let Some((data, motor, parent, radius, spec, sign)) = drive {
-                // Native 4dbf90/4856f0 applies wheel forces to the host at the
-                // wheel anchor. Driving through the rotating low-poly proxy's
-                // instantaneous friction and inertia makes tank steering stall.
-                // Use the nonspinning joint frame. Authored tyre/axle axes can
-                // differ slightly; rotating that error with the tyre would make
-                // the traction direction precess once per wheel revolution.
-                point = parent.transform_point(data.local_anchor1());
-                let root = garage.bodies[0];
-                let Ok((_, Some(root_velocity), Some(root_properties))) = bodies.get(root) else {
-                    continue;
-                };
-                recipient = root;
-                receiver = root_properties;
-                let axis = parent.rotation * data.local_basis1() * Vec3::X;
-                // The original crosses the axle with the wheel's own contact vector
-                // (4858a2), not with the ground normal that carries the robot.
-                let target = if motor.max_force > 0. {
-                    sign * motor.target_vel * axis.dot(axle) * radius
-                } else {
-                    0.
-                };
-                let relative = root_velocity
-                    .linear_velocity_at_point(point, root_properties.center_of_mass)
-                    - other_motion.map_or(Vec3::ZERO, |(v, p)| {
-                        v.linear_velocity_at_point(point, p.center_of_mass)
-                    });
-                if tread.grip > 0. && load > 0. {
-                    // Drive RPM requests traction, not visible free spin. Couple
-                    // actual axle rotation to the ground with an external tyre
-                    // torque. Using an axle motor for this would incorrectly send
-                    // the braking reaction into the chassis instead of the ground.
-                    let centre_velocity = bodies
-                        .get(joints.get(entity).unwrap().parent)
-                        .ok()
-                        .and_then(|(_, v, p)| Some((v?, p?)))
-                        .map_or_else(
-                            || {
-                                root_velocity
-                                    .linear_velocity_at_point(point, root_properties.center_of_mass)
-                            },
-                            |(v, p)| v.linear_velocity_at_point(point, p.center_of_mass),
-                        );
-                    let ground_velocity = other_motion.map_or(Vec3::ZERO, |(v, p)| {
-                        v.linear_velocity_at_point(patch.point / patch.samples, p.center_of_mass)
-                    });
-                    let speed = (centre_velocity - ground_velocity).dot(forward)
-                        / (radius * axis.cross(up).length().max(0.001));
-                    let inv = axis.dot(properties.effective_world_inv_inertia * axis)
-                        + other_motion
-                            .map_or(0., |(_, p)| axis.dot(p.effective_world_inv_inertia * axis));
-                    if inv > 0. {
-                        let limit = tread.grip * load * radius;
-                        let torque = axis
-                            * ((speed - velocity.angular.dot(axis))
-                                / inv
-                                / supports[&entity] as f32)
-                                .clamp(-limit, limit);
-                        sums.entry(entity).or_default().torque_impulse += torque;
-                        if other_motion.is_some() {
-                            sums.entry(other).or_default().torque_impulse -= torque;
-                        }
-                        grounded.insert(entity);
-                    }
-                }
-                let inv = inverse(&connected, point, forward) * count
-                    + other_motion.map_or(0., |(_, p)| inverse(p, point, forward));
-                let limit = (tread.grip * load).min(if motor.max_force > 0. {
-                    motor.max_force / radius * crate::STEP as f32 * driven / share
-                } else {
-                    tread.grip * load
-                });
-                if !idler {
-                    let along = *along.get_or_insert(forward);
-                    let pace = if motor.max_force > 0. {
-                        motor.target_vel / spec.speed.max(0.001)
-                    } else {
-                        0.
-                    } * sign
-                        * axis.dot(axle)
-                        * forward.dot(along);
-                    slowest = slowest.min(pace);
-                    fastest = fastest.max(pace);
-                }
-                if motor.max_force > 0. {
-                    let command = (motor.target_vel / spec.speed.max(0.001)).abs().min(1.)
-                        * garage.damage.health.parts[spec.component].effectiveness();
-                    thrust += limit;
-                    native += native_thrust(spec.force, tread.grip) * command * crate::STEP as f32;
-                }
-                // Solver adaptation: RPM sets the surface-speed goal; force and
-                // resource budgets still cap traction. Zero input keeps passive
-                // rolling drag instead of disabling ground resistance entirely.
-                // Idlers use the original's rolling resistance (6f3de8).
-                let response = if idler {
-                    0.5
-                } else if motor.max_force > 0. {
-                    8.
-                } else {
-                    4.
-                };
-                if inv > 0. {
-                    impulse += forward
-                        * ((target - relative.dot(forward))
-                            * (1. - (-response * crate::STEP as f32).exp())
-                            / inv)
-                            .clamp(-limit, limit);
-                }
-                let inv = inverse(&connected, point, lateral) * count
-                    + other_motion.map_or(0., |(_, p)| inverse(p, point, lateral));
-                if inv > 0. {
-                    // Tank steering needs sideways slip. On a car both axles must
-                    // track the wheel direction, up to the same grip limit.
-                    let response = if tread.car {
-                        1.
-                    } else {
-                        1. - (-30. * tread.resistance * crate::STEP as f32).exp()
-                    };
-                    impulse += lateral
-                        * (-relative.dot(lateral) * response / inv)
-                            .clamp(-tread.grip * load, tread.grip * load);
-                }
-            } else {
-                for (direction, grip, spin) in [
-                    (forward, tread.grip, true),
-                    (lateral, tread.resistance, false),
-                ] {
-                    let lever = (point - properties.center_of_mass)
-                        .cross(direction)
-                        .dot(axle);
-                    let spin_inverse = if spin {
-                        axle.dot(properties.effective_world_inv_inertia * axle) * lever * lever
-                    } else {
-                        0.
-                    };
-                    let inv = inverse(&connected, point, direction) * count
-                        + spin_inverse
-                        + other_motion.map_or(0., |(_, p)| inverse(p, point, direction));
-                    if inv > 0. {
-                        let limit = grip * load;
-                        impulse +=
-                            direction * (-relative.dot(direction) / inv).clamp(-limit, limit);
-                    }
-                }
-            }
-            impulse = impulse.clamp_length_max(tread.grip * load);
-            *sums.entry(recipient).or_default() +=
-                ExternalImpulse::at_point(impulse, point, receiver.center_of_mass);
-            if let Some((_, p)) = other_motion {
-                *sums.entry(other).or_default() +=
-                    ExternalImpulse::at_point(-impulse, point, p.center_of_mass);
-            }
-        }
-        // One side stopped is already a full turn; a straight run is none.
-        let turn = (fastest - slowest).clamp(0., 1.);
-        let share = if native > 0. && turn > 0.01 && powered.is_disjoint(&resting) {
-            1. - turn * (1. - (thrust / native).min(1.))
-        } else {
-            1.
-        };
-        drag(&mut frictions, garage, share, floor);
-        for entity in grounded {
-            if let Ok(mut joint) = joints.get_mut(entity) {
-                // Traction already used the original powered torque budget. Wheel
-                // spin now comes from passive ground coupling; airborne wheels
-                // still use the regular drive motor from the next drive step.
+            let sensor = overlaps.contains(&tread.component);
+            if let Some(normal) = grace.update(hit.map(|(_, n)| n).or(sensor.then_some(Vec3::Y))) {
+                rolling.push((entity, tread, hit.map(|(e, _)| e), normal));
+            } else if touching.contains(&entity)
+                && let Ok((_, mut joint, _)) = joints.get_mut(entity)
+            {
+                // A tyre against a wall is not a freely spinning airborne motor.
                 joint.data.as_mut().set_motor_max_force(JointAxis::AngX, 0.);
             }
         }
-        // Native 485ca5: grounded yaw drag is 0.05 * mass, scaled by the
-        // supported-wheel fraction. An implicit impulse cannot reverse the spin.
-        if let Ok((_, Some(velocity), _)) = bodies.get(garage.bodies[0]) {
-            let mass = 1. / connected.effective_inv_mass.x.max(0.00001);
-            let total = garage
-                .bodies
+        let connected = garage.damage.connected_properties();
+        let gravity = configuration.gravity.length();
+        let thrust = |motor: usize, tread: &Tread| {
+            garage.wheel_thrust.get(motor).copied().unwrap_or_default()
+                * rig.drive_sign(tread.component)
+                * tread.grip
+        };
+        // Opposed drives keep the original separation window (507f90,
+        // 50808e) even if a whole side lifts during the turn.
+        let pivoting = rolling.iter().any(|(_, _, hit, _)| hit.is_none()) && {
+            let axes = records.iter().filter_map(|&(entity, tread)| {
+                let (motor, _, _) = joints.get(entity).ok()?;
+                Some(rig.joints[motor.0].axis * thrust(motor.0, tread))
+            });
+            axes.clone()
+                .any(|axis| axes.clone().any(|other| axis.dot(other) < 0.))
+        };
+        // Rays may still reach the floor after every tyre loses its load.
+        // Keep passive braking, but don't accelerate on the way up.
+        let airborne = (drive.wall_lift || drive.ramp_lift || !drive.recovering.is_empty())
+            && !pivoting
+            && !records.iter().any(|&(entity, _)| {
+                sim.contact_pairs_with(colliders, rigids, entity)
+                    .any(|pair| support_normals(&pair, entity).next().is_some())
+            });
+        let mut wheels = Vec::new();
+        let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
+        for &(entity, tread, other, normal) in &rolling {
+            let Ok((motor, mut joint, mut friction)) = joints.get_mut(entity) else {
+                continue;
+            };
+            let spec = &rig.joints[motor.0];
+            let Ok((parent, parent_velocity, parent_mass)) = bodies.get(garage.bodies[spec.parent])
+            else {
+                continue;
+            };
+            let data = joint.data.as_ref();
+            let axle = parent.rotation * data.local_basis1() * Vec3::X;
+            let normal = normal.normalize_or_zero();
+            let arm = chassis.transform_point(tread.mount) - properties.center_of_mass;
+            let driving = other.is_some() || pivoting || overlaps.contains(&tread.component);
+            // After a wall hit, a cached floor normal can still brake a rolling
+            // wheel. It cannot supply fresh thrust into the wall from midair.
+            if driving || (lifted && !drive.rolling[&tread.component].unloaded) {
+                wheels.push(Wheel {
+                    arm,
+                    axle,
+                    normal: drive.normal(tread.component),
+                    thrust: if driving && !airborne {
+                        thrust(motor.0, tread)
+                    } else {
+                        0.
+                    },
+                    resistance: tread.resistance,
+                });
+            }
+            let material = tread.material();
+            if *friction != material {
+                *friction = material;
+            }
+            if spec.limits.is_some() {
+                // A locked tread still drives the chassis, but the track
+                // housing does not spin at the speed of the belt.
+                joint.data.as_mut().set_motor_max_force(JointAxis::AngX, 0.);
+                continue;
+            }
+            if tread.grip <= 0. {
+                continue;
+            }
+            let Ok((_, Some(spin), Some(wheel_mass))) = bodies.get(entity) else {
+                continue;
+            };
+            let Some(&(_, radius)) = garage.damage.bodies[spec.child]
+                .wheels
                 .iter()
-                .filter_map(|e| tyres.get(*e).ok())
-                .map(|t| t.0.len())
-                .sum::<usize>()
-                .max(1) as f32;
-            let damping = 0.05 * mass * crate::STEP as f32 * (count / total).min(1.);
-            let inv = Vec3::Y.dot(connected.effective_world_inv_inertia * Vec3::Y);
-            let torque = -velocity.angular.y * damping / (1. + damping * inv);
-            sums.entry(garage.bodies[0]).or_default().torque_impulse += Vec3::Y * torque;
-            // Solver adaptation: dissipate pitch/roll motor reaction while on the
-            // ground. This is damping, not an orientation constraint. The original
-            // also has grounded angular resistance (485e52), with a different law.
-            for axis in [Vec3::X, Vec3::Z] {
-                let damping = mass * crate::STEP as f32;
-                let inv = axis.dot(connected.effective_world_inv_inertia * axis);
-                sums.entry(garage.bodies[0]).or_default().torque_impulse +=
-                    axis * (-velocity.angular.dot(axis) * damping / (1. + damping * inv));
+                .find(|(id, _)| *id == tread.component)
+            else {
+                continue;
+            };
+            // Only physical spin follows travel at the pivot. Its torque
+            // budget does not limit the chassis force above.
+            let point = parent.transform_point(data.local_anchor1());
+            let centre_velocity = parent_velocity.zip(parent_mass).map_or_else(
+                || velocity.linear_velocity_at_point(point, properties.center_of_mass),
+                |(v, p)| v.linear_velocity_at_point(point, p.center_of_mass),
+            );
+            let ground = other
+                .and_then(|e| bodies.get(e).ok())
+                .and_then(|(_, v, p)| v.zip(p));
+            let ground_velocity = ground.map_or(Vec3::ZERO, |(v, p)| {
+                v.linear_velocity_at_point(point - normal * radius, p.center_of_mass)
+            });
+            let tangent = axle.cross(normal);
+            let speed = (centre_velocity - ground_velocity).dot(tangent.normalize_or_zero())
+                / (radius * tangent.length().max(0.001));
+            let ground_inv =
+                ground.map_or(0., |(_, p)| axle.dot(p.effective_world_inv_inertia * axle));
+            let inv = axle.dot(wheel_mass.effective_world_inv_inertia * axle) + ground_inv;
+            if inv > 0. {
+                let load = gravity * crate::STEP as f32
+                    / (connected.effective_inv_mass.x * rolling.len() as f32).max(0.00001);
+                let limit = tread.grip * load * radius;
+                let error = speed - spin.angular.dot(axle);
+                // A rigid differential pair can roll through a turn without
+                // scrubbing a second axle. On a wide wheel, correcting to the
+                // inboard pivot can increase slip at the actual drive point.
+                let mut correction = error / inv;
+                if records.len() == 2
+                    && rolling.len() == 2
+                    && data.locked_axes().contains(JointAxesMask::LIN_Y)
+                    && touching.contains(&entity)
+                {
+                    let patch = chassis.transform_point(tread.mount) - normal * radius;
+                    let surface = ground.map_or(Vec3::ZERO, |(v, p)| {
+                        v.linear_velocity_at_point(patch, p.center_of_mass)
+                    });
+                    let slip =
+                        spin.linear_velocity_at_point(patch, wheel_mass.center_of_mass) - surface;
+                    if error * slip.dot(tangent) < 0. {
+                        correction = 0.;
+                    }
+                }
+                let torque = axle * correction.clamp(-limit, limit);
+                sums.entry(entity).or_default().torque_impulse += torque;
+                // Adding an impulse component to fixed scenery changes body
+                // insertion order when prediction rebuilds the same scene.
+                if ground_inv > 0.
+                    && let Some(other) = other
+                {
+                    sums.entry(other).or_default().torque_impulse -= torque;
+                }
+                joint.data.as_mut().set_motor_max_force(JointAxis::AngX, 0.);
             }
         }
+        for &entity in &garage.bodies {
+            let Ok((motor, mut joint, _)) = joints.get_mut(entity) else {
+                continue;
+            };
+            let was_recovering = drive.recovering.contains(&motor.0);
+            let wall = impact.blocked.contains(&entity) || impact.blocked.contains(&joint.parent);
+            let stopped = if wall {
+                &impact.blocked
+            } else {
+                &impact.on_ramp
+            };
+            let child = stopped.contains(&entity);
+            let ramp_impulse = !wall && ramp_hit && joint.parent == root;
+            let collision = drive::JointImpact {
+                child,
+                ramp_impulse,
+                tool_strike: wall
+                    && child
+                    && refreshed
+                    && garage.damage.bodies[rig.joints[motor.0].child]
+                        .wheels
+                        .is_empty(),
+                parent: ramp_impulse || stopped.contains(&joint.parent),
+            };
+            if !collision.child
+                && !collision.parent
+                && !was_recovering
+                && joint.data.as_ref().softness() == spawn::JOINT_SOFTNESS
+            {
+                continue;
+            }
+            if let Ok((parent, Some(speed), Some(mass))) = bodies.get(joint.parent)
+                && let Ok((child, _, _)) = bodies.get(entity)
+            {
+                // A wall stops the travel along the floor. A ramp also stops the
+                // climb and the pitch, which move every hinge in its own direction.
+                let travel = if wall {
+                    speed.linear.with_y(0.)
+                } else {
+                    let hinge = parent.transform_point(joint.data.as_ref().local_anchor1());
+                    speed.linear_velocity_at_point(hinge, mass.center_of_mass)
+                };
+                if drive::recover_joint(
+                    joint.data.as_mut(),
+                    parent,
+                    child,
+                    travel,
+                    solver,
+                    collision,
+                    was_recovering,
+                ) {
+                    drive.recovering.insert(motor.0);
+                } else {
+                    drive.recovering.remove(&motor.0);
+                }
+            }
+        }
+        for (entity, impulse) in impact.impulses {
+            *sums.entry(entity).or_default() += impulse;
+        }
+        let mut push = ExternalImpulse::default();
+        if scan {
+            (push, drive.stored) = action(
+                velocity,
+                properties,
+                chassis.rotation * Vec3::Y,
+                &wheels,
+                records.len(),
+                gravity,
+            );
+        }
+        if let Ok(mut force) = forces.get_mut(root) {
+            if wheels.is_empty() {
+                drive.active = default();
+                drive.stored = default();
+                *force = action(velocity, properties, Vec3::Y, &[], records.len(), gravity).1;
+            } else {
+                force.force = drive.active.force;
+                push.torque_impulse += drive.turn_impulse();
+            }
+        }
+        if !wheels.is_empty() && (!patches.is_empty() || pivoting) {
+            // A cached wheel normal can lean by a degree before Parry updates it.
+            // Cancel that much creeping, never more than the current speed.
+            let drift = 1_f32.to_radians().sin() * gravity * crate::STEP as f32;
+            push.impulse -= velocity.linear.with_y(0.).clamp_length_max(drift)
+                / connected.effective_inv_mass.x.max(0.00001);
+        }
+        // Releasing the key cuts motor torque, not the climb caused by
+        // the wall. Keep pitch and roll drag through either part of the lift
+        // without restoring floor friction.
+        let wall_reaction = lifted
+            && (velocity.linear.y > 0.
+                || records.iter().any(|&(entity, _)| {
+                    joints.get(entity).is_ok_and(|(_, joint, _)| {
+                        joint
+                            .data
+                            .as_ref()
+                            .motor(JointAxis::AngX)
+                            .is_some_and(|m| m.max_force > 0.)
+                    })
+                }));
+        if !wheels.is_empty() || wall_reaction || hull_supported {
+            let damping = crate::STEP as f32 / connected.effective_inv_mass.x.max(0.00001);
+            for axis in [Vec3::X, Vec3::Z] {
+                let inv = axis.dot(connected.effective_world_inv_inertia * axis);
+                push.torque_impulse -=
+                    axis * (velocity.angular.dot(axis) * damping / (1. + damping * inv));
+            }
+        }
+        *sums.entry(root).or_default() += push;
         for (entity, impulse) in sums {
             if let Ok(mut existing) = impulses.get_mut(entity) {
                 *existing += impulse;
@@ -502,37 +730,155 @@ pub(crate) fn contacts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::ecs::system::RunSystemOnce;
 
-    /// The hull's friction after a step at this share of the original's thrust.
-    fn hull_friction(share: f32, floor: Option<f32>) -> Friction {
-        let mut world = World::new();
-        let body = world.spawn(Friction::coefficient(0.01)).id();
-        let mut robot = RobotInstance::new(1, body, default());
-        robot.bodies.push(body);
-        robot.damage.bodies.push(damage::BodyParts {
-            hull: Some(Friction::coefficient(0.3)),
-            ..default()
+    fn wheel(thrust: f32) -> Wheel {
+        Wheel {
+            arm: Vec3::X,
+            axle: Vec3::NEG_X,
+            normal: Vec3::Y,
+            thrust,
+            resistance: 0.5,
+        }
+    }
+
+    fn step(
+        linear: Vec3,
+        angular: Vec3,
+        up: Vec3,
+        wheels: &[Wheel],
+    ) -> (ExternalImpulse, ExternalForce) {
+        let properties = ReadWorldMassProperties {
+            center_of_mass: Vec3::ZERO,
+            effective_inv_mass: Vec3::splat(1. / 200.),
+            effective_world_inv_inertia: Mat3::from_diagonal(Vec3::splat(1. / 50.)),
+        };
+        action(
+            Velocity { linear, angular },
+            &properties,
+            up,
+            wheels,
+            2,
+            12.,
+        )
+    }
+
+    #[test]
+    fn brief_support_loss_keeps_rolling_but_airborne_wheels_spin_freely() {
+        let mut rolling = RollingGrace::default();
+        assert_eq!(rolling.update(None), None);
+        assert_eq!(rolling.update(Some(Vec3::Y)), Some(Vec3::Y));
+        for _ in 0..23 {
+            assert_eq!(rolling.update(None), Some(Vec3::Y));
+        }
+        assert_eq!(rolling.update(None), None);
+    }
+
+    #[test]
+    fn contacts_publish_after_both_passes_and_rearm_independently() {
+        let mut drive = Drive::default();
+        let pass = |d: &mut Drive, rows: &[Vec3]| {
+            assert!(d.begin_step());
+            for &normal in rows {
+                d.listeners.entry(1).or_default().contact(normal);
+            }
+            assert!(!d.begin_step());
+            d.normal(1)
+        };
+        assert_eq!(pass(&mut drive, &[Vec3::Z]), Vec3::Y);
+        assert_eq!(pass(&mut drive, &[Vec3::X, Vec3::Y]), Vec3::Y);
+        for _ in 2..PASS_HZ {
+            assert_eq!(pass(&mut drive, &[Vec3::Y]), Vec3::X);
+        }
+        assert_eq!(pass(&mut drive, &[Vec3::Y, Vec3::Z]), Vec3::X);
+        assert_eq!(pass(&mut drive, &[Vec3::NEG_X]), Vec3::X);
+        assert_eq!(pass(&mut drive, &[]), Vec3::NEG_X);
+    }
+
+    #[test]
+    fn stored_force_waits_one_pass_and_lasts_two_rapier_steps() {
+        let mut drive = Drive::default();
+        assert!(drive.begin_step());
+        drive.stored.force = Vec3::X;
+        assert!(!drive.begin_step());
+        assert_eq!(drive.active.force, Vec3::ZERO);
+        assert!(drive.begin_step());
+        drive.stored = default();
+        assert_eq!(drive.active.force, Vec3::X);
+        assert!(!drive.begin_step());
+        assert_eq!(drive.active.force, Vec3::X);
+        assert!(drive.begin_step());
+        assert_eq!(drive.active.force, Vec3::ZERO);
+    }
+
+    #[test]
+    fn steering_delivers_one_pass_of_torque_just_before_the_next_drive_read() {
+        let mut drive = Drive::default();
+        assert!(drive.begin_step());
+        drive.stored.torque = Vec3::Y * 2520.;
+        assert!(!drive.begin_step());
+        assert_eq!(drive.turn_impulse(), Vec3::ZERO);
+        for _ in 0..2 {
+            assert!(drive.begin_step());
+            assert_eq!(drive.turn_impulse(), Vec3::ZERO);
+            assert!(!drive.begin_step());
+            assert_eq!(drive.turn_impulse(), Vec3::Y * 42.);
+        }
+        drive.stored = default();
+        assert!(drive.begin_step());
+        assert!(!drive.begin_step());
+        assert_eq!(drive.turn_impulse(), Vec3::ZERO);
+    }
+
+    #[test]
+    fn drive_applies_the_local_moment_once_about_world_up() {
+        let tipped = Wheel {
+            normal: Vec3::Z,
+            ..wheel(2520.)
+        };
+        let (kick, stored) = step(Vec3::ZERO, Vec3::ZERO, Vec3::Z, &[tipped]);
+        assert_eq!(kick, ExternalImpulse::default());
+        assert_eq!(stored.force, 2520. * Vec3::Y);
+        assert_eq!(stored.torque, 2520. * Vec3::Y);
+    }
+
+    #[test]
+    fn neutral_depends_on_net_torque_and_supported_fraction() {
+        let yaw = |wheels: &[Wheel]| {
+            let (kick, stored) = step(Vec3::ZERO, 2. * Vec3::Y, Vec3::Y, wheels);
+            (kick.torque_impulse.y, stored.torque.y)
+        };
+        assert_eq!(yaw(&[wheel(145.)]), (-10., 0.));
+        assert_eq!(yaw(&[wheel(-145.)]), (-10., 0.));
+        assert_eq!(yaw(&[wheel(2520.), wheel(-2510.)]), (-20., 0.));
+        assert_eq!(yaw(&[wheel(-146.)]), (0., -146.));
+    }
+
+    #[test]
+    fn excess_spin_brake_sees_live_rotation_but_not_stored_drive_torque() {
+        let yaw = |speed: f32, wheels: &[Wheel]| {
+            step(Vec3::ZERO, speed * Vec3::Y, Vec3::Y, wheels)
+                .0
+                .torque_impulse
+                .y
+        };
+        assert_eq!(yaw(12., &[]), 0.);
+        assert_eq!(yaw(10., &[wheel(2520.)]), 0.);
+        assert_eq!(yaw(12., &[wheel(2520.)]), -40.);
+        // Neutral removes 120 N m s, leaving 9.6 rad/s for the second brake.
+        assert!((yaw(12., &[wheel(0.); 2]) + 112.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn lateral_impulses_change_the_next_slip_not_the_saved_centre_speed() {
+        let pair = [1., 2.].map(|z| Wheel {
+            arm: Vec3::Z * z,
+            ..wheel(0.)
         });
-        world
-            .run_system_once(move |mut frictions: Query<&mut Friction>| {
-                drag(&mut frictions, &robot, share, floor)
-            })
-            .unwrap();
-        *world.get::<Friction>(body).unwrap()
-    }
-
-    #[test]
-    fn a_driven_hull_drags_in_proportion_to_its_wheels_thrust() {
-        let driven = hull_friction(0.1, Some(0.5));
-        assert_eq!(driven.combine_rule, CoefficientCombineRule::Min);
-        assert!((driven.coefficient - 0.04).abs() < 1e-6, "{driven:?}");
-    }
-
-    #[test]
-    fn a_robot_that_does_not_drive_keeps_its_own_friction() {
-        let own = Friction::coefficient(0.3);
-        assert_eq!(hull_friction(1., Some(0.5)), own);
-        assert_eq!(hull_friction(0.1, None), own);
+        let (push, stored) = step(Vec3::X, Vec3::ZERO, Vec3::Y, &pair);
+        // The first impulse reverses slip at the second point. Equal and
+        // opposite impulses leave just air drag and a couple, then braking.
+        assert_eq!(push.impulse.x, 0.);
+        assert_eq!(stored.force.x, -200.);
+        assert_eq!(push.torque_impulse.y, 40.);
     }
 }

@@ -42,7 +42,7 @@ pub(crate) fn garage_with(robot: RobotDefinition) -> App {
             dt: crate::STEP as f32,
             substeps: 1,
         })
-        .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule());
+        .add_plugins(crate::gameplay::physics::plugin(FixedUpdate));
     app.insert_resource(editor)
         .insert_resource(Navigation {
             page: Page::Workshop,
@@ -1507,49 +1507,58 @@ fn anusai_garage_wall_damage_speed_sweep() {
     check_wall_speeds(crate::test_assets::NEW_ROBOT);
 }
 
+fn launch_at_garage_wall(app: &mut App, speed_z: f32) {
+    use bevy_rapier3d::rapier::{math::Pose, parry::bounding_volume::Aabb};
+
+    let leading_edge = |aabb: Aabb| {
+        if speed_z < 0. {
+            -aabb.mins.z
+        } else {
+            aabb.maxs.z
+        }
+    };
+    let g = app.world().resource::<Garage>();
+    let bodies = g.bodies.clone();
+    let wall = g
+        .environment
+        .iter()
+        .filter_map(|e| app.world().get::<Collider>(*e))
+        .map(|c| leading_edge(c.raw.compute_local_aabb()))
+        .reduce(f32::max)
+        .unwrap();
+    let front = bodies
+        .iter()
+        .filter_map(|e| {
+            let c = app.world().get::<Collider>(*e)?;
+            let t = app.world().get::<Transform>(*e)?;
+            let pose = Pose::from_parts(t.translation, t.rotation);
+            Some(leading_edge(c.raw.compute_aabb(&pose)))
+        })
+        .reduce(f32::max)
+        .unwrap();
+    // Keep the run-up short so passive tyre drag doesn't dominate the hit.
+    let offset = speed_z.signum() * (wall - front - 0.08);
+    for &body in &bodies {
+        app.world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation
+            .z += offset;
+    }
+    app.update();
+    assert!(!hitting_garage_wall(app));
+    for body in bodies {
+        app.world_mut().get_mut::<Velocity>(body).unwrap().linear = Vec3::Z * speed_z;
+    }
+}
+
 fn check_wall_speeds(file: &str) {
     for speed in [2., 5., 10., 20., 30.] {
         let (mut app, robot) = native_garage(file);
         for _ in 0..240 {
             app.update();
         }
-        let g = app.world().resource::<Garage>();
-        let bodies = g.bodies.clone();
-        let wall_z = g
-            .environment
-            .iter()
-            .filter_map(|e| app.world().get::<Collider>(*e))
-            .map(|c| c.raw.compute_local_aabb().maxs.z)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let front = bodies
-            .iter()
-            .filter_map(|e| {
-                let c = app.world().get::<Collider>(*e)?;
-                let t = app.world().get::<Transform>(*e)?;
-                Some(
-                    c.raw
-                        .compute_aabb(&bevy_rapier3d::rapier::math::Pose::from_parts(
-                            t.translation,
-                            t.rotation,
-                        ))
-                        .maxs
-                        .z,
-                )
-            })
-            .fold(f32::NEG_INFINITY, f32::max);
-        // Measure damage at a known short run-up. Passive tyre drag now
-        // slows a released robot; a distant wall also measures stopping distance.
-        for body in &bodies {
-            app.world_mut()
-                .get_mut::<Transform>(*body)
-                .unwrap()
-                .translation
-                .z += wall_z - front - 0.08;
-        }
-        app.update();
-        for body in bodies {
-            app.world_mut().get_mut::<Velocity>(body).unwrap().linear = Vec3::Z * speed;
-        }
+        launch_at_garage_wall(&mut app, speed);
         let mut peak = 0_f32;
         for _ in 0..420 {
             app.update();
@@ -1689,6 +1698,262 @@ fn forward_heading_rotates_whole_garage_robot_and_preserves_wiring() {
     }
 }
 
+fn check_stick_turns(path: &str, ticks: usize, check: impl Fn(f32, f32)) -> f32 {
+    let mut peak_tilt = 0_f32;
+    for direction in [-1., 1.] {
+        let (mut app, robot) = native_garage(path);
+        for _ in 0..240 {
+            app.update();
+        }
+        let garage = app.world().resource::<Garage>();
+        let body = garage.bodies[0];
+        let rotation = |app: &App| app.world().get::<Transform>(body).unwrap().rotation;
+        let start = rotation(&app);
+        let tilt = (start * Vec3::Y).angle_between(Vec3::Y).to_degrees();
+        let mut stick = crate::touch::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+        let levels = stick.levels(0., direction);
+        apply_key_levels(&mut app, &robot, |code| {
+            levels
+                .iter()
+                .find(|(key, _)| *key == code)
+                .map_or(0., |&(_, level)| level)
+        });
+        let mut last = (start * Vec3::NEG_Z).xz();
+        let mut turn = 0.;
+        for _ in 0..ticks {
+            app.update();
+            let orientation = rotation(&app);
+            peak_tilt = peak_tilt.max((orientation * Vec3::Y).angle_between(Vec3::Y));
+            let nose = (orientation * Vec3::NEG_Z).xz();
+            // acos rounds small changes to zero before they can accumulate.
+            turn -= last.perp_dot(nose).atan2(last.dot(nose)).to_degrees();
+            last = nose;
+        }
+        println!("{path} turn {direction}: {turn:.2} degrees");
+        check(tilt, direction * turn);
+    }
+    peak_tilt.to_degrees()
+}
+
+#[test]
+#[ignore = "requires community Backstabber and its parts in RA2_GAME_DIR"]
+fn a_fast_pivot_does_not_throw_the_robot_onto_its_side() {
+    let peak = check_stick_turns("Robot Designs/Backstabber.bot", 240, |_, turn| {
+        assert!(turn > 360., "Backstabber turned {turn:.2} degrees");
+    });
+    assert!(peak < 80., "Backstabber tilted {peak:.2} degrees");
+}
+
+#[test]
+#[ignore = "requires community Magma and its parts in RA2_GAME_DIR"]
+fn a_tank_pivot_survives_brief_wheel_lift() {
+    let peak = check_stick_turns("Robot Designs/Magma.bot", 240, |_, turn| {
+        assert!(turn > 720., "Magma turned {turn:.2} degrees");
+    });
+    assert!(peak < 80., "Magma tilted {peak:.2} degrees");
+}
+
+#[test]
+#[ignore = "requires community Magma and its parts in RA2_GAME_DIR"]
+fn magma_stays_upright_through_a_left_turn_and_release() {
+    let (mut app, robot) = native_garage("Robot Designs/Magma.bot");
+    for _ in 0..360 {
+        app.update();
+    }
+    let body = app.world().resource::<Garage>().bodies[0];
+    let rotation = |app: &App| app.world().get::<Transform>(body).unwrap().rotation;
+    let mut last = (rotation(&app) * Vec3::NEG_Z).xz();
+    let mut yaw = 0.;
+    let mut peak = 0_f32;
+    press_native_keys(&mut app, &robot, &[203]);
+    for tick in 0..600 {
+        if tick == 240 {
+            press_native_keys(&mut app, &robot, &[]);
+        }
+        app.update();
+        let orientation = rotation(&app);
+        peak = peak.max((orientation * Vec3::Y).angle_between(Vec3::Y).to_degrees());
+        if tick < 240 {
+            let nose = (orientation * Vec3::NEG_Z).xz();
+            yaw -= last.perp_dot(nose).atan2(last.dot(nose)).to_degrees();
+            last = nose;
+        }
+    }
+    assert!(yaw > 720., "Magma turned {yaw:.2} degrees");
+    assert!(peak < 80., "Magma tilted {peak:.2} degrees");
+}
+
+#[test]
+#[ignore = "requires community 101 and its locking track motors in RA2_GAME_DIR"]
+fn locked_tracks_start_flat_and_drive_a_pivot_without_rolling_over() {
+    let peak = check_stick_turns("Robot Designs/101 - Rob.bot", 240, |tilt, turn| {
+        assert!(tilt < 5., "tracks started tilted {tilt:.2} degrees");
+        assert!(turn > 720., "tracks turned {turn:.2} degrees");
+    });
+    assert!(peak < 10., "tracks tilted {peak:.2} degrees");
+}
+
+#[test]
+#[ignore = "requires community Infernal Contraption and its parts in RA2_GAME_DIR"]
+fn offset_components_stay_balanced_during_a_fast_pivot() {
+    let peak = check_stick_turns("Robot Designs/Infernal Contraption.bot", 240, |_, turn| {
+        assert!(turn > 720., "turned {turn:.2} degrees");
+    });
+    assert!(peak < 15., "tilted {peak:.2} degrees");
+}
+
+#[test]
+#[ignore = "requires community Widow's Revenge and its parts in RA2_GAME_DIR"]
+fn a_robot_resting_on_its_unpowered_club_can_turn_both_ways() {
+    check_stick_turns("Robot Designs/Widow's Revenge.bot", 150, |tilt, turn| {
+        assert!(tilt > 5., "expected the tilted start");
+        assert!(
+            turn > 5.,
+            "stuck or turned the wrong way: {turn:.2} degrees"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires community Elvis and its parts in RA2_GAME_DIR"]
+fn elvis_turns_slowly_instead_of_sticking_or_spinning_on_its_hull() {
+    check_stick_turns("Robot Designs/Elvis.bot", 150, |_, turn| {
+        assert!((5.0..45.0).contains(&turn), "turned {turn:.2} degrees");
+    });
+}
+
+#[test]
+#[ignore = "requires community Enderbot and Rick and their parts in RA2_GAME_DIR"]
+fn wide_drive_wheels_do_not_brake_a_pivot_turn() {
+    check_stick_turns("Robot Designs/Enderbot.bot", 240, |_, turn| {
+        assert!(turn > 360., "Enderbot turned {turn:.2} degrees");
+    });
+    check_stick_turns("Robot Designs/Rick.bot", 240, |_, turn| {
+        assert!(turn > 90., "Rick turned {turn:.2} degrees");
+    });
+}
+
+#[test]
+#[ignore = "requires community Trickster, Sterilizer and The Predator in RA2_GAME_DIR"]
+fn low_chassis_turns_do_not_run_away_on_their_wheels() {
+    for name in ["Trickster", "Sterilizer"] {
+        check_stick_turns(&format!("Robot Designs/{name}.bot"), 150, |_, turn| {
+            assert!(
+                (1.0..40.0).contains(&turn),
+                "{name} turned {turn:.2} degrees"
+            );
+        });
+    }
+    check_stick_turns("Robot Designs/The Predator.bot", 150, |_, turn| {
+        assert!(
+            (5.0..80.0).contains(&turn),
+            "The Predator turned {turn:.2} degrees"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires community Leveller 2 and its parts in RA2_GAME_DIR"]
+fn a_smaller_wheel_proxy_keeps_the_hull_in_the_turn() {
+    check_stick_turns("Robot Designs/Leveller 2.bot", 240, |_, turn| {
+        assert!((5.0..65.0).contains(&turn), "turned {turn:.2} degrees");
+    });
+}
+
+#[test]
+#[ignore = "requires community Steg-O-Saw-Us and its parts in RA2_GAME_DIR"]
+fn a_grounded_burst_arm_does_not_prop_the_wheels_off_the_floor() {
+    check_stick_turns("Robot Designs/Steg-O-Saw-Us.bot", 150, |_, turn| {
+        assert!((5.0..50.0).contains(&turn), "turned {turn:.2} degrees");
+    });
+}
+
+#[test]
+#[ignore = "requires community Wheelosaurus and its parts in RA2_GAME_DIR"]
+fn wheelosaurus_drives_on_its_discs_without_somersaulting() {
+    let (mut app, robot) = native_garage("Robot Designs/Wheelosaur-azer-us.bot");
+    for _ in 0..240 {
+        app.update();
+    }
+    let garage = app.world().resource::<Garage>();
+    let body = garage.bodies[0];
+    let mut stick = crate::touch::DriveMap::new(&robot, garage.rig.as_ref().unwrap()).unwrap();
+    let pose = |app: &App| *app.world().get::<Transform>(body).unwrap();
+    let start = pose(&app);
+    let ahead = stick.nose(start.rotation).xz().normalize();
+    let mut steer = arena_input::Steer::default();
+    for tick in 0..360 {
+        let nose = stick.nose(pose(&app).rotation).xz();
+        let target = if tick < 240 { ahead } else { Vec2::ZERO };
+        let levels = stick.drive_levels(nose.to_array(), target.to_array(), &mut steer);
+        apply_key_levels(&mut app, &robot, |code| {
+            levels
+                .iter()
+                .find(|(k, _)| *k == code)
+                .map_or(0., |&(_, v)| v)
+        });
+        app.update();
+        let current = pose(&app);
+        assert!(
+            (current.rotation * Vec3::Y).y > 0.,
+            "flipped at tick {tick}"
+        );
+        if tick == 239 {
+            assert!((current.translation - start.translation).xz().dot(ahead) > 1.);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires community robots and their parts in RA2_GAME_DIR"]
+fn only_direct_wheel_mounts_register_for_traction() {
+    for (path, driven, stacked, passive) in [
+        (
+            "Robot Designs/Chaos 2.bot",
+            &[21, 24][..],
+            &[22, 25][..],
+            None,
+        ),
+        ("Robot Designs/Splinter.bot", &[46, 48], &[47, 49], None),
+        (
+            "Robot Designs/Infernal Contraption.bot",
+            &[66, 70],
+            &[78, 79],
+            None,
+        ),
+        ("Robot Designs/Invertabrat.bot", &[14, 16], &[], Some(18)),
+        ("AI/Team0/Bot2.bot", &[3, 4, 8, 9], &[], None), // Sentinel has two wheels on one steering unit.
+    ] {
+        let (mut app, _) = native_garage(path);
+        app.update();
+        let world = app.world();
+        let garage = world.resource::<Garage>();
+        let mut treads: Vec<_> = garage
+            .bodies
+            .iter()
+            .flat_map(|&e| &world.get::<tyres::Tyres>(e).unwrap().0)
+            .map(|t| t.component)
+            .collect();
+        treads.sort_unstable();
+        assert_eq!(treads, driven, "{path}");
+        let mut registered: Vec<_> = garage
+            .damage
+            .bodies
+            .iter()
+            .flat_map(|parts| parts.wheels.iter().map(|&(i, _)| i))
+            .collect();
+        registered.sort_unstable();
+        treads.extend(passive);
+        assert_eq!(registered, treads, "{path}");
+        for &wheel in stacked {
+            let body = garage.rig.as_ref().unwrap().component_bodies[wheel];
+            let parts = &garage.damage.bodies[body];
+            assert!(parts.solids.iter().any(|s| s.component == wheel));
+            assert!(parts.masses.iter().any(|&(i, m)| i == wheel && m > 0.));
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires native Scout and practice arena"]
 fn reversed_wheels_drive_the_robot_backwards_on_the_same_command() {
@@ -1812,6 +2077,105 @@ fn native_stationary_and_driving_turns() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires Bamm Bamm and the original garage assets"]
+fn bamm_bamm_rests_on_its_hull_and_wheels_not_its_arm() {
+    let (mut app, _) = native_garage("Robot Designs/Bamm Bamm.bot");
+    for _ in 0..300 {
+        app.update();
+    }
+    let mut load = [0.; 3];
+    for _ in 0..60 {
+        app.update();
+        let world = app.world();
+        let g = world.resource::<Garage>();
+        let context = world.entity(g.context);
+        let sim = context.get::<RapierContextSimulation>().unwrap();
+        let colliders = context.get::<RapierContextColliders>().unwrap();
+        let bodies = context.get::<RapierRigidBodySet>().unwrap();
+        for pair in sim.contact_pairs(colliders, bodies) {
+            for (entity, sign) in [(pair.collider1(), -1.), (pair.collider2(), 1.)] {
+                let Some(i) = g.bodies.iter().position(|&e| Some(e) == entity) else {
+                    continue;
+                };
+                let group = if i == 0 {
+                    0
+                } else if g.damage.bodies[i].wheels.is_empty() {
+                    2
+                } else {
+                    1
+                };
+                for m in pair.solver_manifolds() {
+                    let up = (sign * m.normal().y).max(0.);
+                    load[group] += up * m.points().map(|c| c.impulse()).sum::<f32>();
+                }
+            }
+        }
+    }
+    let [hull, wheels, arm] = load;
+    // In the original the hull supports more weight than either wheel and
+    // both wheels together support more than the two arm bodies.
+    assert!(
+        hull > wheels * 0.5 && wheels > arm,
+        "floor impulses: {load:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires community wheel models and their original designs"]
+fn registered_drive_points_match_the_original_wheel_spans() {
+    // Wheel records at 4dc052, before the ground contact pass. Spans do not
+    // depend on the chassis mass centre or which direction the robot faces.
+    for (name, span) in [
+        ("Iron-Awe 6", 1.345547),
+        ("Eric", 1.269799),
+        ("Infernal Contraption", 1.005589),
+    ] {
+        let (mut app, _) = native_garage(&format!("Robot Designs/{name}.bot"));
+        app.update();
+        let world = app.world();
+        let mounts = world
+            .resource::<Garage>()
+            .bodies
+            .iter()
+            .flat_map(|&body| &world.get::<tyres::Tyres>(body).unwrap().0)
+            .map(|t| t.mount.x)
+            .collect::<Vec<_>>();
+        assert_eq!(mounts.len(), 2, "{name}");
+        let actual = (mounts[0] - mounts[1]).abs();
+        assert!((actual - span).abs() < 0.001, "{name}: {actual} m");
+    }
+}
+
+#[test]
+#[ignore = "requires native Scout; grounded thrust comes from power, not free-spin RPM"]
+fn grounded_turn_does_not_depend_on_motor_rpm() {
+    let turn = |speed_scale: f32| {
+        let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+        for _ in 0..240 {
+            app.update();
+        }
+        let mut garage = app.world_mut().resource_mut::<Garage>();
+        let body = garage.bodies[0];
+        for joint in &mut garage.rig.as_mut().unwrap().joints {
+            if joint.kind == ActuatorKind::Spin {
+                joint.speed *= speed_scale;
+            }
+        }
+        press_native_keys(&mut app, &robot, &[30]);
+        for _ in 0..30 {
+            app.update();
+        }
+        app.world().get::<Velocity>(body).unwrap().angular.y
+    };
+    let normal = turn(1.);
+    let slow = turn(0.01);
+    assert!(
+        normal > 0. && (normal - slow).abs() < 0.01,
+        "{normal} vs {slow}"
+    );
 }
 
 #[test]
@@ -2411,6 +2775,41 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
 }
 
 #[test]
+#[ignore = "requires Iron-Awe 6 and its community parts in RA2_GAME_DIR"]
+fn community_iron_awe_flipper_mass_stays_near_the_chassis() {
+    let (mut app, robot) = native_garage("Robot Designs/Iron-Awe 6.bot");
+    for _ in 0..360 {
+        app.update();
+    }
+    let world = app.world();
+    let garage = world.resource::<Garage>();
+    let flipper = robot
+        .components
+        .iter()
+        .position(|c| {
+            c.definition
+                .eq_ignore_ascii_case(r"Components\shockmantainvisibleflipper.txt")
+        })
+        .unwrap();
+    let arm = garage.bodies[garage.rig.as_ref().unwrap().component_bodies[flipper]];
+    let chassis = garage.bodies[0];
+    let centre = |body| {
+        world
+            .get::<ReadWorldMassProperties>(body)
+            .unwrap()
+            .center_of_mass
+    };
+    let distance = centre(arm).distance(centre(chassis));
+    let mass = world.get::<ReadMassProperties>(arm).unwrap().mass;
+    // In the original, the 45 kg flipper and 2 kg motor output settle 0.513 m from the chassis centre.
+    assert!((mass - 47.).abs() < 0.001, "arm mass {mass} kg");
+    assert!((distance - 0.513).abs() < 0.1, "arm offset {distance} m");
+    let up = world.get::<Transform>(chassis).unwrap().rotation * Vec3::Y;
+    let tilt = up.angle_between(Vec3::Y).to_degrees();
+    assert!(tilt < 5., "chassis tilted {tilt} degrees at rest");
+}
+
+#[test]
 #[ignore = "requires a community robot and its parts; RA2_COMMUNITY_BOT selects it"]
 fn community_robot_drives_and_spins_in_garage() {
     let path = std::env::var("RA2_COMMUNITY_BOT")
@@ -2872,6 +3271,21 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
         settled.abs() < 0.15,
         "heavy servo arm sagged under gravity: {settled:.3} rad"
     );
+    press_native_keys(&mut app, &robot, &[45]);
+    for _ in 0..18 {
+        app.update();
+    }
+    let released = measure(&mut app);
+    assert!(released > 0. && released < 0.4, "release angle {released}");
+    press_native_keys(&mut app, &robot, &[]);
+    for _ in 0..120 {
+        app.update();
+        let held = measure(&mut app);
+        assert!(
+            (held - released).abs() < 0.01,
+            "servo moved from {released} to {held} after release"
+        );
+    }
     for _ in 0..120 {
         press_native_keys(&mut app, &robot, &[45]);
         app.update();
@@ -2892,29 +3306,62 @@ fn heavy_servo_arm_holds_against_gravity_and_actuates_to_both_limits() {
     );
 }
 
-#[test]
-#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
-fn community_robot_drives_and_actuates_weapons_in_garage() {
-    let path =
-        std::env::var("RA2_COMMUNITY_BOT").unwrap_or_else(|_| "Robot Designs/Razer.bot".into());
-    let (mut app, robot) = native_garage(&path);
-    for _ in 0..240 {
-        app.update();
+fn hitting_garage_wall(app: &App) -> bool {
+    let world = app.world();
+    let garage = world.resource::<Garage>();
+    let context = world.entity(garage.context);
+    let sim = context.get::<RapierContextSimulation>().unwrap();
+    let colliders = context.get::<RapierContextColliders>().unwrap();
+    let bodies = context.get::<RapierRigidBodySet>().unwrap();
+    let sideways = |normal: Vec3| normal.y.abs() < 0.5;
+    sim.contact_pairs(colliders, bodies).any(|pair| {
+        [pair.collider1(), pair.collider2()]
+            .into_iter()
+            .flatten()
+            .any(|e| garage.environment.contains(&e))
+            && pair
+                .solver_manifolds()
+                .any(|m| sideways(m.normal()) && m.points().any(|c| c.impulse() > 0.))
+    })
+}
+
+struct StraightDrive<'a> {
+    robot: &'a RobotDefinition,
+    stick: crate::touch::DriveMap,
+    steer: arena_input::Steer,
+    body: Entity,
+    start: Vec3,
+    rest_up: Vec3,
+    want: Vec2,
+}
+
+impl<'a> StraightDrive<'a> {
+    fn new(app: &App, robot: &'a RobotDefinition) -> Self {
+        let garage = app.world().resource::<Garage>();
+        let body = garage.bodies[0];
+        let start = app.world().get::<Transform>(body).unwrap();
+        let stick = crate::touch::DriveMap::new(robot, garage.rig.as_ref().unwrap())
+            .expect("no drive stick");
+        Self {
+            robot,
+            want: stick.nose(start.rotation).xz().normalize(),
+            stick,
+            steer: default(),
+            body,
+            start: start.translation,
+            rest_up: start.rotation.inverse() * Vec3::Y,
+        }
     }
-    let body = app.world().resource::<Garage>().bodies[0];
-    let start = *app.world().get::<Transform>(body).unwrap();
-    let rest_up = start.rotation.inverse() * Vec3::Y;
-    let rig = app.world().resource::<Garage>().rig.clone().unwrap();
-    let mut stick = crate::touch::DriveMap::new(&robot, &rig).expect("no drive stick");
-    let mut steer = arena_input::Steer::default();
-    let want = stick.nose(start.rotation).xz().normalize();
-    let mut tilt = 0_f32;
-    for _ in 0..240 {
-        let nose = stick
-            .nose(app.world().get::<Transform>(body).unwrap().rotation)
+
+    fn step(&mut self, app: &mut App) -> f32 {
+        let nose = self
+            .stick
+            .nose(app.world().get::<Transform>(self.body).unwrap().rotation)
             .xz();
-        let levels = stick.drive_levels(nose.to_array(), want.to_array(), &mut steer);
-        apply_key_levels(&mut app, &robot, |code| {
+        let levels =
+            self.stick
+                .drive_levels(nose.to_array(), self.want.to_array(), &mut self.steer);
+        apply_key_levels(app, self.robot, |code| {
             levels
                 .iter()
                 .filter(|(k, _)| *k == code)
@@ -2922,19 +3369,460 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
                 .fold(0., f32::max)
         });
         app.update();
-        let t = app.world().get::<Transform>(body).unwrap();
-        tilt = tilt.max(
-            (t.rotation.inverse() * Vec3::Y)
-                .angle_between(rest_up)
-                .to_degrees(),
-        );
+        self.tilt(app)
     }
-    let driven = (app.world().get::<Transform>(body).unwrap().translation - start.translation)
-        .xz()
-        .dot(want);
+
+    fn tilt(&self, app: &App) -> f32 {
+        let t = app.world().get::<Transform>(self.body).unwrap();
+        (t.rotation.inverse() * Vec3::Y)
+            .angle_between(self.rest_up)
+            .to_degrees()
+    }
+
+    fn forward(&self, app: &App) -> f32 {
+        let t = app.world().get::<Transform>(self.body).unwrap();
+        (t.translation - self.start).xz().dot(self.want)
+    }
+}
+
+#[test]
+#[ignore = "requires stock Razor, Mud Runner, Backyard Ripper, Devil and Forkie"]
+fn stock_drivers_recover_after_a_full_speed_garage_impact() {
+    check_wall_recovery(&[
+        ("AI/Team10/Bot1.bot", 15.),
+        ("AI/Team2/Bot1.bot", 18.),
+        ("AI/Team14/Bot2.bot", 10.),
+        ("AI/Team4/Bot1.bot", 19.),
+        ("Teams/Team0/Bot3.bot", 16.),
+    ]);
+}
+
+#[test]
+#[ignore = "requires the community S3 and Tanto designs"]
+fn a_tool_or_hull_strike_does_not_flip_the_drive_axle_over_the_wall() {
+    check_wall_recovery(&[
+        ("Robot Designs/S3.bot", 23.),
+        ("Robot Designs/Tanto.bot", 22.),
+    ]);
+}
+
+#[test]
+#[ignore = "requires the community Block of Wood and The Termite designs"]
+fn a_recessed_contact_does_not_launch_a_robot_stopped_by_its_front_edge() {
+    check_wall_recovery(&[
+        ("Robot Designs/Block of Wood.bot", 15.),
+        ("Robot Designs/The Termite.bot", 19.),
+    ]);
+}
+
+#[test]
+#[ignore = "requires the community Spawn Again, Jagged Knife and Flow designs"]
+fn garage_lighting_does_not_flip_robots_at_the_wall() {
+    // These robots can still be rocking after a second of coasting. Check
+    // the whole impact, not just which side they finish on.
+    for (path, speed) in [
+        ("Robot Designs/Spawn Again.bot", 16.5),
+        ("Robot Designs/Jagged Knife.bot", 24.8),
+        ("Robot Designs/Flow.bot", 16.7),
+    ] {
+        check_wall_impact(path, speed, 240);
+    }
+}
+
+fn drive_then_coast<'a>(app: &mut App, robot: &'a RobotDefinition) -> StraightDrive<'a> {
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(app, robot);
+    for _ in 0..240 {
+        drive.step(app);
+    }
+    assert!(!hitting_garage_wall(app));
+    press_native_keys(app, robot, &[]);
+    drive
+}
+
+#[test]
+#[ignore = "requires the community Black Hole and Nuts designs"]
+fn a_coasting_disc_takes_wall_damage_but_nuts_at_the_same_speed_does_not() {
+    for (name, disc) in [("Nuts", false), ("Black Hole", true)] {
+        let (mut app, robot) = native_garage(&format!("Robot Designs/{name}.bot"));
+        let drive = drive_then_coast(&mut app, &robot);
+        let mut hit = None;
+        for _ in 0..120 {
+            let approach = drive.approach(&app);
+            app.update();
+            if hit.is_none() && hitting_garage_wall(&app) {
+                hit = Some(approach);
+            }
+        }
+        let speed = hit.unwrap_or_else(|| panic!("{name} missed the wall"));
+        let health = &app.world().resource::<Garage>().damage.health;
+        println!(
+            "{name}: hit at {speed:.2} m/s, took {:.2} HP",
+            health.received
+        );
+        assert!((6.5..7.5).contains(&speed), "{name} hit at {speed} m/s");
+        if disc {
+            assert!(
+                health.parts[5].current < health.parts[5].maximum,
+                "disc took no damage"
+            );
+            assert_eq!(health.parts[0].current, health.parts[0].maximum);
+        } else {
+            assert_eq!(health.received, 0.);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the community Zanzara design"]
+fn zanzara_spinner_glances_then_hits_the_wall_once() {
+    let (mut app, _) = native_garage("Robot Designs/Zanzara.bot");
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    launch_at_garage_wall(&mut app, -8.6202);
+    for _ in 0..60 {
+        app.update();
+    }
+    check_spinner_follow_through(&app, 7, 7);
+}
+
+#[test]
+#[ignore = "requires the community Carbide design"]
+fn carbide_spinner_glances_then_hits_with_a_different_part() {
+    let (mut app, robot) = native_garage("Robot Designs/Carbide.bot");
+    drive_then_coast(&mut app, &robot);
+    for _ in 0..120 {
+        app.update();
+    }
+    check_spinner_follow_through(&app, 15, 8);
+}
+
+fn check_spinner_follow_through(app: &App, first: u16, second: u16) {
+    let damage = &app.world().resource::<Garage>().damage;
+    let [glance, hit] = damage.strikes.as_slice() else {
+        panic!(
+            "expected a glancing spark then a hit, got {:?}, HP lost {}",
+            damage.strikes, damage.health.received
+        );
+    };
+    println!(
+        "Glance on part {} at {:.3} HP, lost {:.3} HP on part {}",
+        glance.component, glance.hp, damage.health.received, hit.component
+    );
+    assert_eq!((glance.component, hit.component), (first, second));
+    assert!(glance.hp < 10. && glance.sparks && glance.mark.is_none());
+    assert!(hit.hp >= 10. && !hit.sparks);
+    assert_eq!(damage.impacts.len(), 1);
+    assert_eq!(damage.impacts[0].1, usize::from(second));
+    assert_eq!(damage.health.received, hit.hp);
+}
+
+#[test]
+#[ignore = "requires the community Spawn Again design"]
+fn spawn_again_stays_upright_after_a_longer_wait() {
+    check_wall_impact("Robot Designs/Spawn Again.bot", 16.5, 360);
+}
+
+#[test]
+#[ignore = "requires the community Jagged Knife design"]
+fn jagged_knife_stays_upright_on_the_other_drive_pass() {
+    check_wall_impact("Robot Designs/Jagged Knife.bot", 24.8, 239);
+}
+
+#[test]
+#[ignore = "requires the community Flow design"]
+fn flow_stays_upright_when_the_driver_releases_up_before_impact() {
+    let hit = check_key_release("Robot Designs/Flow.bot", KeyCode::ArrowUp, 240, 195, 16.7);
+    assert!(hit > 195, "Flow hit the wall before release");
+}
+
+#[test]
+#[ignore = "requires the community Jagged Knife design"]
+fn jagged_knife_recovers_when_down_is_released_just_after_contact() {
+    let hit = check_key_release(
+        "Robot Designs/Jagged Knife.bot",
+        KeyCode::ArrowDown,
+        180,
+        144,
+        24.8,
+    );
+    assert!(hit <= 144, "Jagged Knife missed the powered strike");
+}
+
+#[test]
+#[ignore = "requires the community Probophobia design"]
+fn probophobia_recovers_with_or_without_releasing_down_after_impact() {
+    let strike = |hold| {
+        check_key_release(
+            "Robot Designs/Probophobia.bot",
+            KeyCode::ArrowDown,
+            240,
+            hold,
+            17.,
+        )
+    };
+    let hit = strike(184);
+    assert!(hit <= 184, "released before the wall strike");
+    assert_eq!(strike(240), hit);
+}
+
+#[test]
+#[ignore = "requires community SnowJob and its parts in RA2_GAME_DIR"]
+fn snowjob_stops_on_its_blade_instead_of_rolling_onto_its_roof() {
+    let (mut app, robot) = native_garage("AI/Team7/Bot2.bot");
+    app.update();
+    for _ in 0..240 {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(&app, &robot);
+    let start = app.world().get::<Transform>(drive.body).unwrap().rotation;
+    let nose = start.inverse() * Vec3::new(drive.want.x, 0., drive.want.y);
+    let mut impact = None;
+    for _ in 0..240 {
+        let approach = drive.approach(&app);
+        drive.step(&mut app);
+        if impact.is_none() && hitting_garage_wall(&app) {
+            impact = Some(approach);
+        }
+    }
+    press_native_keys(&mut app, &robot, &[]);
+    for _ in 0..120 {
+        app.update();
+    }
+    let speed = impact.expect("SnowJob missed the door");
+    let tilt = drive.tilt(&app);
+    println!("SnowJob hit at {speed:.2} m/s and settled at {tilt:.1}°");
+    assert!(speed >= 31.);
+    assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+    let pose = app.world().get::<Transform>(drive.body).unwrap();
+    let blade = pose.rotation * nose;
+    assert!(
+        -blade.y > blade.xz().length(),
+        "SnowJob ended at {tilt:.1}°"
+    );
+}
+
+#[test]
+#[ignore = "requires stock SnowJob and its parts in RA2_GAME_DIR"]
+fn stock_snowjob_avoids_a_roof_landing_after_an_oblique_wall_hit() {
+    for hold in [110, 240] {
+        let (mut app, robot) = native_garage("AI/Team7/Bot2.bot");
+        app.update();
+        for _ in 0..240 {
+            app.update();
+        }
+        let mut drive = StraightDrive::new(&app, &robot);
+        drive.want = Vec2::from_angle(-2_f32.to_radians()).rotate(drive.want);
+        let mut impact = None;
+        for tick in 1..=600 {
+            let approach = drive.approach(&app);
+            if tick <= hold {
+                drive.step(&mut app);
+            } else {
+                press_native_keys(&mut app, &robot, &[]);
+                app.update();
+            }
+            if impact.is_none() && hitting_garage_wall(&app) {
+                impact = Some((tick, approach));
+            }
+        }
+        let (hit, speed) = impact.expect("SnowJob missed the door");
+        assert_eq!(hit > hold, hold == 110);
+        assert!(speed >= 30., "SnowJob slowed to {speed:.2} m/s");
+        assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+        let tilt = drive.tilt(&app);
+        println!(
+            "SnowJob held {hold} ticks, hit at tick {hit} at {speed:.2} m/s, ended at {tilt:.1}°"
+        );
+        assert!(tilt < 135., "SnowJob ended on its roof at {tilt:.1}°");
+    }
+}
+
+#[test]
+#[ignore = "requires stock Lil' Dog"]
+fn lil_dog_stays_upright_at_the_garage_wall() {
+    check_wall_impact("AI/Team11/Bot0.bot", 26., 240);
+}
+
+#[test]
+#[ignore = "requires the community PlasmaBox 2 design"]
+fn plasma_box_stays_upright_at_the_garage_wall() {
+    check_wall_impact("Robot Designs/PlasmaBox 2.bot", 20., 240);
+}
+
+#[test]
+#[ignore = "requires the community PlasmaBox 2 design"]
+fn plasma_box_recovers_after_a_short_wait() {
+    check_wall_impact("Robot Designs/PlasmaBox 2.bot", 19., 120);
+}
+
+fn check_key_release(path: &str, key: KeyCode, wait: usize, hold: usize, speed: f32) -> usize {
+    let (mut app, robot) = native_garage(path);
+    enable_player_input(&mut app);
+    app.update();
+    for _ in 0..wait {
+        app.update();
+    }
+    let drive = StraightDrive::new(&app, &robot);
+    fn keys(app: &mut App) -> Mut<'_, ButtonInput<KeyCode>> {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>()
+    }
+    keys(&mut app).press(key);
+    let mut peak = 0_f32;
+    let mut impact = None;
+    for tick in 0..hold + 240 {
+        if tick == hold {
+            keys(&mut app).release(key);
+        }
+        let approach = drive.approach(&app);
+        app.update();
+        keys(&mut app).clear();
+        if impact.is_none() && hitting_garage_wall(&app) {
+            impact = Some((tick + 1, approach));
+        }
+        peak = peak.max(drive.tilt(&app));
+    }
+    let (tick, approach) = impact.unwrap_or_else(|| panic!("{path} missed the wall"));
+    drive.check_impact(&app, Some(approach), speed, peak);
+    tick
+}
+
+fn check_wall_recovery(cases: &[(&str, f32)]) {
+    for &(path, speed) in cases {
+        let end = check_wall_impact(path, speed, 240);
+        assert!(end < 5., "{path} did not recover: {end:.1}°");
+    }
+}
+
+fn check_wall_impact(path: &str, speed: f32, wait: usize) -> f32 {
+    let (mut app, robot) = native_garage(path);
+    app.update();
+    for _ in 0..wait {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(&app, &robot);
+    let mut impact = None;
+    let mut peak = 0_f32;
+    for tick in 0..360 {
+        let approach = drive.approach(&app);
+        if tick < 240 {
+            drive.step(&mut app);
+        } else {
+            press_native_keys(&mut app, &robot, &[]);
+            app.update();
+        }
+        if impact.is_none() && hitting_garage_wall(&app) {
+            impact = Some(approach);
+        }
+        peak = peak.max(drive.tilt(&app));
+    }
+    drive.check_impact(&app, impact, speed, peak)
+}
+
+impl StraightDrive<'_> {
+    fn approach(&self, app: &App) -> f32 {
+        let velocity = app.world().get::<Velocity>(self.body).unwrap();
+        velocity.linear.xz().dot(self.want)
+    }
+
+    fn check_impact(&self, app: &App, impact: Option<f32>, speed: f32, peak: f32) -> f32 {
+        let end = self.tilt(app);
+        let name = &self.robot.name;
+        let hit = impact.unwrap_or_else(|| panic!("{name} missed the wall"));
+        println!("{name}: hit at {hit:.2} m/s, peaked at {peak:.1}°, ended at {end:.1}°");
+        assert!(hit >= speed, "{name} slowed to {hit:.2} m/s before contact");
+        assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+        assert!(peak < 80., "{name} tipped {peak:.1}°");
+        end
+    }
+}
+
+fn community_crusher() -> String {
+    std::env::var("RA2_COMMUNITY_BOT").unwrap_or_else(|_| "Robot Designs/Razer.bot".into())
+}
+
+#[test]
+#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
+fn community_robot_stays_upright_when_it_drives_into_the_garage_wall() {
+    let (mut app, robot) = native_garage(&community_crusher());
+    for _ in 0..240 {
+        app.update();
+    }
+    let mut drive = StraightDrive::new(&app, &robot);
+    let mut level = 0_f32;
+    let mut steps = 0;
+    let mut tilt = loop {
+        let tilt = drive.step(&mut app);
+        steps += 1;
+        if hitting_garage_wall(&app) {
+            break tilt;
+        }
+        level = level.max(tilt);
+        assert!(level < 5., "robot tipped while driving: {level:.1} deg");
+        assert!(steps < 480, "robot did not reach the wall");
+    };
+    let reached = drive.forward(&app);
+    for _ in 0..120 {
+        tilt = tilt.max(drive.step(&mut app));
+    }
+    press_native_keys(&mut app, &robot, &[]);
+    for _ in 0..240 {
+        app.update();
+        tilt = tilt.max(drive.tilt(&app));
+    }
+    let end = drive.tilt(&app);
+    println!(
+        "WALL {} step {steps} at {reached:.2} m: {level:.2} deg before, {tilt:.2} after, {end:.2} at rest, {:.1} HP",
+        robot.name,
+        app.world().resource::<Garage>().damage.health.received
+    );
+    assert!(app.world().resource::<Garage>().damage.health.received > 0.);
+    assert!(tilt < 90., "robot overturned on impact: {tilt:.1} deg");
+    assert!(end < 5., "robot did not settle level: {end:.1} deg");
+}
+
+fn double_garage_length(app: &mut App) {
+    let shell = *app
+        .world()
+        .resource::<Garage>()
+        .environment
+        .iter()
+        .find(|e| app.world().get::<Collider>(**e).is_some())
+        .unwrap();
+    app.world_mut().get_mut::<Transform>(shell).unwrap().scale.z *= 2.;
+}
+
+#[test]
+#[ignore = "requires an imported community crusher/wing robot (e.g. Razer)"]
+fn community_robot_drives_and_actuates_weapons_in_garage() {
+    let (mut app, robot) = native_garage(&community_crusher());
+    app.update();
+    double_garage_length(&mut app);
+    for _ in 1..240 {
+        app.update();
+    }
+    let rig = app.world().resource::<Garage>().rig.clone().unwrap();
+    let mut drive = StraightDrive::new(&app, &robot);
+    let mut tilt = 0_f32;
+    for _ in 0..240 {
+        tilt = tilt.max(drive.step(&mut app));
+        assert!(!hitting_garage_wall(&app), "not enough room to drive");
+    }
+    let driven = drive.forward(&app);
+    println!("DRIVE {} {driven:.2} m, {tilt:.2} deg", robot.name);
+    assert_eq!(
+        app.world().resource::<Garage>().damage.health.received,
+        0.,
+        "robot hit something while driving"
+    );
     assert!(driven > 1.5, "robot did not drive forward: {driven:.3} m");
     assert!(tilt < 5., "robot tipped while driving: {tilt:.1} deg");
-    let (speed, turn) = key_handling(&robot, stick.codes());
+    let (speed, turn) = key_handling(&robot, drive.stick.codes(), 1.);
     assert!(speed > 4., "robot is slow under held keys: {speed:.2} m/s");
     assert!(
         turn > 60.,
@@ -3041,7 +3929,11 @@ fn community_robot_drives_and_actuates_weapons_in_garage() {
 
 /// The top speed and the largest turn, in degrees, that holding one key for 1.5 s
 /// gives. No steering assistance, so a robot that can't be steered by hand shows.
-fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) -> (f32, f32) {
+fn key_handling(
+    robot: &RobotDefinition,
+    keys: impl IntoIterator<Item = i32>,
+    level: f32,
+) -> (f32, f32) {
     let (mut speed, mut turn) = (0_f32, 0_f32);
     for key in keys {
         let mut app = garage_with(robot.clone());
@@ -3049,7 +3941,7 @@ fn key_handling(robot: &RobotDefinition, keys: impl IntoIterator<Item = i32>) ->
             app.update();
         }
         let body = app.world().resource::<Garage>().bodies[0];
-        press_native_keys(&mut app, robot, &[key]);
+        apply_key_levels(&mut app, robot, |code| if code == key { level } else { 0. });
         let nose =
             |app: &App| (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
         let (mut last, mut yaw) = (nose(&app), 0_f32);
@@ -3111,7 +4003,7 @@ fn a_robot_that_stands_on_its_hull_still_turns() {
         app.update();
         turn += app.world().get::<Velocity>(body).unwrap().angular.y / 120.;
     }
-    assert!(friction(&app).coefficient < own.coefficient);
+    assert_eq!(friction(&app), own, "turning keeps the hull's grip too");
     assert!(
         turn.to_degrees() > 60.,
         "turned {:.0} deg",
@@ -3155,6 +4047,26 @@ fn the_stick_leads_with_the_front_that_the_workshop_arrow_shows() {
     );
     assert_eq!(map.levels(1., 0.), [(17, 1.)], "W is its own Forward key");
 
+    let mut steer = arena_input::Steer::default();
+    for pitch in [0_f32, 89., 91., 120.] {
+        let rotation = Quat::from_rotation_x(pitch.to_radians()) * pose.rotation;
+        let nose = map.nose(rotation).xz();
+        assert_eq!(
+            map.drive_levels(nose.to_array(), [0., -1.], &mut steer),
+            [(17, 1.)],
+            "pitching to {pitch}° did not turn the axle around"
+        );
+    }
+    let rolled = map.nose(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * pose.rotation);
+    assert_eq!(
+        map.drive_levels(rolled.xz().to_array(), [0., -1.], &mut steer),
+        [(17, 1.)]
+    );
+    let back = map.nose(Quat::from_rotation_y(std::f32::consts::PI) * pose.rotation);
+    assert_eq!(
+        map.drive_levels(back.xz().to_array(), [0., -1.], &mut steer),
+        map.levels(-1., 0.)
+    );
     assert_eq!(garage.instance.front, robot.front(), "the camera agrees");
 
     // An arrow across the wheels names a side that this robot cannot drive towards.
@@ -3179,13 +4091,14 @@ fn unwired_drive_motors_roll_freely() {
     let mut idling = wired.clone();
     // Its A and D keys use motors 3 and 4 only.
     idling.bindings.retain(|b| ![1, 2].contains(&b.component));
-    let (full, _) = key_handling(&wired, [17]);
-    let (half, _) = key_handling(&idling, [17]);
-    let (_, turn) = key_handling(&idling, [30]);
-    println!("IDLERS speed {half:.2} of {full:.2} m/s, turn {turn:.0} deg");
+    // Compare equal total thrust: four motors at half power versus two at full.
+    let (four, _) = key_handling(&wired, [17], 0.5);
+    let (two, _) = key_handling(&idling, [17], 1.);
+    let (_, turn) = key_handling(&idling, [30], 1.);
+    println!("IDLERS speed {two:.2} of {four:.2} m/s, turn {turn:.0} deg");
     assert!(
-        half > 0.8 * full,
-        "idle wheels brake: {half:.2} of {full:.2} m/s"
+        two > 0.8 * four,
+        "idle wheels brake: {two:.2} of {four:.2} m/s"
     );
     assert!(turn > 100., "idle wheels stall the turn: {turn:.0} deg");
 }

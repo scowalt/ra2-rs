@@ -1425,7 +1425,7 @@ mod tests {
                         dt: crate::STEP as f32,
                         substeps: 1,
                     })
-                    .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
+                    .add_plugins(crate::gameplay::physics::plugin(FixedUpdate))
                     .init_resource::<Assets<Mesh>>()
                     .init_resource::<Assets<StandardMaterial>>()
                     .init_resource::<Assets<Image>>()
@@ -1468,14 +1468,19 @@ mod tests {
                 assert_eq!(loaded.starts.len(), 4);
                 let world = app.world_mut();
                 if descriptor.key == "king" {
-                    let mut parts = world.query_filtered::<
-                        (&Name, &MeshMaterial3d<StandardMaterial>),
-                        With<arena_runtime::baked_light::BakedLight>,
-                    >();
+                    let mut parts = world.query::<(
+                        &Name,
+                        &MeshMaterial3d<StandardMaterial>,
+                        Option<&render::Lighting>,
+                    )>();
                     let materials = world.resource::<Assets<StandardMaterial>>();
                     let mut cones = 0;
-                    for (name, handle) in parts.iter(world) {
+                    for (name, handle, lighting) in parts.iter(world) {
                         if name.starts_with("light cone") {
+                            assert!(
+                                matches!(lighting, Some(render::Lighting::Baked(_))),
+                                "{name}"
+                            );
                             let beam = materials.get(handle).unwrap();
                             assert_eq!(beam.alpha_mode, AlphaMode::Add, "{name}");
                             cones += 1;
@@ -1510,10 +1515,10 @@ mod tests {
                         &Mesh3d,
                         &MeshMaterial3d<StandardMaterial>,
                         Has<bevy::light::NotShadowCaster>,
-                        Option<&arena_runtime::baked_light::BakedLight>,
+                        Option<&render::Lighting>,
                     )>();
                     let mut count = 0;
-                    for (name, mesh, handle, clear, light) in panes.iter(world) {
+                    for (name, mesh, handle, clear, lighting) in panes.iter(world) {
                         let material = world
                             .resource::<Assets<StandardMaterial>>()
                             .get(&handle.0)
@@ -1525,7 +1530,9 @@ mod tests {
                         count += 1;
                         assert_eq!(material.alpha_mode, AlphaMode::Blend, "{name}");
                         assert!(clear, "{name} casts a solid shadow");
-                        let map = light.and_then(|light| light.light_map.as_ref());
+                        let map = lighting
+                            .and_then(render::Lighting::baked)
+                            .and_then(|light| light.light_map.as_ref());
                         if descriptor.key == "box" {
                             let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
                             assert!(map.is_some() && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1));

@@ -258,6 +258,18 @@ fn socket_rotation_matches_original_executable_measurement() {
             .transform_point3(own_anchor)
             .abs_diff_eq(Vec3::new(1.0, 2.0, -3.0), 0.000002)
     );
+
+    // Infernal Contraption: the saved shift follows chassis axes, even
+    // when the socket is rotated. Only height follows the socket normal.
+    robot.components[2].mounting.position = Vec3::X * 0.17;
+    robot.components[2].mounting.offset = 0.05;
+    let shifted = assembly::assemble(&robot, &models).unwrap();
+    assert!(
+        shifted.parts[2]
+            .transform
+            .transform_point3(own_anchor)
+            .abs_diff_eq(Vec3::new(1.17, 2.0, -3.05), 0.000002)
+    );
 }
 
 #[test]

@@ -10,6 +10,7 @@ pub(crate) mod drive;
 mod internal_tests;
 pub(crate) mod mass;
 pub(crate) mod numbers;
+pub(crate) mod physics;
 #[cfg(test)]
 mod ram_tests;
 pub(crate) mod smart_zones;
@@ -37,6 +38,9 @@ pub(crate) struct RobotInstance {
     /// From occupied SmartZones; rebuilt every fixed step.
     pub automatic: Vec<Command>,
     pub states: Vec<ActuatorState>,
+    /// Signed motor push in newtons before grip and wheel polarity, in `rig.joints` order.
+    pub wheel_thrust: Vec<f32>,
+    pub drive: tyres::Drive,
     /// In the order of `rig.devices`.
     pub devices: Vec<devices::Device>,
     pub zones: Vec<smart_zones::Zone>,
@@ -70,6 +74,8 @@ impl RobotInstance {
             commands: vec![],
             automatic: vec![],
             states: vec![],
+            wheel_thrust: vec![],
+            drive: default(),
             devices: vec![],
             zones: vec![],
             active: false,
@@ -104,6 +110,8 @@ impl RobotInstance {
         self.devices.clear();
         self.zones.clear();
         self.automatic.clear();
+        self.wheel_thrust.clear();
+        self.drive = default();
     }
     /// Every spawned robot has bodies until it is taken out.
     pub fn in_arena(&self) -> bool {
@@ -117,6 +125,8 @@ impl RobotInstance {
         }
         self.damage.bodies.clear();
         self.damage.shell = None;
+        self.wheel_thrust.clear();
+        self.drive = default();
         self.devices.clear();
         self.zones.clear();
         self.active = false;
@@ -162,7 +172,7 @@ impl Plugin for GameplayPlugin {
                 dt: crate::STEP as f32,
                 substeps: 1,
             })
-            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
+            .add_plugins(physics::plugin(FixedUpdate))
             .add_systems(
                 FixedUpdate,
                 (

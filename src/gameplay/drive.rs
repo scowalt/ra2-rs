@@ -30,15 +30,18 @@ pub(crate) fn motors_for(
         bodies,
         rig,
         states,
+        wheel_thrust,
         devices,
         commands,
         damage,
         document,
         ..
     } = garage;
+    wheel_thrust.clear();
     let Some(rig) = rig else {
         return;
     };
+    wheel_thrust.resize(rig.joints.len(), 0.);
     let dt = crate::STEP as f32;
     // Rapier clamps each body to π/4 of rotation per step. A motor aimed above
     // that never settles and pushes its full torque into the chassis.
@@ -219,14 +222,29 @@ pub(crate) fn motors_for(
         } else {
             (if spec.electricity > 0.0 { e } else { 1.0 }) * (if spec.air > 0.0 { a } else { 1.0 })
         };
+        let effectiveness = health.map_or(0., |p| p.effectiveness());
+        if wheel_radii[*i].is_some() {
+            let drive = requested.get(spec.component).map_or(0., |c| c.drive);
+            wheel_thrust[*i] = motor_push(spec.force, drive, supply, effectiveness);
+        }
         let data = joint.data.as_mut();
-        if spec.kind == ActuatorKind::Servo && spec.limits.is_none() {
-            if activity > 0. || supply <= 0. {
+        if spec.kind == ActuatorKind::Servo {
+            if activity == 0. && supply > 0. {
+                // 480e20 locks at the measured angle once, not the target the arm
+                // was still chasing. Resume from there on the next command.
+                if data.limits(axis).is_none_or(|l| l.min != l.max)
+                    && let Some(angle) = measured[*i]
+                {
+                    data.set_limits(axis, [angle, angle]);
+                    states[*i].position = angle;
+                }
+                data.set_motor_max_force(axis, 0.);
+                continue;
+            }
+            if let Some(limits) = spec.limits {
+                data.set_limits(axis, limits);
+            } else {
                 data.raw.limit_axes.remove(axis.into());
-            } else if data.limits(axis).is_none()
-                && let Some(angle) = measured[*i]
-            {
-                data.set_limits(axis, [angle, angle]);
             }
         }
         if spec.kind == ActuatorKind::Spin {
@@ -250,16 +268,20 @@ pub(crate) fn motors_for(
                 } else {
                     1.
                 };
-            // Native velocity motor with a torque cap, fast stroke and slower return.
             data.set_motor_velocity(
                 axis,
                 (error * if striking { 60. } else { 20. }).clamp(-speed, speed),
                 tuning.motor_damping * if striking { 1.5 } else { 1. },
             );
             if let Some(limits) = spec.limits {
+                // A blade below the tires must be able to give against the
+                // capped return motor instead of lifting both wheels clear.
+                let lock = states[*i].burst_time <= 0.
+                    && !damage.bodies[spec.child].ground_arm
+                    && error.abs() < 0.05;
                 data.set_limits(
                     axis,
-                    if states[*i].burst_time <= 0. && error.abs() < 0.05 {
+                    if lock {
                         [spec.start, spec.start]
                     } else {
                         limits
@@ -301,13 +323,82 @@ pub(crate) fn motors_for(
             if spec.kind == ActuatorKind::Passive {
                 0.
             } else {
-                torque
-                    * supply
-                    * health.map_or(0., |p| p.effectiveness())
-                    * if position.is_some() { 1. } else { activity }
+                torque * supply * effectiveness * if position.is_some() { 1. } else { activity }
             },
         );
     }
+}
+
+// The motor keeps whole percentages (4f57b0, 4f5800). It truncates the force
+// before the wheel doubles it (4f5780, 485580).
+fn motor_push(force: f32, drive: f32, supply: f32, effectiveness: f32) -> f32 {
+    let percent = ((drive * 100.).round() * supply).trunc();
+    let percent = (percent * effectiveness).trunc();
+    2. * (force * percent * 0.7).trunc()
+}
+
+/// The original stops each body before solving hinges (52ac1d, 523c51).
+/// A tool can hit before its anchors separate. CCD can also shorten just
+/// one body's travel, leaving a gap without changing either velocity.
+pub(super) fn recover_joint(
+    joint: &mut GenericJoint,
+    parent: &Transform,
+    child: &Transform,
+    velocity: Vec3,
+    solver: &bevy_rapier3d::rapier::dynamics::IntegrationParameters,
+    impact: JointImpact,
+    recovering: bool,
+) -> bool {
+    let basis = parent.rotation * joint.local_basis1();
+    let mut offset = basis.inverse()
+        * (parent.transform_point(joint.local_anchor1())
+            - child.transform_point(joint.local_anchor2()));
+    // A piston stroke or suspension travel is not a hinge error.
+    for (distance, axis) in offset.as_mut().iter_mut().zip([
+        JointAxesMask::LIN_X,
+        JointAxesMask::LIN_Y,
+        JointAxesMask::LIN_Z,
+    ]) {
+        if !joint.locked_axes().contains(axis) {
+            *distance = 0.;
+        }
+    }
+    let gap = basis * offset;
+    let slop = solver.allowed_linear_error();
+    let travel = velocity * crate::STEP as f32;
+    let direction = travel.normalize_or_zero();
+    let lag = gap.dot(direction);
+    let compressed = (impact.child && lag > slop) || (impact.parent && lag < -slop);
+    let limit = travel.length() + slop;
+    // A ramp impulse can turn the hull away from the gap before we see it.
+    // Bound the whole gap by one step when its direction no longer matches.
+    let clamped = compressed
+        && if impact.ramp_impulse {
+            gap.length() < limit
+        } else {
+            lag.abs() < limit && (gap - direction * lag).length() < slop
+        };
+    let recovering =
+        impact.tool_strike || clamped || (recovering && gap.length_squared() > slop * slop);
+    let mut softness = spawn::JOINT_SOFTNESS;
+    if recovering {
+        // Invert Rapier's erp_inv_dt for the original rate of one gap
+        // per 60 Hz pass (535a50), rather than once per solver iteration.
+        let steps = solver.num_solver_iterations + spawn::EXTRA_SOLVER_ITERATIONS;
+        let rate = tyres::PASS_HZ as f32;
+        let dt = crate::STEP as f32 / steps as f32;
+        softness.natural_frequency = rate / (1. - rate * dt) / std::f32::consts::PI;
+    }
+    joint.set_softness(softness);
+    recovering
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct JointImpact {
+    pub child: bool,
+    pub parent: bool,
+    pub ramp_impulse: bool,
+    pub tool_strike: bool,
 }
 
 /// Feedback uses the same local frames as the solver, so a nonidentity rest
@@ -332,6 +423,127 @@ pub(crate) fn joint_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wheel_push_matches_stock_motors_in_both_directions() {
+        for (force, push) in [(18., 2520.), (14., 1960.), (24., 3360.)] {
+            assert_eq!(motor_push(force, 1., 1., 1.), push);
+            assert_eq!(motor_push(force, -1., 1., 1.), -push);
+        }
+        assert_eq!(motor_push(18., 0., 1., 1.), 0.);
+        assert_eq!(motor_push(18., 1., 0., 1.), 0.);
+    }
+
+    #[test]
+    fn wheel_push_truncates_supply_and_damage_separately() {
+        let mut motor = arena_core::health::PartHealth::new(100., true);
+        motor.current = 99.;
+        assert_eq!(motor_push(14., 1., 1., motor.effectiveness()), 1940.);
+        motor.current = 80.;
+        assert_eq!(motor_push(14., -0.536, 0.81, motor.effectiveness()), -744.);
+    }
+
+    #[test]
+    fn a_clamped_tool_recovers_without_treating_piston_travel_as_a_gap() {
+        let solver = bevy_rapier3d::rapier::dynamics::IntegrationParameters::default();
+        let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_PRISMATIC_AXES)
+            .softness(spawn::JOINT_SOFTNESS)
+            .build();
+        let parent = Transform::IDENTITY;
+        let child = Transform::from_xyz(0.15, 0., -0.08);
+        let blocked = JointImpact {
+            child: true,
+            ..default()
+        };
+        assert!(!recover_joint(
+            &mut joint,
+            &parent,
+            &child,
+            Vec3::X * 20.,
+            &solver,
+            blocked,
+            false
+        ));
+        let rigid = spawn::JOINT_SOFTNESS.natural_frequency;
+        assert_eq!(joint.raw.softness.natural_frequency, rigid);
+        assert!(recover_joint(
+            &mut joint,
+            &parent,
+            &child,
+            Vec3::Z * 20.,
+            &solver,
+            blocked,
+            false
+        ));
+        let steps = solver.num_solver_iterations + spawn::EXTRA_SOLVER_ITERATIONS;
+        let rate = joint
+            .raw
+            .softness
+            .erp_inv_dt(crate::STEP as f32 / steps as f32);
+        assert!((rate - 60.).abs() < 0.0001);
+        let aligned = Transform::from_xyz(0.15, 0., 0.);
+        assert!(!recover_joint(
+            &mut joint,
+            &parent,
+            &aligned,
+            Vec3::ZERO,
+            &solver,
+            JointImpact::default(),
+            true
+        ));
+        assert_eq!(joint.raw.softness.natural_frequency, rigid);
+    }
+
+    #[test]
+    fn a_ramp_strike_can_turn_the_hull_but_cannot_open_more_than_one_step_of_travel() {
+        let solver = bevy_rapier3d::rapier::dynamics::IntegrationParameters::default();
+        let recovers = |offset, ramp_impulse| {
+            let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+                .softness(spawn::JOINT_SOFTNESS)
+                .build();
+            recover_joint(
+                &mut joint,
+                &Transform::IDENTITY,
+                &Transform::from_translation(offset),
+                Vec3::X * 16.,
+                &solver,
+                JointImpact {
+                    parent: true,
+                    ramp_impulse,
+                    ..default()
+                },
+                false,
+            )
+        };
+        let gap = Vec3::new(0.095, 0.018, 0.);
+        assert!(recovers(gap, true));
+        assert!(!recovers(gap, false));
+        assert!(!recovers(-gap, true));
+        assert!(!recovers(Vec3::new(0.095, 0.12, 0.), true));
+    }
+
+    #[test]
+    fn a_tool_hit_can_precede_anchor_separation() {
+        let solver = bevy_rapier3d::rapier::dynamics::IntegrationParameters::default();
+        let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+            .softness(spawn::JOINT_SOFTNESS)
+            .build();
+        let hit = JointImpact {
+            child: true,
+            tool_strike: true,
+            ..default()
+        };
+        assert!(recover_joint(
+            &mut joint,
+            &Transform::IDENTITY,
+            &Transform::IDENTITY,
+            Vec3::Z * 24.,
+            &solver,
+            hit,
+            false,
+        ));
+        assert!(joint.softness().natural_frequency < spawn::JOINT_SOFTNESS.natural_frequency);
+    }
+
     #[test]
     fn feedback_is_relative_to_the_joint_rest_frames() {
         let parent = Transform::from_rotation(Quat::from_rotation_y(0.7));

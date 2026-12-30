@@ -182,6 +182,46 @@ fn input(scene: &Scene, tick: u64) -> Vec<u8> {
 }
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_rewinds_a_drive_force_queued_before_release() {
+    let (blueprint, initial) = source("C.R.U.S.H");
+    let mut scene = Scene::new(blueprint).unwrap();
+    scene.restore(&initial).unwrap();
+    let levels = input(&scene, 1);
+    let mut command = InputCommand {
+        sequence: 1,
+        edges: vec![0; levels.len()],
+        levels,
+    };
+    scene.step(&command);
+    let pressed = frame(&scene, 1, 1);
+    command.levels.fill(0);
+    let force = |s: &Scene| {
+        s.app
+            .world()
+            .get::<bevy_rapier3d::prelude::ExternalForce>(s.robot().bodies[0])
+            .unwrap()
+            .force
+    };
+    let release = |s: &mut Scene, c: &mut InputCommand| {
+        c.sequence = 2;
+        s.step(c);
+        assert_eq!(force(s), Vec3::ZERO);
+        c.sequence = 3;
+        s.step(c);
+        force(s)
+    };
+    let queued = release(&mut scene, &mut command);
+    assert!(queued.xz().length() > 1000.);
+    for sequence in 4..10 {
+        command.sequence = sequence;
+        scene.step(&command);
+    }
+    scene.restore(&pressed).unwrap();
+    assert_eq!(release(&mut scene, &mut command), queued);
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_matrix_real_burst_and_piston_bots() {
     let mut csv = String::from(
         "bot,rtt_ms,loss_per_10000,bandwidth,blackout,p95_m,max_m,replayed,cpu_ms,step_ms,hard_resyncs,missing,wire_bytes,travel_m,motor_travel,energy_error,air_error\n",
@@ -426,6 +466,7 @@ fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
         p.advance(v, &mut stats);
     }
     let expected = p.scene.as_ref().unwrap().checkpoint(60);
+    let poses = p.scene.as_ref().unwrap().poses();
     for tick in 1..20 {
         let mut f = initial.clone();
         f.tick = tick;
@@ -435,6 +476,13 @@ fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
         assert_eq!(r.energy, expected.energy);
         assert_eq!(r.motors, expected.motors);
         assert_eq!(r.controls, expected.controls);
+        let replay = p.scene.as_ref().unwrap().poses();
+        assert_eq!(replay.len(), poses.len());
+        for (actual, expected) in replay.iter().zip(&poses) {
+            assert_eq!(actual.id, expected.id);
+            assert_eq!(actual.position, expected.position);
+            assert_eq!(actual.rotation, expected.rotation);
+        }
     }
     let mut paused = initial.clone();
     paused.tick = 21;

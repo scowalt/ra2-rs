@@ -106,9 +106,17 @@ impl DriveMap {
         self.slots.iter().map(|s| s.2).collect()
     }
 
-    /// World direction of the robot's front for a chassis turned by `pose`.
+    /// Use the same ground tangent as wheel thrust. Projecting the nose
+    /// instead reverses the stick when a wall pitches the chassis past vertical.
     pub(crate) fn nose(&self, pose: Quat) -> Vec3 {
-        pose * Quat::from_rotation_y(self.front) * Vec3::NEG_Z
+        let basis = pose * Quat::from_rotation_y(self.front);
+        let along = Vec3::Y.cross(basis * Vec3::X);
+        if unit(flat(along)).is_some() {
+            along
+        } else {
+            // On its side the axle is vertical, but the nose is horizontal.
+            basis * Vec3::NEG_Z
+        }
     }
 
     pub(crate) fn drive_levels(
