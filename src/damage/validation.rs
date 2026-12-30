@@ -685,6 +685,27 @@ pub(super) fn smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a community content folder in RA2_GAME_DIR"]
+    fn community_robots_load_in_the_damage_lab() {
+        let root = crate::test_assets::game_dir();
+        let mut files = Vec::new();
+        crate::content::scan(&root, &mut files).unwrap();
+        files.retain(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bot"))
+        });
+        assert!(!files.is_empty());
+        for (index, path) in files.iter().enumerate() {
+            let loaded = content::Loaded::load(&root, path)
+                .and_then(|robot| Lab::new(robot, index))
+                .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            assert_eq!(loaded.active.loaded.content.sources[0], *path);
+        }
+        println!("Loaded {} robots in the damage lab", files.len());
+    }
+
     #[test]
     #[ignore = "requires a local RA2 installation"]
     fn native_square_extender_styles_use_real_alpha_cutouts() {
